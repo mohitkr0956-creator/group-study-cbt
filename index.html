@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>Group Study CBT — Exam Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+  <!-- LOADING OVERLAY -->
+  <div id="loader-overlay" class="loader-overlay hidden">
+    <div class="spinner"></div>
+    <div id="loader-text">Syncing...</div>
+  </div>
+
+  <!-- SMOOTH TOAST NOTIFICATION -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- LOGIN / FIRST-TIME SETUP SCREEN -->
+  <section id="login-screen" class="screen active">
+    <div class="login-bg-orb orb-1"></div>
+    <div class="login-bg-orb orb-2"></div>
+    <div class="login-bg-orb orb-3"></div>
+
+    <div class="login-wrapper">
+      <!-- NORMAL LOGIN CARD -->
+      <div id="login-card" class="login-card">
+        <div class="login-logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div class="brand-pill" id="login-brand-pill">Cloud Sync • Private CBT</div>
+        <h1>Gap-Shap Area</h1>
+        <p class="muted">Apna naam chuno aur 4-digit secret PIN daalo</p>
+
+        <form id="login-form">
+          <div class="form-group">
+            <label for="login-user">Name</label>
+            <select id="login-user" required></select>
+          </div>
+          <div class="form-group">
+            <label for="login-pin">4-Digit Secret PIN</label>
+            <input type="password" id="login-pin" maxlength="4" inputmode="numeric" placeholder="••••" required />
+          </div>
+          <p id="login-error" class="error-text"></p>
+          <button type="submit" class="btn btn-primary btn-lg btn-full">
+            <span>Enter Exam App</span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </button>
+        </form>
+        <div class="login-note">
+         Security On: Har dost ke draft questions aur answers safe rehte hain.
+        </div>
+      </div>
+
+      <!-- FIRST-TIME ADMIN SETUP CARD (Sirf bilkul naye database par dikhega) -->
+      <div id="setup-card" class="login-card hidden">
+        <div class="brand-pill">First-Time Setup</div>
+        <h1>Admin Account Banao</h1>
+        <p class="muted" style="margin-bottom:14px;">Pehli baar setup ho raha hai. Apna Admin naam aur 4-digit secret PIN set karo, phir andar se baaki 5 doston ko add kar lena.</p>
+
+        <form id="setup-admin-form">
+          <div class="form-group">
+            <label for="setup-name">Admin ka Naam</label>
+            <input type="text" id="setup-name" placeholder="Jaise: Kishan" required />
+          </div>
+          <div class="form-group">
+            <label for="setup-pin">4-Digit Secret PIN</label>
+            <input type="password" id="setup-pin" maxlength="4" inputmode="numeric" placeholder="Jaise: 1234" required />
+          </div>
+          <p id="setup-error" class="error-text"></p>
+          <button type="submit" class="btn btn-success btn-lg btn-full">Admin Account Create Karo</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN APP SCREEN -->
+  <section id="app-screen" class="screen">
+    <header id="app-topbar" class="topbar">
+      <div class="brand-left">
+        <div class="logo-dot">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <h2 class="app-title">GapShap</h2>
+          <div id="user-badge" class="user-sub"></div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-change-pin" class="btn btn-sm btn-glass">PIN</button>
+        <button id="btn-manage-users" class="btn btn-sm btn-glass hidden">Friends</button>
+        <button id="btn-logout" class="btn btn-sm btn-danger-soft">Logout</button>
+      </div>
+    </header>
+
+    <main id="main-view" class="container"></main>
+
+    <!-- FLOATING GLASS BOTTOM NAVIGATION -->
+    <nav id="bottom-nav" class="bottom-nav">
+      <button class="nav-item active" data-tab="create">
+        <span class="nav-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+        </span>
+        <span>Create</span>
+      </button>
+      <button class="nav-item" data-tab="live">
+        <span class="nav-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        </span>
+        <span>Live Test</span>
+        <span id="live-badge-dot" class="nav-dot hidden"></span>
+      </button>
+      <button class="nav-item" data-tab="history">
+        <span class="nav-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+        </span>
+        <span>History</span>
+      </button>
+    </nav>
+  </section>
+
+  <!-- QUESTION PALETTE BOTTOM SHEET DRAWER -->
+  <div id="palette-overlay" class="drawer-overlay hidden" onclick="if(event.target===this) closePaletteDrawer()">
+    <div class="drawer-sheet">
+      <div class="drawer-handle"></div>
+      <div id="palette-content"></div>
+    </div>
+  </div>
+
+  <!-- REUSABLE MODAL -->
+  <div id="modal-overlay" class="modal-overlay hidden" onclick="if(event.target===this) closeModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="modal-title">Info</h3>
+        <button id="modal-close" class="icon-btn">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- FIREBASE COMPAT SDK (Zero-build CDN) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="js/firebase-config.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
