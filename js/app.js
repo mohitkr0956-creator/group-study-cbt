@@ -12,6 +12,7 @@ function initFirebase() {
   appFirebase = firebase.initializeApp(firebaseConfig);
   auth = firebase.auth();
   fs = firebase.firestore();
+  fs.enablePersistence({ synchronizeTabs: true }).catch(() => {});
   return true;
 }
 
@@ -167,6 +168,22 @@ function formatQTime(sec) {
   return `${m}m ${rem}s`;
 }
 
+function formatExamDate(sub) {
+  if (sub && sub.examDate) {
+    const parts = String(sub.examDate).split("-");
+    if (parts.length === 3) {
+      const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+      }
+    }
+    return sub.examDate;
+  }
+  const ts = sub && (sub.startTimeMs || sub.createdAt);
+  if (!ts) return "";
+  return new Date(ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
 function isSubjectTimeLocked(sub) {
   if (!sub.startTimeMs) return false;
   return Date.now() < sub.startTimeMs;
@@ -201,6 +218,7 @@ async function loadCoreData() {
     const fresh = db.users.find((u) => u.id === currentUser.id);
     if (fresh) currentUser = fresh;
   }
+  saveCoreCache();
 }
 
 async function fetchMySet(subId) {
@@ -322,54 +340,99 @@ function clearSavedRoute() {
 }
 
 /* =========================================================
+   LOCAL METADATA CACHE (FAST LOAD ON SLOW NETWORK)
+========================================================= */
+let isAuthBusy = false;
+
+function getCoreSig() {
+  return JSON.stringify([db.users, db.subjects, db.setStatuses, db.attemptStatuses]);
+}
+
+function saveCoreCache() {
+  try {
+    localStorage.setItem("cbt_core_cache", JSON.stringify({
+      users: db.users,
+      subjects: db.subjects,
+      setStatuses: db.setStatuses,
+      attemptStatuses: db.attemptStatuses
+    }));
+  } catch (_) {}
+}
+
+function loadCoreCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem("cbt_core_cache") || "null");
+    if (!c || !Array.isArray(c.users) || !c.users.length) return false;
+    db.users = c.users;
+    db.subjects = c.subjects || [];
+    db.setStatuses = c.setStatuses || {};
+    db.attemptStatuses = c.attemptStatuses || {};
+    return true;
+  } catch (_) { return false; }
+}
+
+/* =========================================================
    BOOT, FIRST-TIME ADMIN SETUP & LOGIN
 ========================================================= */
 async function bootApp() {
   if (!initFirebase()) return;
+  const hasCache = loadCoreCache();
   if (localStorage.getItem("cbt_has_session") === "1") {
     document.getElementById("login-screen").classList.remove("active");
   }
   setLoading(true, "Connecting to Server...");
 
-  try {
-    const configDoc = await fs.collection("meta").doc("config").get();
-    if (!configDoc.exists) {
-      // Bilkul naya database -> Admin setup card dikhao
-      localStorage.removeItem("cbt_has_session");
-      document.getElementById("login-screen").classList.add("active");
-      document.getElementById("login-card").classList.add("hidden");
-      document.getElementById("setup-card").classList.remove("hidden");
-      setLoading(false);
-      return;
-    }
-
-    await loadMembersOnly();
-    populateLoginDropdown();
-
-    // Check agar user pehle se logged in hai
-    auth.onAuthStateChanged(async (fbUser) => {
+  auth.onAuthStateChanged(async (fbUser) => {
+    if (isAuthBusy) return;
+    try {
       if (fbUser && !currentUser) {
+        if (hasCache) {
+          const cachedUser = db.users.find((u) => u.id === fbUser.uid);
+          if (cachedUser) {
+            currentUser = cachedUser;
+            await enterAppScreen(true);
+            return;
+          }
+        }
+        await loadCoreData();
         const matched = db.users.find((u) => u.id === fbUser.uid);
         if (matched) {
           currentUser = matched;
-          await enterAppScreen();
-          setLoading(false);
+          await enterAppScreen(false);
           return;
         }
+        localStorage.removeItem("cbt_has_session");
+        localStorage.removeItem("cbt_core_cache");
+        clearSavedRoute();
+        await auth.signOut();
+        return;
       }
+
       if (!fbUser && !currentUser) {
         localStorage.removeItem("cbt_has_session");
         clearSavedRoute();
-        document.getElementById("login-screen").classList.add("active");
+        const [configDoc] = await Promise.all([
+          fs.collection("meta").doc("config").get(),
+          loadMembersOnly()
+        ]);
+        if (!configDoc.exists) {
+          // Bilkul naya database -> Admin setup card dikhao
+          document.getElementById("login-screen").classList.add("active");
+          document.getElementById("login-card").classList.add("hidden");
+          document.getElementById("setup-card").classList.remove("hidden");
+        } else {
+          populateLoginDropdown();
+          document.getElementById("login-screen").classList.add("active");
+        }
       }
+    } catch (err) {
+      console.error(err);
+      document.getElementById("login-screen").classList.add("active");
+      showToast("Firebase connect nahi ho paya. Config aur Rules check karo.", "warn");
+    } finally {
       setLoading(false);
-    });
-  } catch (err) {
-    console.error(err);
-    document.getElementById("login-screen").classList.add("active");
-    setLoading(false);
-    showToast("Firebase connect nahi ho paya. Config aur Rules check karo.", "warn");
-  }
+    }
+  });
 }
 
 function populateLoginDropdown() {
@@ -393,6 +456,7 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
 
   setLoading(true, "Admin account ban raha hai...");
   errEl.textContent = "";
+  isAuthBusy = true;
 
   try {
     const email = `admin_${Date.now()}@groupcbt.app`;
@@ -413,11 +477,12 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
 
     currentUser = { id: adminUid, name, email, role: "admin" };
     showToast("Admin account ban gaya! Ab Friends se baaki Member ko add karo.", "success");
-    await enterAppScreen();
+    await enterAppScreen(false);
   } catch (err) {
     console.error(err);
     errEl.textContent = err.message || "Setup fail ho gaya.";
   } finally {
+    isAuthBusy = false;
     setLoading(false);
   }
 });
@@ -437,6 +502,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
 
   setLoading(true, "Verifying PIN...");
   errEl.textContent = "";
+  isAuthBusy = true;
 
   try {
     await auth.signInWithEmailAndPassword(user.email, pinToPassword(pin));
@@ -444,26 +510,48 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
     currentUser = user;
     document.getElementById("login-pin").value = "";
     showToast(`Welcome, ${currentUser.name.split(" ")[0]}!`, "success");
-    await enterAppScreen();
+    await enterAppScreen(false);
   } catch (err) {
     haptic(35);
     errEl.textContent = "Galat PIN! Sahi 4-digit PIN daalo.";
   } finally {
+    isAuthBusy = false;
     setLoading(false);
   }
 });
 
-async function enterAppScreen() {
-  setLoading(true, "Loading tests...");
+async function enterAppScreen(fromCache = false) {
+  if (!fromCache) setLoading(true, "Loading tests...");
   try {
     localStorage.setItem("cbt_has_session", "1");
-    await loadCoreData();
+    if (!fromCache) await loadCoreData();
     document.getElementById("login-screen").classList.remove("active");
     document.getElementById("app-screen").classList.add("active");
     document.getElementById("user-badge").textContent =
       `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
     document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
+    setLoading(false);
     await restoreSavedRoute();
+
+    if (fromCache) {
+      const oldSig = getCoreSig();
+      loadCoreData().then(() => {
+        if (!currentUser) return;
+        if (!db.users.some((u) => u.id === currentUser.id)) {
+          document.getElementById("btn-logout").click();
+          return;
+        }
+        document.getElementById("user-badge").textContent =
+          `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
+        updateLiveNavDot();
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+          if (activeTab === "create") renderCreateTab();
+          else if (activeTab === "live") renderLiveTab();
+          else if (activeTab === "history") renderHistoryTab();
+        }
+      }).catch(() => {});
+    }
   } catch (err) {
     console.error(err);
     showToast("Data load karne me dikkat aayi.", "warn");
@@ -523,16 +611,21 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
   activeQuestionId = null;
   setExamChrome(false);
   setLoading(true, "Logging out...");
+  isAuthBusy = true;
   try {
     await auth.signOut();
     currentUser = null;
     clearSavedRoute();
     localStorage.removeItem("cbt_has_session");
-    await loadMembersOnly();
+    localStorage.removeItem("cbt_core_cache");
+    db.sets = {};
+    db.attempts = {};
+    await loadMembersOnly().catch(() => {});
     populateLoginDropdown();
     document.getElementById("app-screen").classList.remove("active");
     document.getElementById("login-screen").classList.add("active");
   } finally {
+    isAuthBusy = false;
     setLoading(false);
   }
 });
@@ -559,19 +652,26 @@ async function switchTab(tab) {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
 
-  setLoading(true, "Refreshing...");
+  // Turant screen render karo (0ms buffer)
+  updateLiveNavDot();
+  window.scrollTo({ top: 0, behavior: "instant" });
+  if (tab === "create") renderCreateTab();
+  if (tab === "live") renderLiveTab();
+  if (tab === "history") renderHistoryTab();
+
+  // Peeche silently server se fresh data sync karo
+  const oldSig = getCoreSig();
   try {
     await loadCoreData();
     updateLiveNavDot();
-    window.scrollTo({ top: 0, behavior: "instant" });
-    if (tab === "create") renderCreateTab();
-    if (tab === "live") renderLiveTab();
-    if (tab === "history") renderHistoryTab();
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+      if (tab === "create") renderCreateTab();
+      if (tab === "live") renderLiveTab();
+      if (tab === "history") renderHistoryTab();
+    }
   } catch (err) {
     console.error(err);
-    showToast("Refresh fail ho gaya, internet check karo.", "warn");
-  } finally {
-    setLoading(false);
   }
 }
 
@@ -768,6 +868,8 @@ function renderCreateTab() {
 
   let adminForm = "";
   if (isAdmin) {
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     adminForm = `
       <div class="card anim-in">
         <div class="section-title" style="margin-top:0;">+ Create test(Admin)</div>
@@ -802,9 +904,15 @@ function renderCreateTab() {
               </select>
             </div>
           </div>
-          <div class="form-group">
-            <label>Test Start Time Lock (Optional — Server Time Checked)</label>
-            <input type="datetime-local" id="sub-start-time" />
+          <div class="grid-2">
+            <div class="form-group">
+              <label>Exam Date (History Me Dikhegi)</label>
+              <input type="date" id="sub-exam-date" value="${todayStr}" required />
+            </div>
+            <div class="form-group">
+              <label>Test Start Time Lock (Optional)</label>
+              <input type="datetime-local" id="sub-start-time" />
+            </div>
           </div>
           <button type="submit" class="btn btn-primary btn-full">Subject Create Karo</button>
         </form>
@@ -838,12 +946,15 @@ function renderCreateTab() {
             ? `<span>Start Lock: ${new Date(sub.startTimeMs).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" })}</span>`
             : "";
 
+          const dateStr = formatExamDate(sub);
+
           return `
             <div class="card anim-in">
               <div class="card-header">
                 <div>
                   <h3>${esc(sub.title)}</h3>
                   <div class="meta-row">
+                    ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
                     <span>Target: ${sub.targetQ} Qs</span>
                     <span>Time: ${sub.timeMin}m</span>
                     <span>+${sub.marksPerQ} / -${sub.negMark}</span>
@@ -881,6 +992,7 @@ function renderCreateTab() {
         timeMin: parseInt(document.getElementById("sub-time").value, 10),
         marksPerQ: parseFloat(document.getElementById("sub-marks").value),
         negMark: parseFloat(document.getElementById("sub-neg").value),
+        examDate: document.getElementById("sub-exam-date").value || "",
         startTimeMs: startVal ? new Date(startVal).getTime() : 0,
         status: "draft",
         createdAt: Date.now()
@@ -1966,6 +2078,7 @@ function renderHistoryTab() {
       .reverse()
       .map((sub) => {
         const subCount = db.users.filter((u) => hasSubmittedStatus(sub.id, u.id)).length;
+        const dateStr = formatExamDate(sub);
         return `
           <div class="card card-interactive anim-in" onclick="openHistorySubject('${sub.id}')">
             <div class="card-header" style="margin-bottom:4px;">
@@ -1973,6 +2086,7 @@ function renderHistoryTab() {
               <span class="badge badge-${sub.status}">${sub.status}</span>
             </div>
             <div class="meta-row" style="margin:0;">
+              ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
               <span>Submitted: ${subCount}/${db.users.length} Name</span>
               <span>+${sub.marksPerQ} / -${sub.negMark}</span>
             </div>
@@ -2002,6 +2116,7 @@ async function openHistorySubject(subId) {
 
 function renderHistoryLeaderboard(canView = true) {
   const sub = db.subjects.find((s) => s.id === historySubjectId);
+  const dateStr = formatExamDate(sub);
 
   if (!canView) {
     document.getElementById("main-view").innerHTML = `
@@ -2056,6 +2171,7 @@ function renderHistoryLeaderboard(canView = true) {
     <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back </button>
     <div class="card anim-in">
       <h3>${esc(sub.title)} — Performance Ranking</h3>
+      ${dateStr ? `<div class="muted" style="font-size:12.5px;margin:3px 0 6px;">📅 Exam Date: <b>${esc(dateStr)}</b></div>` : ""}
       <p class="muted">Kisi bhi Member par tap karo uska pura question-by-question sheet (Right, Wrong & Skip) dekhne ke liye.</p>
     </div>
     ${rowsHtml}
@@ -2092,6 +2208,7 @@ function renderHistoryReview() {
   const attempt = getAttempt(sub.id, targetUser.id);
   if (!attempt || !attempt.result) return openHistorySubject(historySubjectId);
   const r = attempt.result;
+  const dateStr = formatExamDate(sub);
   saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: historyStatusFilter });
 
   let activeStats = {
@@ -2271,7 +2388,7 @@ function renderHistoryReview() {
       <div class="hero-top">
         <div>
           <h3 style="font-size:18px;">${esc(targetUser.name)}</h3>
-          <div class="hero-sub">${esc(sub.title)}</div>
+          <div class="hero-sub">${esc(sub.title)}${dateStr ? ` • 📅 ${esc(dateStr)}` : ""}</div>
           <div class="scope-pill">${esc(activeStats.scopeLabel)}${scopeTimeTag}</div>
         </div>
         <div class="score-ring-wrap">
