@@ -329,7 +329,7 @@ async function bootApp() {
   if (localStorage.getItem("cbt_has_session") === "1") {
     document.getElementById("login-screen").classList.remove("active");
   }
-  setLoading(true, "Connecting to cloud...");
+  setLoading(true, "Connecting to Server...");
 
   try {
     const configDoc = await fs.collection("meta").doc("config").get();
@@ -2136,9 +2136,21 @@ function renderHistoryReview() {
     )
   ].join("");
 
+  const sets = getEligibleSetsForUser(sub.id, targetUser.id);
+  const markedMap = attempt.marked || {};
+  let scopeStarred = 0;
+  sets.forEach(({ user: author, set }) => {
+    if (historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
+    set.questions.forEach((q) => {
+      if (markedMap[q.id]) scopeStarred++;
+    });
+  });
+
   const breakdownHtml = r.byAuthor
     .map((b) => {
       const isSelected = historyAuthorFilter === b.authorId;
+      const authorSet = db.sets[`${sub.id}_${b.authorId}`];
+      const bStarred = authorSet ? authorSet.questions.filter((q) => markedMap[q.id]).length : 0;
       return `
       <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
         <div>
@@ -2146,7 +2158,8 @@ function renderHistoryReview() {
           <div class="muted" style="font-size:12px;">
             Right: <b style="color:var(--success)">${b.correct}</b> •
             Wrong: <b style="color:var(--danger)">${b.wrong}</b> •
-            Skip: <b style="color:var(--warn)">${b.skipped}</b>
+            Skip: <b style="color:var(--warn)">${b.skipped}</b> •
+            ★ Star: <b style="color:var(--purple)">${bStarred}</b>
           </div>
         </div>
         <div style="text-align:right;flex-shrink:0;">
@@ -2161,12 +2174,12 @@ function renderHistoryReview() {
     { k: "all", lbl: `All (${activeStats.totalQ})` },
     { k: "correct", lbl: `Sahi (${activeStats.correct})` },
     { k: "wrong", lbl: `Galat (${activeStats.wrong})` },
-    { k: "skipped", lbl: `Skip (${activeStats.skipped})` }
+    { k: "skipped", lbl: `Skip (${activeStats.skipped})` },
+    { k: "starred", lbl: `★ Star (${scopeStarred})` }
   ]
     .map((s) => `<button class="filter-pill ${historyStatusFilter === s.k ? "active" : ""}" onclick="setHistoryStatusFilter('${s.k}')">${s.lbl}</button>`)
     .join("");
 
-  const sets = getEligibleSetsForUser(sub.id, targetUser.id);
   const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
   const allTimedAttempts = db.users
     .map((u) => getAttempt(sub.id, u.id))
@@ -2184,14 +2197,23 @@ function renderHistoryReview() {
       }
 
       const chosen = attempt.answers[q.id] || null;
+      const isStarred = Boolean(markedMap[q.id]);
       const status = !chosen ? "skipped" : chosen === q.correct ? "correct" : "wrong";
-      if (historyStatusFilter !== "all" && historyStatusFilter !== status) return;
+      if (historyStatusFilter === "starred") {
+        if (!isStarred) return;
+      } else if (historyStatusFilter !== "all" && historyStatusFilter !== status) {
+        return;
+      }
 
       const badgeMap = {
         correct: `<span class="badge badge-live">Sahi (+${sub.marksPerQ})</span>`,
         wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Galat (-${sub.negMark})</span>`,
         skipped: `<span class="badge badge-skip">Skipped (0)</span>`
       };
+
+      const starBadgeHtml = isStarred
+        ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);margin-left:6px;">★ Starred</span>`
+        : "";
 
       let timeMetaHtml = "";
       if (hasTimeData) {
@@ -2220,6 +2242,7 @@ function renderHistoryReview() {
           <div class="card-header">
             <div>
               <span class="muted" style="font-size:12px;">Set by: <b>${esc(author.name)}</b> • Q${idx + 1}</span>
+              ${starBadgeHtml}
               ${timeMetaHtml}
             </div>
             ${badgeMap[status]}
@@ -2277,6 +2300,7 @@ function renderHistoryReview() {
         <div class="stat-box clickable ${historyStatusFilter === "correct" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('correct')"><div class="stat-val" style="color:#34d399">${activeStats.correct}</div><div class="stat-lbl">Sahi</div></div>
         <div class="stat-box clickable ${historyStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('wrong')"><div class="stat-val" style="color:#fb7185">${activeStats.wrong}</div><div class="stat-lbl">Galat</div></div>
         <div class="stat-box clickable ${historyStatusFilter === "skipped" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('skipped')"><div class="stat-val" style="color:#fbbf24">${activeStats.skipped}</div><div class="stat-lbl">Skipped</div></div>
+        <div class="stat-box clickable ${historyStatusFilter === "starred" ? "active-stat" : ""}" style="grid-column:1/-1;" onclick="setHistoryStatusFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${scopeStarred}</div><div class="stat-lbl">Starred</div></div>
       </div>
     </div>
 
