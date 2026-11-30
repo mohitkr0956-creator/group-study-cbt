@@ -1202,64 +1202,153 @@ function extractJsonArrayFromAiText(rawText) {
     .filter(Boolean);
 }
 
-async function callGeminiVisionBatch(apiKey, imageParts, promptText) {
- const models = ["gemini-3.8-flash"];
-  let lastErr = null;
+let aiLiveModelsCache = { key: "", list: [] };
 
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+async function getLiveGeminiModels(apiKey) {
+  if (aiLiveModelsCache.key === apiKey && aiLiveModelsCache.list.length) {
+    return aiLiveModelsCache.list;
+  }
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
-              { text: promptText }
-            ]
-          }
-        ],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 8192,
-          responseMimeType: "application/json"
+  const fallbackList = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite"
+  ];
+
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+    if (!res.ok) return fallbackList;
+    const data = await res.json();
+    const rawModels = Array.isArray(data.models) ? data.models : [];
+
+    const usable = rawModels
+      .filter((m) => {
+        const name = (m.name || "").replace(/^models\//, "");
+        const methods = m.supportedGenerationMethods || [];
+        if (!methods.includes("generateContent")) return false;
+        if (!name.startsWith("gemini-")) return false;
+        if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image-generation|image-preview|nano|gemma)/i.test(name)) {
+          return false;
         }
+        if (/^gemini-(1\.|2\.0)/i.test(name)) return false;
+        return true;
       })
-    });
+      .map((m) => (m.name || "").replace(/^models\//, ""));
 
-    if (res.ok) {
-      const json = await res.json();
-      const outText =
-        json &&
-        json.candidates &&
-        json.candidates[0] &&
-        json.candidates[0].content &&
-        json.candidates[0].content.parts
-          ? json.candidates[0].content.parts.map((p) => p.text || "").join("\n")
-          : "";
-      return extractJsonArrayFromAiText(outText);
-    }
+    if (!usable.length) return fallbackList;
 
-    const errData = await res.json().catch(() => ({}));
-    const msg = (errData.error && errData.error.message) || `HTTP ${res.status}`;
-    lastErr = { status: res.status, msg };
+    const scoreModel = (name) => {
+      let score = 0;
+      if (name.includes("flash-lite")) score += 92; // Fast & kam crowd wala best backup
+      else if (name.includes("flash")) score += 100; // Best quality + speed
+      else if (name.includes("pro")) score += 65;
+      else score += 45;
 
-    // Agar model 404 hai to agla fallback model try karo
-    if (res.status !== 404) break;
+      if (name.includes("3.8")) score += 15;
+      else if (name.includes("3.6")) score += 14;
+      else if (name.includes("3.5")) score += 13;
+      else if (name.includes("3.")) score += 12;
+      else if (name.includes("2.5")) score += 10;
+
+      if (name.includes("latest")) score += 5;
+      if (name.includes("preview") || name.includes("exp")) score -= 4;
+      return score;
+    };
+
+    const sorted = Array.from(new Set(usable)).sort((a, b) => scoreModel(b) - scoreModel(a));
+    aiLiveModelsCache = { key: apiKey, list: sorted.slice(0, 6) };
+    return aiLiveModelsCache.list;
+  } catch (_) {
+    return fallbackList;
   }
-
-  if (lastErr && lastErr.status === 429) {
-    throw new Error("Free AI limit abhi busy hai, 30 second baad dobara try karo.");
-  }
-  if (lastErr && (lastErr.status === 400 || lastErr.status === 403)) {
-    throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
-  }
-  throw new Error((lastErr && lastErr.msg) || "AI server se response nahi aaya.");
 }
 
+async function callGeminiVisionBatch(apiKey, imageParts, promptText) {
+  const models = await getLiveGeminiModels(apiKey);
+  const noteEl = document.getElementById("ai-progress-note");
+  let lastStatus = 0;
+
+  // 2 rounds: Pehle sabhi available fast models try honge; agar sab par spike ho to 2s ruk kar auto-retry
+  for (let round = 0; round < 2; round++) {
+    if (round === 1) {
+      if (noteEl) {
+        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🔄 Traffic zyada tha, backup AI engine retry ho raha hai...</div>`;
+      }
+      await new Promise((r) => setTimeout(r, 2200));
+    }
+
+    const roundModels = round === 0 ? models : models.slice(0, 3);
+
+    for (let i = 0; i < roundModels.length; i++) {
+      const model = roundModels[i];
+      if (i > 0 && noteEl) {
+        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⚡ Fast backup AI (${i + 1}/${roundModels.length}) se questions ban rahe hain...</div>`;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 35000);
+
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
+                  { text: promptText }
+                ]
+              }
+            ],
+            generationConfig: {
+              temperature: 0.35,
+              maxOutputTokens: 8192,
+              responseMimeType: "application/json"
+            }
+          })
+        });
+
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const json = await res.json();
+          const outText =
+            json &&
+            json.candidates &&
+            json.candidates[0] &&
+            json.candidates[0].content &&
+            json.candidates[0].content.parts
+              ? json.candidates[0].content.parts.map((p) => p.text || "").join("\n")
+              : "";
+          const parsed = extractJsonArrayFromAiText(outText);
+          if (parsed.length > 0) return parsed;
+          continue;
+        }
+
+        lastStatus = res.status;
+        const errData = await res.json().catch(() => ({}));
+        const rawMsg = (errData.error && errData.error.message) || "";
+
+        // Sirf galat API key par ruko; 503/429/404/500 par agle backup model par turant switch karo
+        if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
+          throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
+        }
+      } catch (err) {
+        clearTimeout(timeoutId);
+        if (err && err.message && err.message.includes("API Key")) throw err;
+      }
+    }
+  }
+
+  if (lastStatus === 429 || lastStatus === 503) {
+    throw new Error("AI server par abhi zyada traffic hai — 15 second baad dobara Generate dabao.");
+  }
+  throw new Error("AI abhi respond nahi kar paya. Saaf photo ke saath dobara try karo.");
+}
 async function runAiPhotoGeneration() {
   const apiKey = await getSharedAiKey();
   if (!apiKey) {
