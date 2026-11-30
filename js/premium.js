@@ -4,16 +4,19 @@
 ========================================================= */
 
 let statsLoadedForUid = null;
-let vaultFilter = "all"; // 'all' | 'wrong' | 'starred' | 'skipped'
-let vaultSubjectFilter = "all";
+let statsScopeFilter = "all";     // 'all' | 'group' | 'single'
+let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | ...
+let vaultFilter = "all";          // 'all' | 'wrong' | 'starred' | 'skipped'
+let vaultSubjectFilter = "all";   // 'all' | specific subId
 let vaultShowAnswers = false;
 
-// Mini Revision Quiz State (Local practice only, cloud data untouched)
+// Mini Revision & Re-Attempt Quiz State (Local practice only, cloud data untouched)
 let revQuizActive = false;
 let revQuizItems = [];
 let revQuizIdx = 0;
 let revQuizAnswers = {};
 let revQuizFinished = false;
+let revQuizMeta = { title: "Revision Practice", backToSubId: null };
 
 /* =========================================================
    1. SMART BULK QUESTION PARSER (10-25 Qs EK SAATH)
@@ -223,7 +226,7 @@ async function saveBulkQuestions() {
 }
 
 /* =========================================================
-   2. MY STATS TAB: OVERALL GROWTH + MISTAKE & STAR VAULT
+   2. MY STATS TAB: SUBJECT MASTERY + GROUP/SUBJECT FILTER + VAULT
 ========================================================= */
 async function renderStatsTab(forceReload = false) {
   revQuizActive = false;
@@ -233,11 +236,10 @@ async function renderStatsTab(forceReload = false) {
   if (!nonDraftSubs.length) {
     view.innerHTML = `
       <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
-      <div class="card muted anim-in">Abhi koi test complete nahi hua hai. Jaise hi tum pehla Live Test doge, tumhara score graph aur Mistake/Star revision vault yahan ban jayega.</div>`;
+      <div class="card muted anim-in">Abhi koi test complete nahi hua hai. Jaise hi tum pehla Live Test doge, tumhara subject analysis aur Mistake/Star revision vault yahan ban jayega.</div>`;
     return;
   }
 
-  // Load my attempts and needed sets once in background/on-demand
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
   if (forceReload || statsLoadedForUid !== currentUser.id) {
@@ -251,10 +253,7 @@ async function renderStatsTab(forceReload = false) {
             if (d.exists) db.attempts[attKey] = d.data();
           }
 
-          const authorIds = Object.values(db.setStatuses)
-            .filter((st) => st.subjectId === sub.id && st.authorId !== currentUser.id && st.status === "submitted" && st.count > 0)
-            .map((st) => st.authorId);
-
+          const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
           await Promise.all(
             authorIds.map(async (aid) => {
               const sKey = `${sub.id}_${aid}`;
@@ -282,33 +281,23 @@ function collectMyVaultAndStats() {
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const testRecords = [];
   const vaultItems = [];
-
-  let totalSolved = 0;
-  let totalCorrect = 0;
-  let totalWrong = 0;
-  let totalSkipped = 0;
-  let totalTimeSec = 0;
-  let timedQCount = 0;
+  const categoryMap = {};
 
   nonDraftSubs.forEach((sub) => {
     const att = getAttempt(sub.id, currentUser.id);
     if (!att || !att.submittedAt || !att.result) return;
 
     const r = att.result;
-    testRecords.push({
-      sub,
-      result: r,
-      dateStr: formatExamDate(sub)
-    });
-
-    totalSolved += r.attempted || 0;
-    totalCorrect += r.correct || 0;
-    totalWrong += r.wrong || 0;
-    totalSkipped += r.skipped || 0;
+    const folderKey = getTestFolderKey(sub);
+    const single = isSingleTest(sub);
 
     const sets = getEligibleSetsForUser(sub.id, currentUser.id);
     const markedMap = att.marked || {};
     const qTimes = att.qTimes || {};
+
+    let testTimeSec = 0;
+    let testTimedCount = 0;
+    let testStarCount = 0;
 
     sets.forEach(({ user: author, set }) => {
       set.questions.forEach((q) => {
@@ -317,16 +306,19 @@ function collectMyVaultAndStats() {
         const isWrong = Boolean(chosen && chosen !== q.correct);
         const isSkipped = !chosen;
 
+        if (isStarred) testStarCount++;
         if (qTimes[q.id]) {
-          totalTimeSec += qTimes[q.id];
-          timedQCount++;
+          testTimeSec += qTimes[q.id];
+          testTimedCount++;
         }
 
         if (isWrong || isStarred || isSkipped) {
           vaultItems.push({
             uidKey: `${sub.id}_${q.id}`,
             subId: sub.id,
-            subTitle: sub.title,
+            subTitle: getTestDisplayTitle(sub),
+            folderKey,
+            isSingle: single,
             authorName: author.name,
             q,
             chosen,
@@ -337,21 +329,55 @@ function collectMyVaultAndStats() {
         }
       });
     });
+
+    testRecords.push({
+      sub,
+      folderKey,
+      isSingle: single,
+      result: r,
+      dateStr: formatExamDate(sub),
+      timeSec: testTimeSec,
+      timedCount: testTimedCount,
+      starCount: testStarCount
+    });
+
+    if (!categoryMap[folderKey]) {
+      categoryMap[folderKey] = {
+        key: folderKey,
+        isSingle: single,
+        testsCount: 0,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        skipped: 0,
+        pctSum: 0
+      };
+    }
+    const cm = categoryMap[folderKey];
+    cm.testsCount++;
+    cm.attempted += r.attempted || 0;
+    cm.correct += r.correct || 0;
+    cm.wrong += r.wrong || 0;
+    cm.skipped += r.skipped || 0;
+    cm.pctSum += Number(r.percent) || 0;
   });
 
-  const overallAccuracy = totalSolved > 0 ? Math.round((totalCorrect / totalSolved) * 100) : 0;
-  const avgSecPerQ = timedQCount > 0 ? Math.round(totalTimeSec / timedQCount) : 0;
+  const categories = Object.values(categoryMap).map((c) => ({
+    ...c,
+    accuracy: c.attempted > 0 ? Math.round((c.correct / c.attempted) * 100) : 0,
+    avgScore: c.testsCount > 0 ? round2(c.pctSum / c.testsCount) : 0
+  }));
 
-  return {
-    testRecords,
-    vaultItems,
-    totalSolved,
-    totalCorrect,
-    totalWrong,
-    totalSkipped,
-    overallAccuracy,
-    avgSecPerQ
-  };
+  return { testRecords, vaultItems, categories };
+}
+
+function selectStatsCategoryForVault(folderKey) {
+  haptic(10);
+  vaultCategoryFilter = folderKey;
+  vaultSubjectFilter = "all";
+  renderStatsDashboard();
+  const el = document.getElementById("vault-section-anchor");
+  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function renderStatsDashboard() {
@@ -361,46 +387,145 @@ function renderStatsDashboard() {
   if (!data.testRecords.length) {
     view.innerHTML = `
       <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
-      <div class="card muted anim-in">Tumne abhi tak koi Live Test submit nahi kiya hai. Test dete hi yahan tumhara personal record aur Mistake Notebook dikhega.</div>`;
+      <div class="card muted anim-in">Tumne abhi tak koi Live Test submit nahi kiya hai. Test dete hi yahan tumhara subject-wise analysis aur Mistake Notebook dikhega.</div>`;
     return;
   }
 
-  // Score Progression Chart (Last 8 tests)
-  const recentTests = data.testRecords.slice(-8);
-  const chartBarsHtml = recentTests
-    .map((item) => {
-      const pct = Math.max(4, Math.min(100, Math.round(item.result.percent)));
-      const shortTitle = item.sub.title.length > 10 ? item.sub.title.slice(0, 10) + ".." : item.sub.title;
-      return `
-        <div class="chart-col" onclick="openHistorySubject('${item.sub.id}')">
-          <div class="chart-pct">${Math.round(item.result.percent)}%</div>
-          <div class="chart-track">
-            <div class="chart-fill" style="height:${pct}%"></div>
-          </div>
-          <div class="chart-lbl">${esc(shortTitle)}</div>
-        </div>`;
-    })
-    .join("");
+  const groupTestsCount = data.testRecords.filter((t) => !t.isSingle).length;
+  const singleTestsCount = data.testRecords.filter((t) => t.isSingle).length;
 
-  // Filter Vault Items
-  const filteredVault = data.vaultItems.filter((item) => {
-    if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
-    if (vaultFilter === "wrong") return item.isWrong;
-    if (vaultFilter === "starred") return item.isStarred;
-    if (vaultFilter === "skipped") return item.isSkipped;
-    return item.isWrong || item.isStarred; // default 'all' shows mistakes + starred
+  // Scope filtered records for Hero & Score Chart
+  const scopedRecords = data.testRecords.filter((t) => {
+    if (statsScopeFilter === "group") return !t.isSingle;
+    if (statsScopeFilter === "single") return t.isSingle;
+    return true;
   });
 
-  const wrongCount = data.vaultItems.filter((x) => x.isWrong).length;
-  const starCount = data.vaultItems.filter((x) => x.isStarred).length;
-  const skipCount = data.vaultItems.filter((x) => x.isSkipped).length;
+  let totalSolved = 0, totalCorrect = 0, totalWrong = 0, totalStars = 0, totalTimeSec = 0, timedQCount = 0;
+  scopedRecords.forEach((rec) => {
+    totalSolved += rec.result.attempted || 0;
+    totalCorrect += rec.result.correct || 0;
+    totalWrong += rec.result.wrong || 0;
+    totalStars += rec.starCount || 0;
+    totalTimeSec += rec.timeSec || 0;
+    timedQCount += rec.timedCount || 0;
+  });
+
+  const overallAccuracy = totalSolved > 0 ? Math.round((totalCorrect / totalSolved) * 100) : 0;
+  const avgSecPerQ = timedQCount > 0 ? Math.round(totalTimeSec / timedQCount) : 0;
+  const avgScorePct = scopedRecords.length
+    ? round2(scopedRecords.reduce((s, r) => s + (Number(r.result.percent) || 0), 0) / scopedRecords.length)
+    : 0;
+
+  // Subject-Wise Mastery & Weakness Detector (weakest subject highlighted)
+  const masteryList = data.categories
+    .filter((c) => {
+      if (statsScopeFilter === "group") return c.key === "Group Test";
+      if (statsScopeFilter === "single") return c.key !== "Group Test";
+      return true;
+    })
+    .sort((a, b) => a.accuracy - b.accuracy);
+
+  const masteryHtml = masteryList.length
+    ? masteryList
+        .map((c) => {
+          const meta = getSubjectMeta(c.key);
+          const level =
+            c.accuracy >= 75
+              ? { lbl: "Strong", col: "#059669", bg: "#ecfdf5" }
+              : c.accuracy >= 55
+              ? { lbl: "Average", col: "#d97706", bg: "#fffbeb" }
+              : { lbl: "Focus Needed", col: "#e11d48", bg: "#fff1f2" };
+
+          return `
+            <div class="mastery-row" onclick="selectStatsCategoryForVault('${esc(c.key)}')">
+              <div class="mastery-top">
+                <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                  <span style="font-size:16px;">${meta.icon}</span>
+                  <strong style="font-size:13.5px;">${esc(c.key)}</strong>
+                  <span class="muted" style="font-size:11.5px;">(${c.testsCount} ${c.testsCount === 1 ? "Test" : "Tests"})</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <span style="font-size:12px;font-weight:800;color:${level.col};">${c.accuracy}% Acc</span>
+                  <span class="mastery-tag" style="background:${level.bg};color:${level.col};">${level.lbl}</span>
+                </div>
+              </div>
+              <div class="mastery-bar-track">
+                <div class="mastery-bar-fill" style="width:${Math.max(5, Math.min(100, c.accuracy))}%;background:${level.col};"></div>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:4px;display:flex;justify-content:space-between;">
+                <span>Right: <b>${c.correct}</b> • Wrong: <b>${c.wrong}</b> • Skip: <b>${c.skipped}</b></span>
+                <span>Avg Score: <b>${c.avgScore}%</b> ↗</span>
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="muted" style="font-size:13px;">Is category me abhi koi test nahi diya hai.</div>`;
+
+  // Score Progression Chart (Last 8 tests in selected scope)
+  const recentTests = scopedRecords.slice(-8);
+  const chartBarsHtml = recentTests.length
+    ? recentTests
+        .map((item) => {
+          const pct = Math.max(4, Math.min(100, Math.round(item.result.percent)));
+          const shortTitle = item.sub.title.length > 10 ? item.sub.title.slice(0, 10) + ".." : item.sub.title;
+          return `
+            <div class="chart-col" onclick="openHistorySubject('${item.sub.id}')">
+              <div class="chart-pct">${Math.round(item.result.percent)}%</div>
+              <div class="chart-track">
+                <div class="chart-fill" style="height:${pct}%"></div>
+              </div>
+              <div class="chart-lbl">${esc(shortTitle)}</div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="muted" style="font-size:13px;padding:12px 0;">Is filter me abhi koi test nahi hai.</div>`;
+
+  // Category & Test Dropdowns for Mistake Vault
+  const usedFolderKeys = Array.from(new Set(data.testRecords.map((t) => t.folderKey)));
+  if (vaultCategoryFilter !== "all" && !usedFolderKeys.includes(vaultCategoryFilter)) {
+    vaultCategoryFilter = "all";
+  }
+
+  const matchingTestsForDropdown = data.testRecords.filter(
+    (t) => vaultCategoryFilter === "all" || t.folderKey === vaultCategoryFilter
+  );
+  if (vaultSubjectFilter !== "all" && !matchingTestsForDropdown.some((t) => t.sub.id === vaultSubjectFilter)) {
+    vaultSubjectFilter = "all";
+  }
+
+  const catOptions = [
+    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Folders (${usedFolderKeys.length})</option>`,
+    ...usedFolderKeys.map((fk) => {
+      const m = getSubjectMeta(fk);
+      return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
+    })
+  ].join("");
 
   const subOptions = [
-    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Subjects (${data.testRecords.length})</option>`,
-    ...data.testRecords.map(
+    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters (${matchingTestsForDropdown.length})</option>`,
+    ...matchingTestsForDropdown.map(
       (t) => `<option value="${t.sub.id}" ${vaultSubjectFilter === t.sub.id ? "selected" : ""}>${esc(t.sub.title)}</option>`
     )
   ].join("");
+
+  const scopedVaultBase = data.vaultItems.filter((item) => {
+    if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
+    if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
+    return true;
+  });
+
+  const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
+  const starCount = scopedVaultBase.filter((x) => x.isStarred).length;
+  const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
+  const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
+
+  const filteredVault = scopedVaultBase.filter((item) => {
+    if (vaultFilter === "wrong") return item.isWrong;
+    if (vaultFilter === "starred") return item.isStarred;
+    if (vaultFilter === "skipped") return item.isSkipped;
+    return item.isWrong || item.isStarred;
+  });
 
   const vaultCardsHtml = filteredVault.length
     ? filteredVault
@@ -430,7 +555,7 @@ function renderStatsDashboard() {
           return `
             <div class="card vault-card anim-in" style="padding:14px;">
               <div class="card-header" style="margin-bottom:6px;">
-                <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b> • By ${esc(item.authorName)}</span>
+                <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b>${!item.isSingle ? ` • By ${esc(item.authorName)}` : ""}</span>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
               </div>
               <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${idx + 1}. ${esc(item.q.text)}</div>
@@ -442,27 +567,41 @@ function renderStatsDashboard() {
 
   view.innerHTML = `
     <div class="section-title" style="margin-top:0;">
-      <span>My Overall Record</span>
+      <span>My Performance & Analysis</span>
       <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
+    </div>
+
+    <div class="filter-bar" style="margin-bottom:10px;">
+      <button class="filter-pill ${statsScopeFilter === "all" ? "active" : ""}" onclick="statsScopeFilter='all'; renderStatsDashboard();">All (${data.testRecords.length})</button>
+      <button class="filter-pill ${statsScopeFilter === "group" ? "active" : ""}" onclick="statsScopeFilter='group'; renderStatsDashboard();">👥 Group (${groupTestsCount})</button>
+      <button class="filter-pill ${statsScopeFilter === "single" ? "active" : ""}" onclick="statsScopeFilter='single'; renderStatsDashboard();">📚 Subjects (${singleTestsCount})</button>
     </div>
 
     <div class="card hero-result-card anim-in">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <div>
           <h3 style="font-size:18px;">${esc(currentUser.name)}</h3>
-          <div class="hero-sub">Personal Performance Summary</div>
+          <div class="hero-sub">${statsScopeFilter === "group" ? "Group Tests Record" : statsScopeFilter === "single" ? "Subject-Wise Tests Record" : "Overall Performance Summary"}</div>
         </div>
-        <span class="scope-pill" style="margin-top:0;">${data.testRecords.length} Tests Given</span>
+        <span class="scope-pill" style="margin-top:0;">${scopedRecords.length} Tests • Avg ${avgScorePct}%</span>
       </div>
 
       <div class="stat-grid-3">
-        <div class="stat-box"><div class="stat-val" style="color:#34d399">${data.overallAccuracy}%</div><div class="stat-lbl">Accuracy</div></div>
-        <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${data.totalSolved}</div><div class="stat-lbl">Solved Qs</div></div>
-        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${data.avgSecPerQ ? formatQTime(data.avgSecPerQ) : "--"}</div><div class="stat-lbl">Avg Speed/Q</div></div>
-        <div class="stat-box"><div class="stat-val" style="color:#34d399">${data.totalCorrect}</div><div class="stat-lbl">Total Right</div></div>
-        <div class="stat-box"><div class="stat-val" style="color:#fb7185">${data.totalWrong}</div><div class="stat-lbl">Total Wrong</div></div>
-        <div class="stat-box"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred Vault</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#34d399">${overallAccuracy}%</div><div class="stat-lbl">Accuracy</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${totalSolved}</div><div class="stat-lbl">Solved Qs</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${avgSecPerQ ? formatQTime(avgSecPerQ) : "--"}</div><div class="stat-lbl">Avg Speed/Q</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#34d399">${totalCorrect}</div><div class="stat-lbl">Total Right</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#fb7185">${totalWrong}</div><div class="stat-lbl">Total Wrong</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#c084fc">★ ${totalStars}</div><div class="stat-lbl">Starred</div></div>
       </div>
+    </div>
+
+    <div class="card anim-in">
+      <div class="section-title" style="margin-top:0;">
+        <span>Subject-Wise Analysis (Weakest First)</span>
+      </div>
+      <p class="muted" style="font-size:12px;margin:-4px 0 10px;">Kisi bhi subject par tap karo uski galtiyan aur ★ Starred questions seedha revise karne ke liye.</p>
+      ${masteryHtml}
     </div>
 
     <div class="card anim-in">
@@ -470,7 +609,7 @@ function renderStatsDashboard() {
       <div class="stats-chart">${chartBarsHtml}</div>
     </div>
 
-    <div class="section-title">
+    <div id="vault-section-anchor" class="section-title">
       <span>Mistake Notebook & ★ Star Vault</span>
       ${
         filteredVault.length
@@ -481,13 +620,16 @@ function renderStatsDashboard() {
 
     <div class="card anim-in" style="padding:13px;">
       <div class="grid-2" style="margin-bottom:8px;">
+        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderStatsDashboard();">${catOptions}</select>
         <select onchange="vaultSubjectFilter=this.value; renderStatsDashboard();">${subOptions}</select>
-        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
+      </div>
+      <div style="margin-bottom:8px;">
+        <button type="button" class="btn btn-sm btn-full ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
           ${vaultShowAnswers ? "👁 Hide Answers & Tricks" : "👁 Show Answers & Tricks"}
         </button>
       </div>
       <div class="filter-bar" style="margin-bottom:0;">
-        <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; renderStatsDashboard();">Mistakes + Star (${wrongCount + starCount})</button>
+        <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; renderStatsDashboard();">Mistakes + Star (${mistakeOrStarCount})</button>
         <button class="filter-pill ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; renderStatsDashboard();">Wrong (${wrongCount})</button>
         <button class="filter-pill ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; renderStatsDashboard();">★ Starred (${starCount})</button>
         <button class="filter-pill ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; renderStatsDashboard();">Skipped (${skipCount})</button>
@@ -499,11 +641,12 @@ function renderStatsDashboard() {
 }
 
 /* =========================================================
-   3. MINI REVISION PRACTICE QUIZ (MISTAKES & STARRED)
+   3. MINI REVISION & HISTORY RE-ATTEMPT PRACTICE QUIZ
 ========================================================= */
 function startRevisionQuiz() {
   const data = collectMyVaultAndStats();
   const pool = data.vaultItems.filter((item) => {
+    if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
     if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
     if (vaultFilter === "wrong") return item.isWrong;
     if (vaultFilter === "starred") return item.isStarred;
@@ -516,20 +659,74 @@ function startRevisionQuiz() {
     return;
   }
 
-  // Shuffle up to 25 questions
   const shuffled = pool.slice().sort(() => Math.random() - 0.5).slice(0, 25);
   revQuizItems = shuffled;
   revQuizIdx = 0;
   revQuizAnswers = {};
   revQuizFinished = false;
   revQuizActive = true;
+  revQuizMeta = {
+    title: vaultCategoryFilter !== "all" ? `${vaultCategoryFilter} Revision` : "Mistake & Star Revision",
+    backToSubId: null
+  };
   haptic(15);
   renderRevisionQuiz();
 }
 
+function startTestReattemptPractice(subId) {
+  const sub = db.subjects.find((s) => s.id === subId);
+  if (!sub) return;
+
+  const submittedAuthors = Object.values(db.setStatuses)
+    .filter((st) => st.subjectId === subId && st.status === "submitted" && st.count > 0)
+    .map((st) => st.authorId);
+
+  const items = [];
+  submittedAuthors.forEach((aid) => {
+    if (!isSingleTest(sub) && aid === currentUser.id) return;
+    const setObj = db.sets[`${subId}_${aid}`];
+    if (!setObj || !Array.isArray(setObj.questions)) return;
+    setObj.questions.forEach((q) => {
+      items.push({
+        uidKey: `re_${subId}_${q.id}`,
+        subTitle: getTestDisplayTitle(sub),
+        q
+      });
+    });
+  });
+
+  if (!items.length) {
+    showToast("Practice ke liye questions load nahi hue.", "warn");
+    return;
+  }
+
+  revQuizItems = items;
+  revQuizIdx = 0;
+  revQuizAnswers = {};
+  revQuizFinished = false;
+  revQuizActive = true;
+  revQuizMeta = {
+    title: `Re-Attempt Practice • ${sub.title}`,
+    backToSubId: subId
+  };
+  haptic(15);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderRevisionQuiz();
+}
+
+function exitRevisionQuiz() {
+  revQuizActive = false;
+  if (revQuizMeta && revQuizMeta.backToSubId) {
+    openHistorySubject(revQuizMeta.backToSubId);
+  } else {
+    renderStatsDashboard();
+  }
+}
+
 function renderRevisionQuiz() {
-  if (!revQuizActive) return renderStatsDashboard();
+  if (!revQuizActive) return exitRevisionQuiz();
   const view = document.getElementById("main-view");
+  const isHistoryPractice = Boolean(revQuizMeta && revQuizMeta.backToSubId);
 
   if (revQuizFinished) {
     let right = 0, wrong = 0;
@@ -539,18 +736,20 @@ function renderRevisionQuiz() {
       if (ch === item.q.correct) right++;
       else wrong++;
     });
+    const skipped = revQuizItems.length - (right + wrong);
 
     view.innerHTML = `
       <div class="card hero-result-card anim-in">
-        <h3>Revision Practice Complete!</h3>
-        <div class="hero-sub">Purani galtiyon aur starred questions ka quick test</div>
+        <h3>Practice Complete!</h3>
+        <div class="hero-sub">${esc(revQuizMeta.title)} (Official ranking unchanged)</div>
         <div class="stat-grid-3" style="margin-top:14px;">
           <div class="stat-box"><div class="stat-val">${revQuizItems.length}</div><div class="stat-lbl">Total</div></div>
           <div class="stat-box"><div class="stat-val" style="color:#34d399">${right}</div><div class="stat-lbl">Right</div></div>
           <div class="stat-box"><div class="stat-val" style="color:#fb7185">${wrong}</div><div class="stat-lbl">Wrong</div></div>
         </div>
+        ${skipped ? `<div class="muted" style="text-align:center;margin-top:8px;font-size:12px;color:#cbd5e1;">Skipped: ${skipped}</div>` : ""}
         <div class="btn-row" style="margin-top:14px;">
-          <button class="btn btn-outline btn-full" onclick="revQuizActive=false; renderStatsDashboard();">&larr; Back to My Stats</button>
+          <button class="btn btn-outline btn-full" onclick="exitRevisionQuiz()">&larr; ${isHistoryPractice ? "Back to Ranking" : "Back to My Stats"}</button>
         </div>
       </div>`;
     return;
@@ -582,12 +781,12 @@ function renderRevisionQuiz() {
 
   view.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="revQuizActive=false; renderStatsDashboard();">&larr; Exit Practice</button>
-      <span class="q-num-badge">Revision ${revQuizIdx + 1} / ${revQuizItems.length}</span>
+      <button class="btn btn-sm btn-outline" onclick="exitRevisionQuiz()">&larr; Exit Practice</button>
+      <span class="q-num-badge">Q ${revQuizIdx + 1} / ${revQuizItems.length}</span>
     </div>
 
     <div class="card anim-in">
-      <div class="muted" style="font-size:12px;margin-bottom:8px;">From: <b>${esc(item.subTitle)}</b></div>
+      <div class="muted" style="font-size:12px;margin-bottom:8px;"><b>${esc(item.subTitle)}</b> • Practice Mode</div>
       <div class="q-text">${esc(item.q.text)}</div>
       ${optsHtml}
       ${expHtml}
@@ -607,6 +806,7 @@ function pickRevisionOpt(uidKey, opt) {
   revQuizAnswers[uidKey] = opt;
   renderRevisionQuiz();
 }
+
 /* =========================================================
    4. SMART QUESTION SOLVERS & TIME BREAKDOWN MODAL
 ========================================================= */
@@ -619,8 +819,9 @@ function openQuestionSolversModal(subId, authorId, qId) {
   const q = qIdx !== -1 ? setObj.questions[qIdx] : null;
   if (!sub || !q) return;
 
+  const singleMode = typeof isSingleTest === "function" && isSingleTest(sub);
   const eligibleUsers = db.users
-    .filter((u) => u.id !== authorId)
+    .filter((u) => (singleMode ? true : u.id !== authorId))
     .map((u) => ({ user: u, att: getAttempt(subId, u.id) }))
     .filter((x) => x.att && x.att.submittedAt);
 
@@ -641,7 +842,6 @@ function openQuestionSolversModal(subId, authorId, qId) {
     }
   });
 
-  // Sort right solvers by fastest time
   rightList.sort((a, b) => {
     const ta = a.spent !== null ? a.spent : 999999;
     const tb = b.spent !== null ? b.spent : 999999;
@@ -705,7 +905,7 @@ function openQuestionSolversModal(subId, authorId, qId) {
   openModal(
     `Q${qIdx + 1} • Right Answer Report (${rightList.length}/${eligibleUsers.length})`,
     `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
-       <span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name)}</b></span>
+       ${!singleMode ? `<span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name)}</b></span>` : ""}
        <span class="q-meta-pill pill-my-time" style="background:var(--success-bg);color:#065f46;border-color:#a7f3d0;">✓ Ans: <b>Option ${q.correct}</b></span>
        ${avgSec !== null ? `<span class="q-meta-pill pill-avg-time">📊 Group Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
      </div>
@@ -1869,6 +2069,1328 @@ async function saveAiGeneratedQuestions() {
   } catch (err) {
     console.error(err);
     showToast("Save fail ho gaya, internet check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+/* =========================================================
+   7. PERSONAL SELF-QUIZ (100% PRIVATE AI REVISION + HISTORY)
+========================================================= */
+let pqCache = { uid: "", list: [] };
+let pqFiles = [];
+let pqCreatorTab = "ai"; // 'ai' | 'bulk'
+let pqCreatorMode = "generate"; // 'generate' | 'extract'
+let pqDraftQuiz = null;
+
+// Active Personal CBT Exam State
+let pqActiveQuiz = null;
+let pqRun = null;
+let pqTimer = null;
+
+// Personal History & Review State
+let pqHistCatFilter = "all";
+let pqReviewQuizId = null;
+let pqReviewStatusFilter = "all";
+
+function pqStopTimer() {
+  if (pqTimer) {
+    clearInterval(pqTimer);
+    pqTimer = null;
+  }
+}
+
+function stopPersonalQuizMode() {
+  pqStopTimer();
+  pqActiveQuiz = null;
+  pqRun = null;
+}
+
+function resetPersonalQuizzesCache() {
+  stopPersonalQuizMode();
+  pqCache = { uid: "", list: [] };
+  pqReviewQuizId = null;
+}
+
+async function loadPersonalQuizzes(force = false) {
+  if (!currentUser) return [];
+  if (!force && pqCache.uid === currentUser.id) return pqCache.list;
+  try {
+    const snap = await fs
+      .collection("personal")
+      .doc(currentUser.id)
+      .collection("quizzes")
+      .orderBy("createdAt", "desc")
+      .get();
+    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    pqCache = { uid: currentUser.id, list };
+    return list;
+  } catch (err) {
+    console.error("Personal quiz load error:", err);
+    return pqCache.uid === currentUser.id ? pqCache.list : [];
+  }
+}
+
+/* --- CREATE TAB LAUNCHER CARD (HAR MEMBER KO DIKHEGA) --- */
+function renderPersonalLauncherCardHtml() {
+  if (!currentUser) return "";
+  return `
+    <div class="personal-launch-card anim-in">
+      <div class="personal-launch-top">
+        <div>
+          <span class="private-pill">🔒 100% Private • Sirf Tumhare Liye</span>
+          <h3 style="color:#fff;font-size:16.5px;margin-top:7px;">Create Your Own AI Quiz</h3>
+          <p style="color:#cbd5e1;font-size:12.5px;margin-top:3px;line-height:1.45;">
+            Aaj jo padha uski photo daalo, AI se questions banwao aur khud apna private revision exam do. Koi doosra (Admin bhi) tumhara record nahi dekh sakta.
+          </p>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:12px;">
+        <button type="button" class="btn btn-ai-magic btn-sm" style="flex:1;" onclick="openPersonalQuizCreator()">
+          ✨ Naya Personal AI Quiz Banao
+        </button>
+        <button type="button" class="btn btn-glass btn-sm" onclick="openPersonalHistoryView()">
+          📂 My Self History
+        </button>
+      </div>
+    </div>`;
+}
+
+/* --- HISTORY TAB PRIVATE FOLDER BANNER --- */
+function renderPersonalHistoryBannerHtml() {
+  if (!currentUser) return "";
+  const isLoaded = pqCache.uid === currentUser.id;
+  const count = isLoaded ? pqCache.list.length : null;
+  const doneCount = isLoaded ? pqCache.list.filter((q) => q.status === "completed").length : 0;
+
+  if (!isLoaded) {
+    loadPersonalQuizzes(false).then((list) => {
+      const subEl = document.getElementById("pq-history-banner-sub");
+      if (subEl) {
+        const done = list.filter((x) => x.status === "completed").length;
+        subEl.textContent = `100% Private Self-Revision • ${list.length} ${list.length === 1 ? "Quiz" : "Quizzes"} (${done} Completed)`;
+      }
+    });
+  }
+
+  return `
+    <div class="history-personal-banner anim-in" onclick="openPersonalHistoryView()">
+      <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+        <div class="personal-banner-icon">🔒</div>
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            <strong style="font-size:16px;color:#fff;">My Self Quiz</strong>
+            <span class="private-pill" style="padding:2px 8px;font-size:10px;">Only You</span>
+          </div>
+          <div id="pq-history-banner-sub" style="font-size:12px;color:#d1fae5;margin-top:2px;">
+            ${
+              count !== null
+                ? `100% Private Self-Revision • ${count} ${count === 1 ? "Quiz" : "Quizzes"} (${doneCount} Completed)`
+                : "100% Private Self-Revision • Tap karke apna record dekho"
+            }
+          </div>
+        </div>
+      </div>
+      <span style="font-size:18px;font-weight:800;color:#6ee7b7;flex-shrink:0;">&rarr;</span>
+    </div>`;
+}
+
+/* =========================================================
+   PERSONAL QUIZ CREATOR MODAL (AI PHOTO + BULK PASTE)
+========================================================= */
+async function openPersonalQuizCreator() {
+  haptic(12);
+  pqFiles = [];
+  pqDraftQuiz = null;
+  pqCreatorTab = "ai";
+  pqCreatorMode = "generate";
+
+  const rawKey = await getSharedAiKeyRaw();
+  const keyCount = parseAiKeysList(rawKey).length;
+  const isAdmin = currentUser && currentUser.role === "admin";
+
+  const subjectOpts = `
+    <optgroup label="Core GK Subjects">
+      ${CORE_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+    </optgroup>
+    <optgroup label="Other Subjects">
+      ${EXTRA_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+    </optgroup>`;
+
+  openModal(
+    "🔒 Create Your Own Quiz (Private)",
+    `<div class="ai-header-bar">
+       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
+         ${keyCount ? "🧠 AI Engine Ready • 100% Private" : "⚠️ AI Key Set Nahi Hai"}
+       </span>
+       ${
+         isAdmin || !keyCount
+           ? `<button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('pq-key-box').classList.toggle('hidden')">⚙️ API Key</button>`
+           : ""
+       }
+     </div>
+
+     <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Key</div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Apni free Gemini API key yahan save karo (sirf tumhare browser me safe rahegi).</p>
+       <div style="display:flex;gap:6px;">
+         <input type="password" id="pq-key-in" placeholder="AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
+         <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
+       </div>
+     </div>
+
+     <div class="grid-2">
+       <div class="form-group">
+         <label>Subject (Personal Folder)</label>
+         <select id="pq-category">${subjectOpts}</select>
+       </div>
+       <div class="form-group">
+         <label>Chapter / Topic Name</label>
+         <input type="text" id="pq-title" placeholder="Jaise: Mughal Vansh / Polity Ch-2" />
+       </div>
+     </div>
+
+     <div class="grid-2">
+       <div class="form-group">
+         <label>Exam Time (Minutes)</label>
+         <input type="number" id="pq-time" value="15" min="1" max="180" />
+       </div>
+       <div class="form-group">
+         <label>Negative Marking</label>
+         <select id="pq-neg">
+           <option value="0.25" selected>1/4 (-0.25)</option>
+           <option value="0">No Negative (0)</option>
+           <option value="0.33">1/3 (-0.33)</option>
+           <option value="0.5">1/2 (-0.50)</option>
+         </select>
+       </div>
+     </div>
+
+     <div class="ai-mode-grid" style="margin-bottom:10px;">
+       <button type="button" id="pq-tab-ai" class="ai-mode-btn active" onclick="switchPqCreatorTab('ai')">
+         <div class="ai-mode-title">📸 Photo → AI</div>
+         <div class="ai-mode-sub">Book / Notes photo se auto MCQs</div>
+       </button>
+       <button type="button" id="pq-tab-bulk" class="ai-mode-btn" onclick="switchPqCreatorTab('bulk')">
+         <div class="ai-mode-title">📋 Bulk Paste</div>
+         <div class="ai-mode-sub">Text / Gemini App se paste karo</div>
+       </button>
+     </div>
+
+     <!-- AI PHOTO SECTION -->
+     <div id="pq-sec-ai">
+       <div class="filter-bar" style="margin:0 0 10px;">
+         <button type="button" id="pq-m-gen" class="filter-pill active" onclick="setPqAiMode('generate')">📖 Book/Notes se Banao</button>
+         <button type="button" id="pq-m-ext" class="filter-pill" onclick="setPqAiMode('extract')">🎯 PYQ Extract Karo</button>
+       </div>
+
+       <label class="ai-upload-zone" for="pq-file-in">
+         <div style="font-size:21px;margin-bottom:2px;">📷</div>
+         <div style="font-weight:800;font-size:13px;color:var(--navy);">Aaj Padhe Hue 1–4 Pages Chuno</div>
+         <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera ya Gallery se select karo</div>
+         <input type="file" id="pq-file-in" accept="image/*" multiple class="hidden" onchange="handlePqFilesPicked(this)" />
+       </label>
+       <div id="pq-thumb-grid" class="ai-thumb-grid"></div>
+
+       <div class="grid-2" id="pq-ai-count-row">
+         <div class="form-group">
+           <label>Kitne Questions?</label>
+           <select id="pq-q-count">
+             <option value="10">10 Questions</option>
+             <option value="15">15 Questions</option>
+             <option value="25" selected>25 Questions (Best)</option>
+             <option value="35">35 Questions</option>
+             <option value="50">50 Questions</option>
+           </select>
+         </div>
+         <div class="form-group">
+           <label>Language</label>
+           <select id="pq-q-lang">
+             <option value="Hindi">Hindi (Devanagari)</option>
+             <option value="English">English (100% Pure)</option>
+             <option value="Same as photo">Same as Book Page</option>
+           </select>
+         </div>
+       </div>
+
+       <div class="grid-2">
+         <div class="form-group" id="pq-ai-level-wrap">
+           <label>Exam Level</label>
+           <select id="pq-q-level">
+             <option value="ssc">SSC / Railway Mix</option>
+             <option value="hard">Hard Tier-2 (Statement)</option>
+             <option value="fast">Fast Revision (One-Liner)</option>
+           </select>
+         </div>
+         <div class="form-group">
+           <label>AI Quality Engine</label>
+           <select id="pq-model-pref">
+             <option value="smart" selected>Auto: 3.8/2.5 First</option>
+             <option value="strict">Strict: Sirf 3.8/2.5</option>
+           </select>
+         </div>
+       </div>
+
+       <div id="pq-progress-note" class="hidden" style="margin-bottom:10px;"></div>
+
+       <button type="button" id="btn-pq-generate" class="btn btn-ai-magic btn-full" onclick="runPersonalAiQuizGen()">
+         ✨ Private Quiz Banao (No-Spoiler)
+       </button>
+     </div>
+
+     <!-- BULK PASTE / PRO FALLBACK SECTION -->
+     <div id="pq-sec-bulk" class="hidden">
+       <p class="muted" style="font-size:12px;margin-bottom:8px;">
+         Gemini App se bana JSON ya normal MCQ text paste karo — seedha private blind exam start ho jayega.
+       </p>
+       <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="JSON ya numbered MCQs (A-D + Ans) yahan paste karo..."></textarea>
+       <button type="button" class="btn btn-purple btn-full" style="margin-top:8px;" onclick="buildPersonalQuizFromBulk()">
+         ✓ Questions Ready Karo
+       </button>
+     </div>
+
+     <!-- READY TO START BOX (ANSWERS HIDDEN FOR REAL EXAM FEEL) -->
+     <div id="pq-ready-box" class="hidden" style="margin-top:12px;"></div>`
+  );
+}
+
+async function savePqLocalKey() {
+  const val = (document.getElementById("pq-key-in").value || "").trim();
+  const keys = parseAiKeysList(val);
+  if (!keys.length) {
+    showToast("Sahi Gemini API Key daalo!", "warn");
+    return;
+  }
+  if (currentUser && currentUser.role === "admin") {
+    await saveSharedAiKey(val);
+  } else {
+    localStorage.setItem("cbt_gemini_key", keys.join(", "));
+    aiCachedKeyRaw = keys.join(", ");
+    showToast("Tumhari personal API key save ho gayi!", "success");
+  }
+  openPersonalQuizCreator();
+}
+
+function switchPqCreatorTab(tab) {
+  haptic(8);
+  pqCreatorTab = tab;
+  document.getElementById("pq-tab-ai").classList.toggle("active", tab === "ai");
+  document.getElementById("pq-tab-bulk").classList.toggle("active", tab === "bulk");
+  document.getElementById("pq-sec-ai").classList.toggle("hidden", tab !== "ai");
+  document.getElementById("pq-sec-bulk").classList.toggle("hidden", tab !== "bulk");
+}
+
+function setPqAiMode(mode) {
+  haptic(8);
+  pqCreatorMode = mode;
+  document.getElementById("pq-m-gen").classList.toggle("active", mode === "generate");
+  document.getElementById("pq-m-ext").classList.toggle("active", mode === "extract");
+  const cRow = document.getElementById("pq-ai-count-row");
+  const lWrap = document.getElementById("pq-ai-level-wrap");
+  if (mode === "extract") {
+    if (cRow) cRow.firstElementChild.classList.add("hidden");
+    if (lWrap) lWrap.classList.add("hidden");
+  } else {
+    if (cRow) cRow.firstElementChild.classList.remove("hidden");
+    if (lWrap) lWrap.classList.remove("hidden");
+  }
+}
+
+function handlePqFilesPicked(inputEl) {
+  const picked = Array.from(inputEl.files || []);
+  if (!picked.length) return;
+  picked.forEach((f) => {
+    if (pqFiles.length < 4) pqFiles.push(f);
+  });
+  if (picked.length > 4 || pqFiles.length >= 4) {
+    showToast("Ek baar me max 4 pages select kar sakte ho.");
+  }
+  inputEl.value = "";
+  renderPqThumbs();
+}
+
+function removePqFile(idx) {
+  pqFiles.splice(idx, 1);
+  renderPqThumbs();
+}
+
+function renderPqThumbs() {
+  const grid = document.getElementById("pq-thumb-grid");
+  if (!grid) return;
+  if (!pqFiles.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = pqFiles
+    .map((f, idx) => {
+      const url = URL.createObjectURL(f);
+      return `
+        <div class="ai-thumb-item">
+          <img src="${url}" alt="Page ${idx + 1}" />
+          <span class="ai-thumb-num">P${idx + 1}</span>
+          <button type="button" class="ai-thumb-del" onclick="removePqFile(${idx})">&times;</button>
+        </div>`;
+    })
+    .join("");
+}
+
+async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
+  const category = (document.getElementById("pq-category") && document.getElementById("pq-category").value) || "Other";
+  const rawTitle = (document.getElementById("pq-title") && document.getElementById("pq-title").value.trim()) || "";
+  const timeMin = Math.max(1, parseInt((document.getElementById("pq-time") && document.getElementById("pq-time").value) || "15", 10) || 15);
+  const negMark = parseFloat((document.getElementById("pq-neg") && document.getElementById("pq-neg").value) || "0.25") || 0;
+
+  const cleanQs = questions.map((q) => {
+    const o = {
+      id: q.id || uid("pq"),
+      text: q.text,
+      options: q.options,
+      correct: q.correct
+    };
+    if (q.topic) o.topic = q.topic;
+    if (q.explanation) o.explanation = q.explanation;
+    return o;
+  });
+
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const quizId = uid("pquiz");
+
+  const quizObj = {
+    id: quizId,
+    userId: currentUser.id,
+    title: rawTitle || `${category} Revision (${cleanQs.length} Qs)`,
+    category,
+    timeMin,
+    marksPerQ: 1,
+    negMark,
+    examDate: todayStr,
+    source: sourceLabel || "AI Photo",
+    status: "ready",
+    questions: cleanQs,
+    attempt: null,
+    attemptCount: 0,
+    bestPercent: null,
+    createdAt: Date.now()
+  };
+
+  await fs
+    .collection("personal")
+    .doc(currentUser.id)
+    .collection("quizzes")
+    .doc(quizId)
+    .set(quizObj);
+
+  if (pqCache.uid === currentUser.id) {
+    pqCache.list.unshift(quizObj);
+  } else {
+    pqCache = { uid: currentUser.id, list: [quizObj] };
+  }
+
+  pqDraftQuiz = quizObj;
+  renderPqReadyLaunchBox(quizObj);
+}
+
+function renderPqReadyLaunchBox(quizObj) {
+  const box = document.getElementById("pq-ready-box");
+  if (!box) return;
+  box.classList.remove("hidden");
+  box.innerHTML = `
+    <div style="background:linear-gradient(135deg,#ecfdf5,#f0fdfa);border:1.5px solid #6ee7b7;border-radius:15px;padding:13px;">
+      <div style="font-size:13.5px;font-weight:800;color:#065f46;">
+        🙈 ${quizObj.questions.length} Private Questions Ready! (Answers Chhupe Hain)
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:3px;color:#047857;">
+        <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Tumhare private cloud me save ho gaya hai.
+      </div>
+      <div class="btn-row" style="margin-top:10px;">
+        <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${quizObj.id}')">
+          ▶ Start Private Exam Now &rarr;
+        </button>
+      </div>
+    </div>`;
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function runPersonalAiQuizGen() {
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    document.getElementById("pq-key-box").classList.remove("hidden");
+    showToast("Pehle AI API Key set karo (ya Admin se bolo save kare).", "warn");
+    return;
+  }
+
+  if (!pqFiles.length) {
+    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
+    return;
+  }
+
+  const targetCount = parseInt(document.getElementById("pq-q-count").value, 10) || 25;
+  const lang = document.getElementById("pq-q-lang").value;
+  const levelKey = document.getElementById("pq-q-level").value;
+  const modelPref = document.getElementById("pq-model-pref").value || "smart";
+
+  const noteEl = document.getElementById("pq-progress-note");
+  const btn = document.getElementById("btn-pq-generate");
+  btn.disabled = true;
+  noteEl.classList.remove("hidden");
+
+  const startedMs = Date.now();
+  let statusText = "⏳ Photo ready ho rahi hai...";
+  let lastUsedModel = "";
+
+  const updateBanner = () => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    if (noteEl) {
+      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    }
+  };
+  updateBanner();
+  const clock = setInterval(updateBanner, 1000);
+
+  try {
+    const imageParts = await Promise.all(pqFiles.map((f) => compressImageForAi(f)));
+    let collected = [];
+
+    if (pqCreatorMode === "extract") {
+      const langRule = buildLanguageDirective(lang);
+      const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
+      const usrPrompt = `Extract EVERY printed objective MCQ from these book/test page image(s).
+Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write a crisp 1-line "explanation".
+${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
+
+      const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
+        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        updateBanner();
+      });
+      lastUsedModel = resObj.usedModel;
+      collected = resObj.questions;
+    } else {
+      const batches = buildSmartBatches(targetCount);
+      const seen = new Set();
+
+      for (let b = 0; b < batches.length; b++) {
+        const batchSize = batches[b];
+        const avoidLines = collected.length
+          ? `\n\nALREADY GENERATED — DO NOT REPEAT:\n${collected.map((q, i) => `${i + 1}. ${q.text.slice(0, 85)}`).join("\n")}`
+          : "";
+        const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
+
+        try {
+          const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
+            const bTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
+            statusText = `🧠 ${model} (${tag})${bTag} ${batchSize} Qs bana raha hai...`;
+            updateBanner();
+          });
+          lastUsedModel = resObj.usedModel;
+          resObj.questions.forEach((q) => {
+            const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();
+            if (!seen.has(sig)) {
+              seen.add(sig);
+              collected.push(q);
+            }
+          });
+        } catch (batchErr) {
+          if (collected.length > 0) break;
+          throw batchErr;
+        }
+      }
+    }
+
+    if (!collected.length) {
+      throw new Error("Photo clear nahi padh paya. Saaf photo ke saath dobara try karo.");
+    }
+
+    statusText = "☁️ Private cloud me save ho raha hai...";
+    updateBanner();
+    await saveGeneratedPersonalQuiz(collected, `AI (${lastUsedModel || "Gemini"})`);
+
+    const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${collected.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)</div>`;
+    haptic(22);
+  } catch (err) {
+    console.error(err);
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    showToast(err.message || "AI fail ho gaya.", "warn");
+  } finally {
+    clearInterval(clock);
+    btn.disabled = false;
+  }
+}
+
+async function buildPersonalQuizFromBulk() {
+  const raw = (document.getElementById("pq-bulk-text").value || "").trim();
+  if (!raw) {
+    showToast("Pehle questions paste karo!", "warn");
+    return;
+  }
+  let list = extractJsonArrayFromAiText(raw);
+  if (!list.length && typeof parseBulkText === "function") {
+    list = parseBulkText(raw, "").valid;
+  }
+  if (!list.length) {
+    showToast("Format sahi nahi mila — valid JSON ya A-D + Ans format paste karo.", "warn");
+    return;
+  }
+
+  setLoading(true, "Creating private quiz...");
+  try {
+    await saveGeneratedPersonalQuiz(list, "Bulk Paste");
+    haptic(18);
+    showToast(`${list.length} Private questions ready ho gaye!`, "success");
+  } catch (err) {
+    console.error(err);
+    showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* =========================================================
+   PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
+========================================================= */
+async function startPersonalExam(quizId, isReattempt = false) {
+  setLoading(true, "Loading your private quiz...");
+  try {
+    const list = await loadPersonalQuizzes(false);
+    const quiz = list.find((q) => q.id === quizId);
+    if (!quiz || !quiz.questions || !quiz.questions.length) {
+      showToast("Quiz nahi mila.", "warn");
+      return;
+    }
+
+    stopAllTimers();
+    pqStopTimer();
+    examSubjectId = null;
+    builderSubjectId = null;
+
+    pqActiveQuiz = quiz;
+    pqRun = {
+      qIdx: 0,
+      answers: {},
+      visited: {},
+      marked: {},
+      qTimes: {},
+      startedAt: Date.now(),
+      screenMode: "runner", // 'runner' | 'summary' | 'list' | 'filtered'
+      filteredMode: null,
+      filteredQueue: [],
+      filteredIdx: 0,
+      isReattempt: Boolean(isReattempt)
+    };
+
+    haptic(15);
+    setExamChrome(true);
+    renderPersonalExamScreen();
+    startPersonalExamTimer();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function getPqRemainingSec() {
+  if (!pqActiveQuiz || !pqRun) return 0;
+  const elapsed = Math.floor((Date.now() - pqRun.startedAt) / 1000);
+  return Math.max(0, (pqActiveQuiz.timeMin || 15) * 60 - elapsed);
+}
+
+function getPqCounts() {
+  const qs = pqActiveQuiz.questions;
+  let answered = 0, unattempted = 0, skippedVisited = 0, notVisited = 0, marked = 0;
+  qs.forEach((q) => {
+    const hasAns = Boolean(pqRun.answers[q.id]);
+    const isVis = Boolean(pqRun.visited[q.id]);
+    if (hasAns) answered++;
+    else {
+      unattempted++;
+      if (isVis) skippedVisited++;
+      else notVisited++;
+    }
+    if (pqRun.marked[q.id]) marked++;
+  });
+  return { total: qs.length, answered, unattempted, skippedVisited, notVisited, marked };
+}
+
+function startPersonalExamTimer() {
+  pqStopTimer();
+  pqTimer = setInterval(() => {
+    if (!pqActiveQuiz || !pqRun) return pqStopTimer();
+    const left = getPqRemainingSec();
+    const el = document.getElementById("pq-live-timer");
+    if (left <= 0) {
+      pqStopTimer();
+      finalizePersonalExam(true);
+      return;
+    }
+    if (el) {
+      el.textContent = formatClock(left);
+      el.classList.toggle("low", left <= 60);
+    }
+    if (pqRun.screenMode === "runner" || pqRun.screenMode === "filtered") {
+      const curQ =
+        pqRun.screenMode === "filtered"
+          ? pqRun.filteredQueue[pqRun.filteredIdx] && pqRun.filteredQueue[pqRun.filteredIdx].q
+          : pqActiveQuiz.questions[pqRun.qIdx];
+      if (curQ) {
+        pqRun.qTimes[curQ.id] = (pqRun.qTimes[curQ.id] || 0) + 1;
+        const qEl = document.getElementById("pq-live-q-timer");
+        if (qEl) qEl.textContent = `⏱ ${formatClock(pqRun.qTimes[curQ.id])}`;
+      }
+    }
+  }, 1000);
+}
+
+function renderPqHeader() {
+  const left = getPqRemainingSec();
+  const c = getPqCounts();
+  const pct = c.total > 0 ? Math.round((c.answered / c.total) * 100) : 0;
+  return `
+    <div class="exam-header">
+      <div class="exam-title-wrap">
+        <div class="exam-sub-name">🔒 ${esc(pqActiveQuiz.title)}</div>
+        <div class="exam-sub-meta">${esc(pqActiveQuiz.category)} • +${pqActiveQuiz.marksPerQ} / -${pqActiveQuiz.negMark} • ${c.answered}/${c.total} Solved</div>
+      </div>
+      <div class="exam-right-controls">
+        <div id="pq-live-timer" class="timer-pill ${left <= 60 ? "low" : ""}">${formatClock(left)}</div>
+        <button class="btn btn-sm btn-glass" onclick="openPqPaletteDrawer()">Palette</button>
+        <button class="btn btn-sm btn-success" onclick="pqRun.screenMode='summary'; renderPersonalExamScreen();">Submit</button>
+      </div>
+    </div>
+    <div class="exam-progress-track">
+      <div class="exam-progress-fill" style="width:${pct}%"></div>
+    </div>`;
+}
+
+function renderPersonalExamScreen() {
+  if (!pqActiveQuiz || !pqRun) return openPersonalHistoryView();
+  const c = getPqCounts();
+
+  if (pqRun.screenMode === "summary") {
+    document.getElementById("main-view").innerHTML = `
+      <div class="exam-protected">
+        ${renderPqHeader()}
+        <div class="exam-body">
+          <div class="card anim-in">
+            <h3 style="margin-bottom:4px;">Private Exam Summary</h3>
+            <p class="muted">Final submit karte hi tumhara result aur sabhi solutions unlock ho jayenge.</p>
+            <div class="stat-grid">
+              <div class="stat-box"><div class="stat-val">${c.total}</div><div class="stat-lbl">Total Qs</div></div>
+              <div class="stat-box"><div class="stat-val" style="color:var(--success)">${c.answered}</div><div class="stat-lbl">Answered</div></div>
+              <div class="stat-box clickable" style="border-color:#fcd34d;background:#fffbeb;" onclick="openPqQuickList('unattempted')">
+                <div class="stat-val" style="color:var(--warn)">${c.unattempted}</div>
+                <div class="stat-lbl">Skip / Left ↗</div>
+              </div>
+              <div class="stat-box clickable" style="border-color:#ddd6fe;background:#f5f3ff;" onclick="openPqQuickList('marked')">
+                <div class="stat-val" style="color:var(--purple)">${c.marked}</div>
+                <div class="stat-lbl">★ Starred ↗</div>
+              </div>
+            </div>
+            <div class="btn-row">
+              ${c.unattempted > 0 ? `<button class="btn btn-warn btn-full" onclick="openPqQuickList('unattempted')">Chhoote Hue Questions Dekho (${c.unattempted})</button>` : ""}
+              ${c.marked > 0 ? `<button class="btn btn-purple btn-full" onclick="openPqQuickList('marked')">★ Starred Questions Dekho (${c.marked})</button>` : ""}
+            </div>
+          </div>
+
+          <div class="card anim-in" style="background:#ecfdf5;border-color:#6ee7b7;">
+            <div class="btn-row" style="margin-top:0;">
+              <button class="btn btn-outline" onclick="pqRun.screenMode='runner'; renderPersonalExamScreen();">&larr; Back</button>
+              <button class="btn btn-success" style="flex:1;" onclick="finalizePersonalExam(false)">Final Submit & See Result</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (pqRun.screenMode === "list") {
+    const isUnatt = pqRun.filteredMode === "unattempted";
+    pqRun.filteredQueue = buildPqFilteredQueue(pqRun.filteredMode);
+
+    const cards = pqRun.filteredQueue.length
+      ? pqRun.filteredQueue
+          .map((item, idx) => {
+            const ans = pqRun.answers[item.q.id];
+            const vis = pqRun.visited[item.q.id];
+            const badge = isUnatt
+              ? vis
+                ? `<span class="badge badge-skip">Skipped</span>`
+                : `<span class="badge badge-completed">Not Visited</span>`
+              : ans
+              ? `<span class="badge badge-live">Answered (${ans})</span>`
+              : `<span class="badge badge-skip">Unattempted</span>`;
+
+            return `
+              <div class="q-list-item anim-in" onclick="startPqFilteredReview('${pqRun.filteredMode}', ${idx})">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="muted" style="font-size:12px;"><b>Q${item.qIndex + 1}</b> ${pqRun.marked[item.q.id] ? "★" : ""}</span>
+                  ${badge}
+                </div>
+                <div class="q-list-preview">${esc(item.q.text)}</div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is list me koi question nahi hai.</div>`;
+
+    document.getElementById("main-view").innerHTML = `
+      <div class="exam-protected">
+        ${renderPqHeader()}
+        <div class="review-banner ${isUnatt ? "unatt-banner" : ""}">
+          <span>${isUnatt ? `Unattempted List (${pqRun.filteredQueue.length})` : `★ Starred List (${pqRun.filteredQueue.length})`}</span>
+          <button class="btn btn-sm btn-glass" onclick="pqRun.screenMode='runner'; renderPersonalExamScreen();">Back to Exam</button>
+        </div>
+        <div class="exam-body">
+          ${cards}
+          <button class="btn btn-outline btn-full" onclick="pqRun.screenMode='summary'; renderPersonalExamScreen();">Exam Summary</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  let activeQ, qLabel, isFirst, isLast;
+  if (pqRun.screenMode === "filtered") {
+    const item = pqRun.filteredQueue[pqRun.filteredIdx];
+    if (!item) {
+      pqRun.screenMode = "summary";
+      return renderPersonalExamScreen();
+    }
+    activeQ = item.q;
+    qLabel = `${pqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${pqRun.filteredIdx + 1}/${pqRun.filteredQueue.length}`;
+    isFirst = pqRun.filteredIdx === 0;
+    isLast = pqRun.filteredIdx === pqRun.filteredQueue.length - 1;
+  } else {
+    activeQ = pqActiveQuiz.questions[pqRun.qIdx];
+    qLabel = `Q ${pqRun.qIdx + 1} of ${pqActiveQuiz.questions.length}`;
+    isFirst = pqRun.qIdx === 0;
+    isLast = pqRun.qIdx === pqActiveQuiz.questions.length - 1;
+  }
+
+  pqRun.visited[activeQ.id] = true;
+  const selected = pqRun.answers[activeQ.id] || null;
+  const isMarked = Boolean(pqRun.marked[activeQ.id]);
+  const spent = pqRun.qTimes[activeQ.id] || 0;
+
+  const optsHtml = ["A", "B", "C", "D"]
+    .map(
+      (k) => `
+      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${activeQ.id}', '${k}')">
+        <span class="opt-key">${k}</span>
+        <span class="opt-text">${esc(activeQ.options[k])}</span>
+      </button>`
+    )
+    .join("");
+
+  const topBar =
+    pqRun.screenMode === "filtered"
+      ? `<div class="review-banner ${pqRun.filteredMode === "unattempted" ? "unatt-banner" : ""}">
+           <span>${pqRun.filteredMode === "unattempted" ? "Unattempted Questions" : "★ Starred Questions"}</span>
+           <button class="btn btn-sm btn-glass" onclick="pqRun.screenMode='runner'; renderPersonalExamScreen();">All Qs</button>
+         </div>`
+      : `<div class="quick-bar">
+           <button class="quick-pill qp-done" onclick="pqRun.screenMode='summary'; renderPersonalExamScreen();">✓ Done: ${c.answered}/${c.total}</button>
+           <button class="quick-pill qp-unatt" onclick="openPqQuickList('unattempted')">⏭ Skip: ${c.unattempted}</button>
+           <button class="quick-pill qp-star" onclick="openPqQuickList('marked')">★ Star: ${c.marked}</button>
+         </div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div class="exam-protected">
+      ${renderPqHeader()}
+      ${topBar}
+      <div class="exam-body">
+        <div class="card anim-in">
+          <div class="q-topbar">
+            <div>
+              <span class="q-num-badge">${qLabel}</span>
+              <span id="pq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
+            </div>
+            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${activeQ.id}')">
+              ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+            </button>
+          </div>
+          <div class="q-text">${esc(activeQ.text)}</div>
+          ${optsHtml}
+        </div>
+      </div>
+
+      <div class="exam-footer">
+        <button class="btn btn-sm btn-outline" onclick="clearPqAnswer('${activeQ.id}')">Clear</button>
+        <button class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="pqPrevQ()">&larr; Prev</button>
+        <div class="exam-footer-right">
+          <button class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="pqNextQ()">
+            ${isLast ? "Review Summary" : "Save & Next"} &rarr;
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function selectPqAnswer(qId, opt) {
+  haptic(12);
+  if (pqRun.answers[qId] === opt) delete pqRun.answers[qId];
+  else pqRun.answers[qId] = opt;
+  renderPersonalExamScreen();
+}
+
+function clearPqAnswer(qId) {
+  if (pqRun.answers[qId]) {
+    haptic(10);
+    delete pqRun.answers[qId];
+    renderPersonalExamScreen();
+  }
+}
+
+function togglePqMark(qId) {
+  haptic(12);
+  if (pqRun.marked[qId]) delete pqRun.marked[qId];
+  else pqRun.marked[qId] = true;
+  renderPersonalExamScreen();
+}
+
+function pqPrevQ() {
+  if (pqRun.screenMode === "filtered") {
+    if (pqRun.filteredIdx > 0) pqRun.filteredIdx--;
+  } else if (pqRun.qIdx > 0) {
+    pqRun.qIdx--;
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPersonalExamScreen();
+}
+
+function pqNextQ() {
+  if (pqRun.screenMode === "filtered") {
+    if (pqRun.filteredIdx < pqRun.filteredQueue.length - 1) pqRun.filteredIdx++;
+    else pqRun.screenMode = "summary";
+  } else if (pqRun.qIdx < pqActiveQuiz.questions.length - 1) {
+    pqRun.qIdx++;
+  } else {
+    pqRun.screenMode = "summary";
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPersonalExamScreen();
+}
+
+function buildPqFilteredQueue(mode) {
+  const list = [];
+  pqActiveQuiz.questions.forEach((q, idx) => {
+    if (mode === "unattempted" && !pqRun.answers[q.id]) list.push({ qIndex: idx, q });
+    else if (mode === "marked" && pqRun.marked[q.id]) list.push({ qIndex: idx, q });
+  });
+  return list;
+}
+
+function openPqQuickList(mode) {
+  pqRun.filteredMode = mode;
+  pqRun.filteredQueue = buildPqFilteredQueue(mode);
+  pqRun.screenMode = "list";
+  renderPersonalExamScreen();
+}
+
+function startPqFilteredReview(mode, startIdx) {
+  const list = buildPqFilteredQueue(mode);
+  if (!list.length) return openPqQuickList(mode);
+  pqRun.filteredMode = mode;
+  pqRun.filteredQueue = list;
+  pqRun.filteredIdx = Math.min(startIdx, list.length - 1);
+  pqRun.screenMode = "filtered";
+  renderPersonalExamScreen();
+}
+
+function openPqPaletteDrawer() {
+  haptic(10);
+  const c = getPqCounts();
+  const dots = pqActiveQuiz.questions
+    .map((q, idx) => {
+      const st = getQStatusClass(pqRun, q.id);
+      const isCur = pqRun.screenMode === "runner" && idx === pqRun.qIdx ? "current" : "";
+      return `<button class="q-dot ${st} ${isCur}" onclick="jumpPqQ(${idx})">${idx + 1}</button>`;
+    })
+    .join("");
+
+  document.getElementById("palette-content").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div>
+        <h3>${esc(pqActiveQuiz.title)} — Map</h3>
+        <div class="muted" style="font-size:12px;">Kisi bhi question number par tap karo</div>
+      </div>
+      <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
+    </div>
+    <div class="legend-grid">
+      <div class="legend-item"><span class="leg-dot" style="background:var(--success)"></span> Answered (${c.answered})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--danger)"></span> Skipped (${c.skippedVisited})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--purple)"></span> ★ Starred (${c.marked})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:#f8fafc;border:1.5px solid #cbd5e1;"></span> Not Visited (${c.notVisited})</div>
+    </div>
+    <div class="palette-grid">${dots}</div>
+    <div class="btn-row">
+      <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pqRun.screenMode='summary'; renderPersonalExamScreen();">Exam Summary & Submit</button>
+      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPersonalExamEarly();">Exit Without Submit</button>
+    </div>`;
+
+  document.getElementById("palette-overlay").classList.remove("hidden");
+}
+
+function jumpPqQ(idx) {
+  pqRun.screenMode = "runner";
+  pqRun.qIdx = idx;
+  closePaletteDrawer();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPersonalExamScreen();
+}
+
+function exitPersonalExamEarly() {
+  if (!confirm("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz History → My Self Quiz me saved rahega.")) return;
+  stopPersonalQuizMode();
+  setExamChrome(false);
+  openPersonalHistoryView();
+}
+
+async function finalizePersonalExam(isAuto) {
+  pqStopTimer();
+  if (!pqActiveQuiz || !pqRun) return;
+
+  const quiz = pqActiveQuiz;
+  let totalQ = quiz.questions.length, attempted = 0, correct = 0, wrong = 0, totalTimeSec = 0;
+
+  quiz.questions.forEach((q) => {
+    const ch = pqRun.answers[q.id];
+    if (ch) {
+      attempted++;
+      if (ch === q.correct) correct++;
+      else wrong++;
+    }
+    totalTimeSec += pqRun.qTimes[q.id] || 0;
+  });
+
+  const maxMarks = round2(totalQ * quiz.marksPerQ);
+  const marks = round2(correct * quiz.marksPerQ - wrong * quiz.negMark);
+  const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
+
+  const updatedQuiz = {
+    ...quiz,
+    status: "completed",
+    attemptCount: (quiz.attemptCount || 0) + 1,
+    bestPercent: quiz.bestPercent !== null && quiz.bestPercent !== undefined ? Math.max(quiz.bestPercent, percent) : percent,
+    attempt: {
+      startedAt: pqRun.startedAt,
+      submittedAt: Date.now(),
+      answers: pqRun.answers,
+      marked: pqRun.marked,
+      qTimes: pqRun.qTimes,
+      result: {
+        totalQ,
+        attempted,
+        correct,
+        wrong,
+        skipped: totalQ - attempted,
+        marks,
+        maxMarks,
+        percent,
+        totalTimeSec
+      }
+    }
+  };
+
+  setLoading(true, "Saving private result...");
+  try {
+    await fs
+      .collection("personal")
+      .doc(currentUser.id)
+      .collection("quizzes")
+      .doc(quiz.id)
+      .set(updatedQuiz);
+
+    const idx = pqCache.list.findIndex((x) => x.id === quiz.id);
+    if (idx !== -1) pqCache.list[idx] = updatedQuiz;
+    else pqCache.list.unshift(updatedQuiz);
+
+    const targetId = quiz.id;
+    stopPersonalQuizMode();
+    setExamChrome(false);
+    haptic(25);
+    showToast(isAuto ? "Time up! Private exam submit ho gaya." : "Private result save ho gaya!", "success");
+    openPersonalQuizReview(targetId);
+  } catch (err) {
+    console.error(err);
+    showToast("Save fail ho gaya! Internet ya Firestore Rules check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* =========================================================
+   PERSONAL HISTORY LIST + FULL RESULT & ANALYSIS REVIEW
+========================================================= */
+async function openPersonalHistoryView(force = false) {
+  stopAllTimers();
+  stopPersonalQuizMode();
+  setExamChrome(false);
+
+  activeTab = "history";
+  historyFolder = null;
+  historySubjectId = null;
+  pqReviewQuizId = null;
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+
+  setLoading(true, "Loading your private history...");
+  try {
+    await loadPersonalQuizzes(force);
+    renderPersonalHistoryList();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPersonalHistoryList() {
+  const list = pqCache.uid === currentUser.id ? pqCache.list : [];
+  const completed = list.filter((q) => q.status === "completed" && q.attempt && q.attempt.result);
+
+  let sumAtt = 0, sumCor = 0, sumPct = 0;
+  completed.forEach((q) => {
+    sumAtt += q.attempt.result.attempted || 0;
+    sumCor += q.attempt.result.correct || 0;
+    sumPct += Number(q.attempt.result.percent) || 0;
+  });
+  const avgAcc = sumAtt > 0 ? Math.round((sumCor / sumAtt) * 100) : 0;
+  const avgPct = completed.length > 0 ? round2(sumPct / completed.length) : 0;
+
+  const usedCats = Array.from(new Set(list.map((q) => q.category || "Other")));
+  if (pqHistCatFilter !== "all" && !usedCats.includes(pqHistCatFilter)) pqHistCatFilter = "all";
+
+  const filtered = list.filter((q) => pqHistCatFilter === "all" || (q.category || "Other") === pqHistCatFilter);
+
+  const catPills = [
+    `<button class="filter-pill ${pqHistCatFilter === "all" ? "active" : ""}" onclick="pqHistCatFilter='all'; renderPersonalHistoryList();">All (${list.length})</button>`,
+    ...usedCats.map((c) => {
+      const m = getSubjectMeta(c);
+      const cnt = list.filter((x) => (x.category || "Other") === c).length;
+      return `<button class="filter-pill ${pqHistCatFilter === c ? "active" : ""}" onclick="pqHistCatFilter='${esc(c)}'; renderPersonalHistoryList();">${m.icon} ${esc(c)} (${cnt})</button>`;
+    })
+  ].join("");
+
+  const cardsHtml = filtered.length
+    ? filtered
+        .map((q) => {
+          const meta = getSubjectMeta(q.category || "Other");
+          const isDone = q.status === "completed" && q.attempt && q.attempt.result;
+          const r = isDone ? q.attempt.result : null;
+          const dateStr = formatExamDate(q);
+
+          return `
+            <div class="card card-interactive anim-in" onclick="${isDone ? `openPersonalQuizReview('${q.id}')` : `startPersonalExam('${q.id}')`}">
+              <div class="card-header" style="margin-bottom:5px;">
+                <div style="min-width:0;">
+                  <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};margin-bottom:4px;">${meta.icon} ${esc(q.category || "Other")}</span>
+                  <h3>${esc(q.title)}</h3>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  ${
+                    isDone
+                      ? `<div style="font-size:16px;font-weight:800;color:var(--primary);">${r.percent}%</div>
+                         <div class="muted" style="font-size:11px;font-weight:700;">${r.marks}/${r.maxMarks}</div>`
+                      : `<span class="badge badge-draft">Not Attempted</span>`
+                  }
+                </div>
+              </div>
+              <div class="meta-row" style="margin:0;">
+                ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
+                <span>Qs: ${q.questions.length}</span>
+                ${
+                  isDone
+                    ? `<span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>`
+                    : `<span>Tap karke Exam Start Karo &rarr;</span>`
+                }
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
+         Abhi koi Personal Self-Quiz nahi bana hai.<br/>
+         <button class="btn btn-ai-magic btn-sm" style="margin-top:10px;" onclick="openPersonalQuizCreator()">✨ Pehla Private AI Quiz Banao</button>
+       </div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All History</button>
+      <button class="btn btn-sm btn-ai-magic" onclick="openPersonalQuizCreator()">+ Naya Self Quiz</button>
+    </div>
+
+    <div class="card hero-result-card anim-in">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div>
+          <h3 style="font-size:17px;">🔒 My Personal Self-Quizzes</h3>
+          <div class="hero-sub">Sirf tumhara private AI revision record</div>
+        </div>
+        <button class="btn btn-sm btn-glass" onclick="openPersonalHistoryView(true)">Sync</button>
+      </div>
+      <div class="stat-grid-3">
+        <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${list.length}</div><div class="stat-lbl">Total Quizzes</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#34d399">${avgPct}%</div><div class="stat-lbl">Avg Score</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${avgAcc}%</div><div class="stat-lbl">Accuracy</div></div>
+      </div>
+    </div>
+
+    ${list.length ? `<div class="filter-bar">${catPills}</div>` : ""}
+    ${cardsHtml}
+  `;
+}
+
+function openPersonalQuizReview(quizId) {
+  haptic(10);
+  pqReviewQuizId = quizId;
+  pqReviewStatusFilter = "all";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPersonalQuizReview();
+}
+
+function setPqReviewFilter(val) {
+  haptic(8);
+  pqReviewStatusFilter = val;
+  renderPersonalQuizReview();
+}
+
+function renderPersonalQuizReview() {
+  const quiz = pqCache.list.find((x) => x.id === pqReviewQuizId);
+  if (!quiz || !quiz.attempt || !quiz.attempt.result) return openPersonalHistoryView();
+
+  const att = quiz.attempt;
+  const r = att.result;
+  const markedMap = att.marked || {};
+  const qTimes = att.qTimes || {};
+  const starCount = quiz.questions.filter((q) => markedMap[q.id]).length;
+  const accuracyPct = r.attempted > 0 ? Math.round((r.correct / r.attempted) * 100) : 0;
+  const avgSec = r.totalQ > 0 && r.totalTimeSec ? Math.round(r.totalTimeSec / r.totalQ) : 0;
+
+  const clampedPct = Math.max(0, Math.min(100, r.percent));
+  const ringC = 213.63;
+  const ringOffset = ringC - (ringC * clampedPct) / 100;
+
+  const statusPills = [
+    { k: "all", lbl: `All (${r.totalQ})` },
+    { k: "correct", lbl: `Sahi (${r.correct})` },
+    { k: "wrong", lbl: `Galat (${r.wrong})` },
+    { k: "skipped", lbl: `Skip (${r.skipped})` },
+    { k: "starred", lbl: `★ Star (${starCount})` }
+  ]
+    .map((s) => `<button class="filter-pill ${pqReviewStatusFilter === s.k ? "active" : ""}" onclick="setPqReviewFilter('${s.k}')">${s.lbl}</button>`)
+    .join("");
+
+  const qCards = [];
+  quiz.questions.forEach((q, idx) => {
+    const chosen = att.answers ? att.answers[q.id] || null : null;
+    const isStar = Boolean(markedMap[q.id]);
+    const status = !chosen ? "skipped" : chosen === q.correct ? "correct" : "wrong";
+
+    if (pqReviewStatusFilter === "starred") {
+      if (!isStar) return;
+    } else if (pqReviewStatusFilter !== "all" && pqReviewStatusFilter !== status) {
+      return;
+    }
+
+    const badgeMap = {
+      correct: `<span class="badge badge-live">Right (+${quiz.marksPerQ})</span>`,
+      wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (-${quiz.negMark})</span>`,
+      skipped: `<span class="badge badge-skip">Skipped (0)</span>`
+    };
+
+    const optsHtml = ["A", "B", "C", "D"]
+      .map((k) => {
+        let cls = "option-btn";
+        if (k === q.correct) cls += " opt-correct";
+        else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
+        return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}</span></div>`;
+      })
+      .join("");
+
+    qCards.push(`
+      <div class="card anim-in">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+            <span class="q-num-badge">Q${idx + 1}</span>
+            ${qTimes[q.id] ? `<span class="q-meta-pill pill-my-time">⏱ ${formatQTime(qTimes[q.id])}</span>` : ""}
+            ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
+            ${isStar ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);">★ Starred</span>` : ""}
+          </div>
+          ${badgeMap[status]}
+        </div>
+        <div class="q-text" style="font-size:15.5px;margin-bottom:10px;">${esc(q.text)}</div>
+        ${optsHtml}
+        ${!chosen ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>` : ""}
+        ${q.explanation ? `<div class="exp-box"><b>💡 Solution / Trick:</b> ${esc(q.explanation)}</div>` : ""}
+      </div>`);
+  });
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="openPersonalHistoryView()">&larr; Self History</button>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-purple" onclick="startPersonalExam('${quiz.id}', true)">🔄 Re-Attempt</button>
+        <button class="btn btn-sm btn-danger-outline" onclick="deletePersonalQuiz('${quiz.id}')">Del</button>
+      </div>
+    </div>
+
+    <div class="card hero-result-card anim-in">
+      <div class="hero-top">
+        <div>
+          <h3 style="font-size:17px;">${esc(quiz.title)}</h3>
+          <div class="hero-sub">🔒 Private Self-Quiz • ${esc(quiz.category)} • 📅 ${esc(formatExamDate(quiz))}</div>
+          <div class="scope-pill">
+            Attempts: ${quiz.attemptCount || 1}${quiz.bestPercent !== null && quiz.bestPercent !== undefined ? ` • Best: ${quiz.bestPercent}%` : ""}
+          </div>
+        </div>
+        <div class="score-ring-wrap">
+          <svg class="score-ring-svg" viewBox="0 0 84 84">
+            <defs>
+              <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="50%" stop-color="#818cf8" />
+                <stop offset="100%" stop-color="#34d399" />
+              </linearGradient>
+            </defs>
+            <circle class="ring-bg" cx="42" cy="42" r="34"></circle>
+            <circle class="ring-fg" cx="42" cy="42" r="34" stroke-dasharray="${ringC}" stroke-dashoffset="${ringOffset}"></circle>
+          </svg>
+          <div class="ring-text">
+            <span class="ring-pct">${r.percent}%</span>
+            <span class="ring-lbl">Score</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stat-grid-3">
+        <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${r.marks}/${r.maxMarks}</div><div class="stat-lbl">Marks</div></div>
+        <div class="stat-box"><div class="stat-val">${r.attempted}/${r.totalQ}</div><div class="stat-lbl">Attempted</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${accuracyPct}%</div><div class="stat-lbl">Accuracy</div></div>
+        <div class="stat-box clickable ${pqReviewStatusFilter === "all" ? "active-stat" : ""}" onclick="setPqReviewFilter('all')"><div class="stat-val">${r.totalQ}</div><div class="stat-lbl">Total Qs</div></div>
+        <div class="stat-box clickable ${pqReviewStatusFilter === "correct" ? "active-stat" : ""}" onclick="setPqReviewFilter('correct')"><div class="stat-val" style="color:#34d399">${r.correct}</div><div class="stat-lbl">Right</div></div>
+        <div class="stat-box clickable ${pqReviewStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setPqReviewFilter('wrong')"><div class="stat-val" style="color:#fb7185">${r.wrong}</div><div class="stat-lbl">Wrong</div></div>
+        <div class="stat-box clickable ${pqReviewStatusFilter === "skipped" ? "active-stat" : ""}" onclick="setPqReviewFilter('skipped')"><div class="stat-val" style="color:#fbbf24">${r.skipped}</div><div class="stat-lbl">Skipped</div></div>
+        <div class="stat-box clickable ${pqReviewStatusFilter === "starred" ? "active-stat" : ""}" onclick="setPqReviewFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgSec ? formatQTime(avgSec) : "--"}</div><div class="stat-lbl">Avg Time/Q</div></div>
+      </div>
+    </div>
+
+    <div class="section-title">Question-by-Question Analysis</div>
+    <div class="filter-bar">${statusPills}</div>
+    ${qCards.length ? qCards.join("") : `<div class="card muted anim-in">Is filter me koi question nahi hai.</div>`}
+  `;
+}
+
+async function deletePersonalQuiz(quizId) {
+  if (!confirm("Ye private quiz permanently delete karna hai?")) return;
+  setLoading(true, "Deleting quiz...");
+  try {
+    await fs
+      .collection("personal")
+      .doc(currentUser.id)
+      .collection("quizzes")
+      .doc(quizId)
+      .delete();
+    pqCache.list = pqCache.list.filter((q) => q.id !== quizId);
+    showToast("Private quiz delete ho gaya");
+    openPersonalHistoryView();
+  } catch (err) {
+    console.error(err);
+    showToast("Delete fail ho gaya.", "warn");
   } finally {
     setLoading(false);
   }
