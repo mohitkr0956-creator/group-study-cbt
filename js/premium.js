@@ -891,54 +891,67 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
   }
 }
 /* =========================================================
-   6. AI PHOTO-TO-QUIZ GENERATOR (LUCENT / NOTES / PYQ)
+   6. AI PHOTO-TO-QUIZ GENERATOR (3.8/2.5 FIRST + STRICT LANG & PATTERNS)
 ========================================================= */
 let aiSelectedFiles = [];
 let aiGeneratedPool = [];
-let aiCachedKey = null;
+let aiCachedKeyRaw = null;
 let aiMode = "generate"; // 'generate' (Lucent/Notes) | 'extract' (PYQ Book)
+let aiLiveModelsCache = { key: "", tier1: [], tier2: [] };
+let aiLastGoodMainModel = "";
+let aiModelCooldown = {};
 
-async function getSharedAiKey() {
-  if (aiCachedKey) return aiCachedKey;
+async function getSharedAiKeyRaw() {
+  if (aiCachedKeyRaw) return aiCachedKeyRaw;
   try {
     const doc = await fs.collection("meta").doc("ai").get();
     if (doc.exists && doc.data().geminiKey) {
-      aiCachedKey = doc.data().geminiKey.trim();
-      return aiCachedKey;
+      aiCachedKeyRaw = String(doc.data().geminiKey).trim();
+      return aiCachedKeyRaw;
     }
   } catch (_) {}
   try {
     const localKey = (localStorage.getItem("cbt_gemini_key") || "").trim();
     if (localKey) {
-      aiCachedKey = localKey;
-      return aiCachedKey;
+      aiCachedKeyRaw = localKey;
+      return aiCachedKeyRaw;
     }
   } catch (_) {}
   return "";
 }
 
+function parseAiKeysList(rawStr) {
+  return String(rawStr || "")
+    .split(/[\n,]+/)
+    .map((k) => k.trim())
+    .filter((k) => k.length >= 20);
+}
+
 async function saveSharedAiKey(rawKey) {
-  const cleanKey = String(rawKey || "").trim();
-  if (!cleanKey || cleanKey.length < 20) {
-    showToast("Sahi Gemini API Key paste karo!", "warn");
+  const keys = parseAiKeysList(rawKey);
+  if (!keys.length) {
+    showToast("Kam se kam 1 sahi Gemini API Key paste karo!", "warn");
     return false;
   }
+  const cleanValue = keys.join(", ");
   setLoading(true, "Saving AI Key...");
   try {
     try {
       await fs.collection("meta").doc("ai").set({
-        geminiKey: cleanKey,
+        geminiKey: cleanValue,
         updatedAt: Date.now(),
         updatedBy: currentUser.id
       });
-      localStorage.setItem("cbt_gemini_key", cleanKey);
-      aiCachedKey = cleanKey;
-      showToast("AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.", "success");
+      localStorage.setItem("cbt_gemini_key", cleanValue);
+      aiCachedKeyRaw = cleanValue;
+      aiLiveModelsCache = { key: "", tier1: [], tier2: [] };
+      aiLastGoodMainModel = "";
+      aiModelCooldown = {};
+      showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
       return true;
     } catch (cloudErr) {
-      // Fallback agar Firestore rule abhi publish na hua ho
-      localStorage.setItem("cbt_gemini_key", cleanKey);
-      aiCachedKey = cleanKey;
+      localStorage.setItem("cbt_gemini_key", cleanValue);
+      aiCachedKeyRaw = cleanValue;
       showToast("Key is device par save hui (sabke liye meta/ai rule publish karo).", "warn");
       return true;
     }
@@ -957,29 +970,30 @@ async function openAiPhotoQuizModal() {
   aiGeneratedPool = [];
   aiMode = "generate";
 
-  const key = await getSharedAiKey();
+  const rawKey = await getSharedAiKeyRaw();
+  const keyCount = parseAiKeysList(rawKey).length;
   const isAdmin = currentUser && currentUser.role === "admin";
 
   openModal(
     "📸 Photo → Auto Quiz AI",
     `<div class="ai-header-bar">
-       <span class="ai-status-pill ${key ? "ai-ready" : "ai-missing"}">
-         ${key ? "⚡ AI Engine Ready" : "⚠️ AI Key Set Nahi Hai"}
+       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
+         ${keyCount ? `🧠 3.8 / 2.5 Flash Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Set Nahi Hai"}
        </span>
        ${
-         isAdmin || !key
+         isAdmin || !keyCount
            ? `<button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>`
            : ""
        }
      </div>
 
-     <div id="ai-key-box" class="ai-key-box ${key ? "hidden" : ""}">
-       <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (1-Time)</div>
+     <div id="ai-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (Multi-Key Supported)</div>
        <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-         ${isAdmin ? "Admin ek baar key save karega to saare doston ke phone me AI apne aap chalne lagega." : "Admin se bolo AI Key save kar de, ya apni free key daalo."}
+         1 key daalo ya 2–3 doston ki free keys <b>comma (,)</b> laga kar daal do — ek key par limit aate hi app khud doosri key use kar lega.
        </p>
        <div style="display:flex;gap:6px;">
-         <input type="password" id="ai-key-input" placeholder="AIzaSy..." value="${esc(key)}" />
+         <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(rawKey)}" />
          <button type="button" class="btn btn-sm btn-success" onclick="handleSaveAiKeyClick()">Save</button>
        </div>
      </div>
@@ -998,7 +1012,7 @@ async function openAiPhotoQuizModal() {
      <label class="ai-upload-zone" for="ai-file-input">
        <div style="font-size:22px;margin-bottom:3px;">📷</div>
        <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book ya Notes ke 1–4 Pages Chuno</div>
-       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera se khincho ya Gallery se select karo (Auto-Compress)</div>
+       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera se khincho ya Gallery se select karo</div>
        <input type="file" id="ai-file-input" accept="image/*" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
      </label>
      <div id="ai-thumb-grid" class="ai-thumb-grid"></div>
@@ -1009,16 +1023,16 @@ async function openAiPhotoQuizModal() {
          <select id="ai-q-count">
            <option value="10">10 Best Questions</option>
            <option value="15">15 Best Questions</option>
-           <option value="25" selected>25 Exam-Level Qs</option>
-           <option value="35">35 Questions (2 Batches)</option>
-           <option value="50">50 Full Practice Qs (2 Batches)</option>
+           <option value="25" selected>25 Exam-Level Qs (1 Shot)</option>
+           <option value="35">35 Questions (25 + 10)</option>
+           <option value="50">50 Full Practice Qs (25 + 25)</option>
          </select>
        </div>
        <div class="form-group">
-         <label>Language</label>
+         <label>Output Language</label>
          <select id="ai-q-lang">
-           <option value="Hindi">Hindi (Devanagari)</option>
-           <option value="English">English</option>
+           <option value="Hindi">Hindi (Devanagari Only)</option>
+           <option value="English">English (100% Pure English)</option>
            <option value="Same as photo">Same as Book Page</option>
          </select>
        </div>
@@ -1028,15 +1042,23 @@ async function openAiPhotoQuizModal() {
        <div class="form-group" id="ai-diff-wrap">
          <label>Exam Level / Pattern</label>
          <select id="ai-q-level">
-           <option value="SSC CGL / CHSL / NTPC Exam-Level (Mix of Factual + Tricky)">SSC / Railway Exam-Level</option>
-           <option value="Hard Tier-2 Level (Statement-based, Matching & Conceptual)">Hard (Statement & Tricky)</option>
-           <option value="Fast One-Liner Direct Revision">Fast Revision (Direct)</option>
+           <option value="ssc">SSC / Railway Exam-Level (Mixed)</option>
+           <option value="hard">Hard Tier-2 (Statement & Matching)</option>
+           <option value="fast">Fast Revision (Crisp One-Liners)</option>
          </select>
        </div>
        <div class="form-group">
-         <label>Topic Tag (Optional)</label>
-         <input type="text" id="ai-q-topic" placeholder="Jaise: Lucent Polity / PYQ" />
+         <label>AI Quality Engine</label>
+         <select id="ai-model-pref">
+           <option value="smart" selected>Auto: 3.8 / 2.5 First (Lite Backup)</option>
+           <option value="strict">Strict: Sirf 3.8 / 2.5 (No Lite)</option>
+         </select>
        </div>
+     </div>
+
+     <div class="form-group">
+       <label>Topic Tag (Optional)</label>
+       <input type="text" id="ai-q-topic" placeholder="Jaise: Lucent Polity / PYQ" />
      </div>
 
      <div id="ai-progress-note" class="hidden" style="margin-bottom:10px;"></div>
@@ -1047,12 +1069,37 @@ async function openAiPhotoQuizModal() {
        </button>
      </div>
 
+     <div style="margin-top:10px;text-align:center;">
+       <button type="button" class="btn btn-sm btn-outline btn-full" onclick="toggleProAppFallback()">
+         ⚡ Free API Busy Ho? Gemini App (Pro) Se 1-Click Import Karo
+       </button>
+     </div>
+
+     <div id="ai-pro-fallback" class="ai-key-box hidden" style="margin-top:10px;">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">⚡ Zero-Fail Pro Plan B (Gemini App → Direct Import)</div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
+         1) Prompt Copy karo → 2) Gemini App me photo + prompt bhejo → 3) Answer copy karke neeche paste karo aur Import dabao.
+       </p>
+       <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" onclick="copyProAiPrompt()">
+         📋 Copy Super Prompt (Selected Level & Language)
+       </button>
+       <textarea id="ai-pro-paste-in" style="min-height:95px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON ya questions yahan paste karo..."></textarea>
+       <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importFromProAppOutput()">
+         ✓ Import Questions To Preview
+       </button>
+     </div>
+
      <div id="ai-preview-wrap" class="hidden" style="margin-top:14px;"></div>`
   );
 }
 
 function toggleAiKeyBox() {
   const el = document.getElementById("ai-key-box");
+  if (el) el.classList.toggle("hidden");
+}
+
+function toggleProAppFallback() {
+  const el = document.getElementById("ai-pro-fallback");
   if (el) el.classList.toggle("hidden");
 }
 
@@ -1121,7 +1168,7 @@ function renderAiThumbnails() {
     .join("");
 }
 
-function compressImageForAi(file, maxDim = 1200, quality = 0.78) {
+function compressImageForAi(file, maxDim = 1150, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
@@ -1157,6 +1204,43 @@ function compressImageForAi(file, maxDim = 1200, quality = 0.78) {
   });
 }
 
+function recoverPartialJsonObjects(str) {
+  const items = [];
+  let depth = 0;
+  let start = -1;
+  let inStr = false;
+  let escaped = false;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        const chunk = str.slice(start, i + 1);
+        try {
+          const obj = JSON.parse(chunk);
+          if (obj && typeof obj === "object") items.push(obj);
+        } catch (_) {}
+        start = -1;
+      }
+    }
+  }
+  return items;
+}
+
 function extractJsonArrayFromAiText(rawText) {
   const cleaned = String(rawText || "")
     .replace(/```json/gi, "")
@@ -1170,7 +1254,13 @@ function extractJsonArrayFromAiText(rawText) {
     const start = cleaned.indexOf("[");
     const end = cleaned.lastIndexOf("]");
     if (start !== -1 && end !== -1 && end > start) {
-      parsed = JSON.parse(cleaned.slice(start, end + 1));
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+      } catch (__) {
+        parsed = recoverPartialJsonObjects(cleaned);
+      }
+    } else {
+      parsed = recoverPartialJsonObjects(cleaned);
     }
   }
 
@@ -1178,14 +1268,18 @@ function extractJsonArrayFromAiText(rawText) {
 
   return parsed
     .map((item) => {
-      const text = String(item.text || item.question || "").trim();
-      const opts = item.options || {};
+      const text = String(item.text || item.question || item.q || "").trim();
+      const opts = item.options || item.opts || {};
       const A = String(opts.A || item.A || "").trim();
       const B = String(opts.B || item.B || "").trim();
       const C = String(opts.C || item.C || "").trim();
       const D = String(opts.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
-      const explanation = String(item.explanation || item.trick || "").trim();
+      const correct = String(item.correct || item.answer || item.ans || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-D]/g, "")
+        .slice(0, 1);
+      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
       const topic = String(item.topic || "").trim();
 
       if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
@@ -1202,23 +1296,88 @@ function extractJsonArrayFromAiText(rawText) {
     .filter(Boolean);
 }
 
-let aiLiveModelsCache = { key: "", list: [] };
+/* --- STRICT LANGUAGE & EXAM PATTERN BUILDERS --- */
+function buildLanguageDirective(lang) {
+  if (lang === "English") {
+    return `NON-NEGOTIABLE LANGUAGE RULE — 100% ENGLISH ONLY:
+- Even if the attached book/notes image is written in Hindi (Devanagari), you MUST translate ALL facts, terms, questions, options (A, B, C, D), topics, and explanations into crisp, standard Indian competitive-exam English (like SSC CGL / UPSC English-medium papers).
+- STRICTLY FORBIDDEN: Do NOT output any Devanagari/Hindi characters or Hinglish words anywhere in the JSON.`;
+  }
+  if (lang === "Hindi") {
+    return `NON-NEGOTIABLE LANGUAGE RULE — 100% HINDI (DEVANAGARI) ONLY:
+- Even if the attached book/notes image is in English, write ALL questions, options (A, B, C, D), topics, and explanations in pure, clear exam-standard Hindi (Devanagari script), like official SSC/RRB Hindi-medium papers.`;
+  }
+  return `LANGUAGE RULE: Match the exact primary language printed on the uploaded book/notes page(s).`;
+}
 
-async function getLiveGeminiModels(apiKey) {
-  if (aiLiveModelsCache.key === apiKey && aiLiveModelsCache.list.length) {
-    return aiLiveModelsCache.list;
+function buildPatternBlueprint(levelKey) {
+  if (levelKey === "hard") {
+    return `EXAM PATTERN — HARD TIER-2 LEVEL (STATEMENT, MATCHING & TRICKY):
+- ZERO simple/obvious one-liners allowed. Every question must test deep reading and precision.
+- Follow this exact question-type mix across the set:
+  1) ~40% Multi-Statement Questions: Give 2 or 3 numbered statements separated by newlines (e.g., "1. ...\\n2. ...") and ask which statement(s) are correct or incorrect (Options like: Only 1 / Only 2 / Both 1 and 2 / Neither 1 nor 2).
+  2) ~25% Match the Pairs / Identify the Incorrect Pair: Pair items, articles, years, or authors cleanly with newlines and ask for the correct code or wrong pair.
+  3) ~20% Assertion (A) & Reason (R) OR Exception-based ("Which of the following is NOT true about...").
+  4) ~15% Chronological Sequence / Multi-fact tricky application questions.
+- Distractors MUST be close traps (adjacent articles, nearby years, similar names/committees) so guessing fails.`;
   }
 
-  const fallbackList = [
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite"
-  ];
+  if (levelKey === "fast") {
+    return `EXAM PATTERN — FAST ONE-LINER REVISION:
+- 100% crisp, short, direct one-liner recall questions (maximum 1–2 short lines per question).
+- NO long multi-statement or heavy matching blocks.
+- Cover maximum unique dates, articles, names, capitals, formulas, and highlighted boxes across the entire page for high-speed revision.
+- Keep all 4 options short, clean, and realistic.`;
+  }
+
+  return `EXAM PATTERN — SSC CGL / CHSL / RRB NTPC REAL EXAM MIX:
+- Build a realistic TCS/SSC exam mix across the set (DO NOT make all questions the same style):
+  1) ~40% Sharp Factual & Twisted Questions (exact dates, articles, founders, amendments, exceptions, cause-effect).
+  2) ~25% Negative / Elimination Questions ("Which of the following is NOT correct / incorrectly matched?").
+  3) ~20% Statement-based Questions (2 concise statements with newline, asking Only 1 / Only 2 / Both / Neither).
+  4) ~15% Chronological Order or Match-the-Pairs Questions.`;
+}
+
+function buildGenerationPrompts(batchSize, lang, levelKey, avoidLines) {
+  const langRule = buildLanguageDirective(lang);
+  const patternRule = buildPatternBlueprint(levelKey);
+
+  const systemPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, BPSC) paper setter.
+${langRule}
+You strictly follow the requested exam pattern, never repeat question templates or facts, and ALWAYS return ONLY a valid JSON array.`;
+
+  const userPrompt = `Carefully read EVERY paragraph, line, table, date, article, name, and box from top to bottom of the attached study page image(s).
+Generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
+
+${patternRule}
+
+ANTI-REPETITION & QUALITY RULES:
+1. Scan the page systematically from top to bottom so EVERY question tests a DIFFERENT fact/line — NEVER ask two questions on the same fact in different words.
+2. Vary your sentence openings (Who / When / What / Under which / Identify the incorrect pair / Consider the following statements / Arrange in chronological order). NEVER start more than 2 questions in a row with the same opening phrase.
+3. Make the 3 wrong options realistic and close to the right answer.
+4. Put a crisp 1-line memory fact or exam trick in "explanation".
+5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines}
+
+Return ONLY a valid JSON array with exact keys:
+[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"1-line fact/trick"}]`;
+
+  return { systemPrompt, userPrompt };
+}
+
+async function getLiveGeminiModels(apiKey) {
+  if (aiLiveModelsCache.key === apiKey && (aiLiveModelsCache.tier1.length || aiLiveModelsCache.tier2.length)) {
+    return aiLiveModelsCache;
+  }
+
+  const fallback = {
+    key: apiKey,
+    tier1: ["gemini-3.8-flash", "gemini-2.5-flash"],
+    tier2: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+  };
 
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
-    if (!res.ok) return fallbackList;
+    if (!res.ok) return fallback;
     const data = await res.json();
     const rawModels = Array.isArray(data.models) ? data.models : [];
 
@@ -1228,7 +1387,8 @@ async function getLiveGeminiModels(apiKey) {
         const methods = m.supportedGenerationMethods || [];
         if (!methods.includes("generateContent")) return false;
         if (!name.startsWith("gemini-")) return false;
-        if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image-generation|image-preview|nano|gemma)/i.test(name)) {
+        if (!name.includes("flash")) return false;
+        if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano)/i.test(name)) {
           return false;
         }
         if (/^gemini-(1\.|2\.0)/i.test(name)) return false;
@@ -1236,122 +1396,228 @@ async function getLiveGeminiModels(apiKey) {
       })
       .map((m) => (m.name || "").replace(/^models\//, ""));
 
-    if (!usable.length) return fallbackList;
+    if (!usable.length) return fallback;
 
-    const scoreModel = (name) => {
-      let score = 0;
-      if (name.includes("flash-lite")) score += 92; // Fast & kam crowd wala best backup
-      else if (name.includes("flash")) score += 100; // Best quality + speed
-      else if (name.includes("pro")) score += 65;
-      else score += 45;
+    const unique = Array.from(new Set(usable));
 
-      if (name.includes("3.8")) score += 15;
-      else if (name.includes("3.6")) score += 14;
-      else if (name.includes("3.5")) score += 13;
-      else if (name.includes("3.")) score += 12;
-      else if (name.includes("2.5")) score += 10;
+    // Tier 1: Full Thinking Flash Models (3.8-flash, 2.5-flash, 3.6-flash — NO lite)
+    const tier1 = unique
+      .filter((n) => !n.includes("lite"))
+      .sort((a, b) => {
+        const rank = (x) => {
+          let s = 0;
+          if (x === "gemini-2.5-flash") s += 150;
+          else if (x === "gemini-3.8-flash") s += 148;
+          else if (x.includes("3.8-flash")) s += 140;
+          else if (x.includes("2.5-flash")) s += 135;
+          else if (x.includes("3.6-flash")) s += 130;
+          else s += 100;
+          if (x.includes("preview") || x.includes("exp")) s -= 12;
+          return s;
+        };
+        return rank(b) - rank(a);
+      })
+      .slice(0, 3);
 
-      if (name.includes("latest")) score += 5;
-      if (name.includes("preview") || name.includes("exp")) score -= 4;
-      return score;
+    // Tier 2: Backup Flash-Lite Models (sirf jab Tier 1 bilkul down ho)
+    const tier2 = unique
+      .filter((n) => n.includes("lite"))
+      .sort((a, b) => {
+        const rank = (x) => (x.includes("3.5") ? 120 : x.includes("2.5") ? 115 : 100) - (x.includes("preview") ? 8 : 0);
+        return rank(b) - rank(a);
+      })
+      .slice(0, 2);
+
+    aiLiveModelsCache = {
+      key: apiKey,
+      tier1: tier1.length ? tier1 : fallback.tier1,
+      tier2: tier2.length ? tier2 : fallback.tier2
     };
-
-    const sorted = Array.from(new Set(usable)).sort((a, b) => scoreModel(b) - scoreModel(a));
-    aiLiveModelsCache = { key: apiKey, list: sorted.slice(0, 6) };
-    return aiLiveModelsCache.list;
+    return aiLiveModelsCache;
   } catch (_) {
-    return fallbackList;
+    return fallback;
   }
 }
 
-async function callGeminiVisionBatch(apiKey, imageParts, promptText) {
-  const models = await getLiveGeminiModels(apiKey);
-  const noteEl = document.getElementById("ai-progress-note");
-  let lastStatus = 0;
+async function callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, onModelSwitch) {
+  const { tier1, tier2 } = await getLiveGeminiModels(apiKeys[0]);
+  const now = Date.now();
 
-  // 2 rounds: Pehle sabhi available fast models try honge; agar sab par spike ho to 2s ruk kar auto-retry
-  for (let round = 0; round < 2; round++) {
-    if (round === 1) {
-      if (noteEl) {
-        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🔄 Traffic zyada tha, backup AI engine retry ho raha hai...</div>`;
+  const mainOrdered = [];
+  if (aiLastGoodMainModel && tier1.includes(aiLastGoodMainModel)) {
+    mainOrdered.push(aiLastGoodMainModel);
+  }
+  tier1.forEach((m) => {
+    if (!mainOrdered.includes(m)) mainOrdered.push(m);
+  });
+
+  const healthyMain = mainOrdered.filter((m) => !(aiModelCooldown[m] && aiModelCooldown[m] > now));
+  const cooledMain = mainOrdered.filter((m) => aiModelCooldown[m] && aiModelCooldown[m] > now);
+  const mainTryOrder = [...healthyMain, ...cooledMain];
+
+  const waitWithCountdown = async (totalSec, reasonLabel, nextModel) => {
+    const secs = Math.max(2, Math.round(totalSec));
+    for (let left = secs; left > 0; left--) {
+      if (typeof onModelSwitch === "function") {
+        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me auto-retry`);
       }
-      await new Promise((r) => setTimeout(r, 2200));
+      await new Promise((r) => setTimeout(r, 1000));
     }
+  };
 
-    const roundModels = round === 0 ? models : models.slice(0, 3);
+  let saw429 = false;
+  let saw503 = false;
+  let suggestedWaitSec = 0;
 
-    for (let i = 0; i < roundModels.length; i++) {
-      const model = roundModels[i];
-      if (i > 0 && noteEl) {
-        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⚡ Fast backup AI (${i + 1}/${roundModels.length}) se questions ban rahe hain...</div>`;
-      }
+  const tryModelsPass = async (modelList, passTag) => {
+    for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
+      const model = modelList[mIdx];
+      const isLite = model.includes("lite");
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 35000);
+      for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
+        const apiKey = apiKeys[kIdx];
+        if (typeof onModelSwitch === "function") {
+          const keyNote = apiKeys.length > 1 ? ` Key ${kIdx + 1}` : "";
+          onModelSwitch(model, `${isLite ? "Backup Lite" : passTag}${keyNote}`);
+        }
 
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const res = await fetch(url, {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
-                  { text: promptText }
-                ]
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 120000);
+
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const res = await fetch(url, {
+            method: "POST",
+            signal: controller.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemPrompt }] },
+              contents: [
+                {
+                  parts: [
+                    ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
+                    { text: userPrompt }
+                  ]
+                }
+              ],
+              generationConfig: {
+                temperature: 0.55,
+                maxOutputTokens: 16384,
+                responseMimeType: "application/json"
               }
-            ],
-            generationConfig: {
-              temperature: 0.35,
-              maxOutputTokens: 8192,
-              responseMimeType: "application/json"
+            })
+          });
+
+          clearTimeout(timeoutId);
+
+          if (res.ok) {
+            const json = await res.json();
+            const parts =
+              json &&
+              json.candidates &&
+              json.candidates[0] &&
+              json.candidates[0].content &&
+              json.candidates[0].content.parts
+                ? json.candidates[0].content.parts
+                : [];
+            const outText = parts
+              .filter((p) => !p.thought)
+              .map((p) => p.text || "")
+              .join("\n");
+
+            const parsed = extractJsonArrayFromAiText(outText);
+            if (parsed.length > 0) {
+              if (!isLite) {
+                aiLastGoodMainModel = model;
+                delete aiModelCooldown[model];
+              }
+              return { questions: parsed, usedModel: model };
             }
-          })
-        });
+            break;
+          }
 
-        clearTimeout(timeoutId);
+          const errData = await res.json().catch(() => ({}));
+          const rawMsg = (errData.error && errData.error.message) || "";
 
-        if (res.ok) {
-          const json = await res.json();
-          const outText =
-            json &&
-            json.candidates &&
-            json.candidates[0] &&
-            json.candidates[0].content &&
-            json.candidates[0].content.parts
-              ? json.candidates[0].content.parts.map((p) => p.text || "").join("\n")
-              : "";
-          const parsed = extractJsonArrayFromAiText(outText);
-          if (parsed.length > 0) return parsed;
-          continue;
+          if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
+            if (kIdx < apiKeys.length - 1) continue;
+            throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
+          }
+
+          if (res.status === 429) {
+            saw429 = true;
+            const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
+            if (mWait) {
+              const secVal = Math.ceil(parseFloat(mWait[1]));
+              if (secVal > 0 && (suggestedWaitSec === 0 || secVal < suggestedWaitSec)) {
+                suggestedWaitSec = secVal;
+              }
+            }
+            if (kIdx < apiKeys.length - 1) continue; // Dusre dost ki key turant try karo
+            aiModelCooldown[model] = Date.now() + 25000;
+            break;
+          }
+
+          if (res.status === 503 || res.status === 500 || res.status === 404) {
+            if (res.status === 503) saw503 = true;
+            aiModelCooldown[model] = Date.now() + 25000;
+            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
+            break;
+          }
+        } catch (err) {
+          clearTimeout(timeoutId);
+          if (err && err.message && err.message.includes("API Key")) throw err;
+          break;
         }
-
-        lastStatus = res.status;
-        const errData = await res.json().catch(() => ({}));
-        const rawMsg = (errData.error && errData.error.message) || "";
-
-        // Sirf galat API key par ruko; 503/429/404/500 par agle backup model par turant switch karo
-        if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
-          throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
-        }
-      } catch (err) {
-        clearTimeout(timeoutId);
-        if (err && err.message && err.message.includes("API Key")) throw err;
       }
     }
+    return null;
+  };
+
+  // Round 1: Sabhi Tier-1 models (2.5 / 3.8 Flash) turant try karo
+  let result = await tryModelsPass(mainTryOrder, "Main AI");
+  if (result) return result;
+
+  // Round 2: Smart cool-down wait (429 limit ya 503 spike ke hisaab se) phir auto-retry
+  const wait1 = saw429
+    ? Math.min(25, Math.max(10, (suggestedWaitSec || 12) + 1))
+    : 8;
+  await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic spike cool-down", mainTryOrder[0]);
+  result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Retry");
+  if (result) return result;
+
+  // Round 3: Strict me ek aakhiri 12s auto-retry; Auto me Lite backup
+  if (modelPref === "strict") {
+    await waitWithCountdown(12, "⏳ Final 3.8/2.5 retry", mainTryOrder[0]);
+    result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
+    if (result) return result;
+  } else if (tier2.length) {
+    result = await tryModelsPass(tier2, "Backup Lite");
+    if (result) return result;
   }
 
-  if (lastStatus === 429 || lastStatus === 503) {
-    throw new Error("AI server par abhi zyada traffic hai — 15 second baad dobara Generate dabao.");
+  if (saw429 && !saw503) {
+    throw new Error("1-minute Free API limit poori ho gayi thi. 20s baad try karo, ya ⚙️ API Key me 1–2 aur doston ki free keys comma (,) laga kar add kar do.");
   }
-  throw new Error("AI abhi respond nahi kar paya. Saaf photo ke saath dobara try karo.");
+  if (saw503 || saw429) {
+    throw new Error(
+      modelPref === "strict"
+        ? "3.8 / 2.5 Flash server par abhi heavy traffic hai. 20s baad retry karo ya 'Auto' mode chuno."
+        : "Google Free AI abhi busy hai. 20s baad retry karo ya neeche '⚡ Gemini App (Pro) Import' use karo."
+    );
+  }
+  throw new Error("AI response nahi mila. Internet check karo ya neeche '⚡ Gemini App (Pro) Import' use karo.");
 }
+
+function buildSmartBatches(total) {
+  if (total <= 25) return [total];
+  return [25, total - 25];
+}
+
 async function runAiPhotoGeneration() {
-  const apiKey = await getSharedAiKey();
-  if (!apiKey) {
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
     document.getElementById("ai-key-box").classList.remove("hidden");
     showToast("Pehle apni free Gemini API Key save karo!", "warn");
     return;
@@ -1364,84 +1630,165 @@ async function runAiPhotoGeneration() {
 
   const targetCount = parseInt(document.getElementById("ai-q-count").value, 10) || 25;
   const lang = document.getElementById("ai-q-lang").value;
-  const level = document.getElementById("ai-q-level").value;
+  const levelKey = document.getElementById("ai-q-level").value;
+  const modelPref = document.getElementById("ai-model-pref").value || "smart";
   const commonTopic = document.getElementById("ai-q-topic").value.trim();
 
   const noteEl = document.getElementById("ai-progress-note");
   const btn = document.getElementById("btn-run-ai-gen");
   btn.disabled = true;
   noteEl.classList.remove("hidden");
+  aiGeneratedPool = [];
+
+  const startedMs = Date.now();
+  let statusText = "⏳ Photo ready ho rahi hai...";
+  let lastUsedModel = "";
+
+  const updateLiveBanner = () => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    if (noteEl) {
+      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    }
+  };
+  updateLiveBanner();
+  const liveClock = setInterval(updateLiveBanner, 1000);
 
   try {
-    noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⏳ ${aiSelectedFiles.length} photo compress ho rahi hain...</div>`;
     const imageParts = await Promise.all(aiSelectedFiles.map((f) => compressImageForAi(f)));
 
-    let allResults = [];
-
     if (aiMode === "extract") {
-      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🎯 AI photo se saare printed MCQs padh raha hai...</div>`;
-      const extractPrompt = `You are an expert Indian Competitive Exam (SSC CGL, CHSL, NTPC) digitizer.
-Extract EVERY objective MCQ visible in these book/test page image(s).
-Language output: ${lang}.
-Rules:
-1. Keep the exact question and 4 options (A, B, C, D) cleanly formatted without OCR errors.
-2. If an answer key or tick mark is visible in the image, verify it; always provide the 100% factually correct option in "correct" ("A", "B", "C", or "D").
-3. Write a concise 1-line "explanation" (short trick or key fact) in ${lang}.
-4. Return ONLY a valid JSON array of objects with exact keys:
-[{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
+      const langRule = buildLanguageDirective(lang);
+      const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
+      const usrPrompt = `Extract EVERY printed objective MCQ from these book/test page image(s).
+Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write a crisp 1-line "explanation".
+${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
 
-      allResults = await callGeminiVisionBatch(apiKey, imageParts, extractPrompt);
+      const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
+        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        updateLiveBanner();
+      });
+      lastUsedModel = resObj.usedModel;
+      const extracted = resObj.questions;
+      if (commonTopic) extracted.forEach((q) => { q.topic = commonTopic; });
+      aiGeneratedPool = extracted;
     } else {
-      // Smart auto-batching (max 25 per call so 50 Qs never truncate)
-      const batches = targetCount > 25 ? [25, targetCount - 25] : [targetCount];
+      const batches = buildSmartBatches(targetCount);
+      const seenTexts = new Set();
 
       for (let b = 0; b < batches.length; b++) {
         const batchSize = batches[b];
-        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">✨ AI ${batches.length > 1 ? `Batch ${b + 1}/${batches.length} ` : ""}(${batchSize} Exam-Level Qs) bana raha hai...</div>`;
-
-        const avoidSection = allResults.length
-          ? `\nIMPORTANT: Do NOT repeat or rephrase any of these already-generated questions. Cover remaining uncovered lines, dates, articles, tables, and facts from the pages:\n${allResults.map((q, i) => `${i + 1}. ${q.text}`).join("\n")}`
+        const avoidLines = aiGeneratedPool.length
+          ? `\n\nALREADY GENERATED — DO NOT REPEAT ANY OF THESE FACTS OR QUESTIONS:\n${aiGeneratedPool.map((q, i) => `${i + 1}. ${q.text.slice(0, 85)}`).join("\n")}`
           : "";
 
-        const genPrompt = `You are an expert SSC CGL, SSC CHSL & RRB NTPC exam question setter in India.
-Carefully read EVERY line, box, date, name, and fact in the attached study book/notes page image(s).
-Create EXACTLY ${batchSize} high-quality, exam-oriented multiple-choice questions strictly based on the facts in these pages.
+        const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
 
-Settings:
-- Language: ${lang}
-- Difficulty & Style: ${level}
-- Distractors: Make the 3 wrong options realistic and close (like real SSC/Testbook exams), never silly or obvious.
-- Coverage: Cover different facts from top to bottom of all uploaded pages.
-- Explanation: Add a crisp 1-line "explanation" / memory trick from the page.
-${avoidSection}
+        try {
+          const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
+            const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
+            statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
+            updateLiveBanner();
+          });
 
-Return ONLY a valid JSON array of objects with exact keys:
-[{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"1-line fact/trick"}]`;
+          lastUsedModel = resObj.usedModel;
+          resObj.questions.forEach((q) => {
+            const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();
+            if (!seenTexts.has(sig)) {
+              seenTexts.add(sig);
+              if (commonTopic) q.topic = commonTopic;
+              aiGeneratedPool.push(q);
+            }
+          });
 
-        const batchQs = await callGeminiVisionBatch(apiKey, imageParts, genPrompt);
-        allResults = allResults.concat(batchQs);
+          if (aiGeneratedPool.length > 0) renderAiPreviewList();
+        } catch (batchErr) {
+          if (aiGeneratedPool.length > 0) {
+            const sec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions (${lastUsedModel}) ${sec}s me ready! Inhe Save kar lo.</div>`;
+            haptic(18);
+            return;
+          }
+          throw batchErr;
+        }
       }
     }
 
-    if (commonTopic) {
-      allResults.forEach((q) => { q.topic = commonTopic; });
+    if (!aiGeneratedPool.length) {
+      throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
     }
 
-    if (!allResults.length) {
-      throw new Error("Photo clear nahi padh paya ya questions nahi ban paye. Saaf photo upload karke try karo.");
-    }
-
-    aiGeneratedPool = allResults;
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${allResults.length} Exam-Level Questions Ready! Neeche check karke Save dabao.</div>`;
+    const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Neeche Save dabao.</div>`;
     haptic(20);
     renderAiPreviewList();
   } catch (err) {
     console.error(err);
     noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    const fb = document.getElementById("ai-pro-fallback");
+    if (fb) fb.classList.remove("hidden");
     showToast(err.message || "AI fail ho gaya.", "warn");
   } finally {
+    clearInterval(liveClock);
     btn.disabled = false;
   }
+}
+
+async function copyProAiPrompt() {
+  const count = parseInt(document.getElementById("ai-q-count").value, 10) || 25;
+  const lang = document.getElementById("ai-q-lang").value;
+  const levelKey = document.getElementById("ai-q-level").value;
+
+  let promptText = "";
+  if (aiMode === "extract") {
+    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these book page photos with accurate answers and 1-line tricks. Return ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"Topic","explanation":"1-line trick"}]`;
+  } else {
+    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
+    promptText = `${systemPrompt}\n\n${userPrompt}`;
+  }
+
+  try {
+    await navigator.clipboard.writeText(promptText);
+    haptic(15);
+    showToast("Super Prompt copy ho gaya! Ab Gemini App me photo ke saath paste karo.", "success");
+  } catch (_) {
+    const box = document.getElementById("ai-pro-paste-in");
+    if (box) {
+      box.value = promptText;
+      box.select();
+      showToast("Text box se copy kar lo.");
+    }
+  }
+}
+
+function importFromProAppOutput() {
+  const raw = (document.getElementById("ai-pro-paste-in").value || "").trim();
+  const commonTopic = (document.getElementById("ai-q-topic").value || "").trim();
+  if (!raw) {
+    showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
+    return;
+  }
+
+  let list = extractJsonArrayFromAiText(raw);
+  if (!list.length && typeof parseBulkText === "function") {
+    const bulk = parseBulkText(raw, commonTopic);
+    list = bulk.valid.map((q) => ({ ...q, _checked: true }));
+  }
+
+  if (!list.length) {
+    showToast("Format samajh nahi aaya — Gemini App ka JSON output poora copy karke paste karo.", "warn");
+    return;
+  }
+
+  if (commonTopic) list.forEach((q) => { q.topic = commonTopic; });
+  aiGeneratedPool = list;
+  const noteEl = document.getElementById("ai-progress-note");
+  if (noteEl) {
+    noteEl.classList.remove("hidden");
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions Import Ho Gaye! Neeche Save dabao.</div>`;
+  }
+  haptic(20);
+  renderAiPreviewList();
 }
 
 function renderAiPreviewList() {
@@ -1466,7 +1813,7 @@ function renderAiPreviewList() {
           <label class="ai-q-check-item ${q._checked ? "selected" : ""}">
             <input type="checkbox" ${q._checked ? "checked" : ""} onchange="aiGeneratedPool[${idx}]._checked=this.checked; renderAiPreviewList();" />
             <div style="flex:1;min-width:0;">
-              <div style="font-weight:700;font-size:12.5px;line-height:1.4;">Q${idx + 1}. ${esc(q.text)}</div>
+              <div style="font-weight:700;font-size:12.5px;line-height:1.45;white-space:pre-wrap;">Q${idx + 1}. ${esc(q.text)}</div>
               <div class="muted" style="font-size:11px;margin-top:3px;">
                 A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)}
               </div>
