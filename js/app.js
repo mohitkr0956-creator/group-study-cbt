@@ -1126,9 +1126,12 @@ function renderBuilderView() {
         .join("")
     : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao ya Bulk Paste se ek saath daalo.</div>`;
 
- const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
-    ? `<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste Qs</button>`
+const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
+    ? `<button type="button" class="btn btn-sm btn-ai-magic" onclick="openAiPhotoQuizModal()">📸 Photo → AI</button>`
     : "";
+  const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">${aiPhotoBtnHtml}<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste</button></div>`
+    : aiPhotoBtnHtml;
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
