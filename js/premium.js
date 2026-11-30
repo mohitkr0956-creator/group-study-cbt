@@ -890,3 +890,550 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     setLoading(false);
   }
 }
+/* =========================================================
+   6. AI PHOTO-TO-QUIZ GENERATOR (LUCENT / NOTES / PYQ)
+========================================================= */
+let aiSelectedFiles = [];
+let aiGeneratedPool = [];
+let aiCachedKey = null;
+let aiMode = "generate"; // 'generate' (Lucent/Notes) | 'extract' (PYQ Book)
+
+async function getSharedAiKey() {
+  if (aiCachedKey) return aiCachedKey;
+  try {
+    const doc = await fs.collection("meta").doc("ai").get();
+    if (doc.exists && doc.data().geminiKey) {
+      aiCachedKey = doc.data().geminiKey.trim();
+      return aiCachedKey;
+    }
+  } catch (_) {}
+  try {
+    const localKey = (localStorage.getItem("cbt_gemini_key") || "").trim();
+    if (localKey) {
+      aiCachedKey = localKey;
+      return aiCachedKey;
+    }
+  } catch (_) {}
+  return "";
+}
+
+async function saveSharedAiKey(rawKey) {
+  const cleanKey = String(rawKey || "").trim();
+  if (!cleanKey || cleanKey.length < 20) {
+    showToast("Sahi Gemini API Key paste karo!", "warn");
+    return false;
+  }
+  setLoading(true, "Saving AI Key...");
+  try {
+    try {
+      await fs.collection("meta").doc("ai").set({
+        geminiKey: cleanKey,
+        updatedAt: Date.now(),
+        updatedBy: currentUser.id
+      });
+      localStorage.setItem("cbt_gemini_key", cleanKey);
+      aiCachedKey = cleanKey;
+      showToast("AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.", "success");
+      return true;
+    } catch (cloudErr) {
+      // Fallback agar Firestore rule abhi publish na hua ho
+      localStorage.setItem("cbt_gemini_key", cleanKey);
+      aiCachedKey = cleanKey;
+      showToast("Key is device par save hui (sabke liye meta/ai rule publish karo).", "warn");
+      return true;
+    }
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function openAiPhotoQuizModal() {
+  if (!builderSubjectId) return;
+  const sub = db.subjects.find((s) => s.id === builderSubjectId);
+  if (!sub || sub.status !== "draft") return;
+
+  haptic(12);
+  aiSelectedFiles = [];
+  aiGeneratedPool = [];
+  aiMode = "generate";
+
+  const key = await getSharedAiKey();
+  const isAdmin = currentUser && currentUser.role === "admin";
+
+  openModal(
+    "📸 Photo → Auto Quiz AI",
+    `<div class="ai-header-bar">
+       <span class="ai-status-pill ${key ? "ai-ready" : "ai-missing"}">
+         ${key ? "⚡ AI Engine Ready" : "⚠️ AI Key Set Nahi Hai"}
+       </span>
+       ${
+         isAdmin || !key
+           ? `<button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>`
+           : ""
+       }
+     </div>
+
+     <div id="ai-key-box" class="ai-key-box ${key ? "hidden" : ""}">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (1-Time)</div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
+         ${isAdmin ? "Admin ek baar key save karega to saare doston ke phone me AI apne aap chalne lagega." : "Admin se bolo AI Key save kar de, ya apni free key daalo."}
+       </p>
+       <div style="display:flex;gap:6px;">
+         <input type="password" id="ai-key-input" placeholder="AIzaSy..." value="${esc(key)}" />
+         <button type="button" class="btn btn-sm btn-success" onclick="handleSaveAiKeyClick()">Save</button>
+       </div>
+     </div>
+
+     <div class="ai-mode-grid">
+       <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
+         <div class="ai-mode-title">📖 Book / Notes</div>
+         <div class="ai-mode-sub">Lucent/Notes se naye MCQs banao</div>
+       </button>
+       <button type="button" id="ai-mode-ext" class="ai-mode-btn" onclick="setAiMode('extract')">
+         <div class="ai-mode-title">🎯 PYQ Extractor</div>
+         <div class="ai-mode-sub">Printed MCQs photo se copy karo</div>
+       </button>
+     </div>
+
+     <label class="ai-upload-zone" for="ai-file-input">
+       <div style="font-size:22px;margin-bottom:3px;">📷</div>
+       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book ya Notes ke 1–4 Pages Chuno</div>
+       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera se khincho ya Gallery se select karo (Auto-Compress)</div>
+       <input type="file" id="ai-file-input" accept="image/*" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
+     </label>
+     <div id="ai-thumb-grid" class="ai-thumb-grid"></div>
+
+     <div class="grid-2" id="ai-gen-controls">
+       <div class="form-group">
+         <label>Kitne Questions Banane Hain?</label>
+         <select id="ai-q-count">
+           <option value="10">10 Best Questions</option>
+           <option value="15">15 Best Questions</option>
+           <option value="25" selected>25 Exam-Level Qs</option>
+           <option value="35">35 Questions (2 Batches)</option>
+           <option value="50">50 Full Practice Qs (2 Batches)</option>
+         </select>
+       </div>
+       <div class="form-group">
+         <label>Language</label>
+         <select id="ai-q-lang">
+           <option value="Hindi">Hindi (Devanagari)</option>
+           <option value="English">English</option>
+           <option value="Same as photo">Same as Book Page</option>
+         </select>
+       </div>
+     </div>
+
+     <div class="grid-2">
+       <div class="form-group" id="ai-diff-wrap">
+         <label>Exam Level / Pattern</label>
+         <select id="ai-q-level">
+           <option value="SSC CGL / CHSL / NTPC Exam-Level (Mix of Factual + Tricky)">SSC / Railway Exam-Level</option>
+           <option value="Hard Tier-2 Level (Statement-based, Matching & Conceptual)">Hard (Statement & Tricky)</option>
+           <option value="Fast One-Liner Direct Revision">Fast Revision (Direct)</option>
+         </select>
+       </div>
+       <div class="form-group">
+         <label>Topic Tag (Optional)</label>
+         <input type="text" id="ai-q-topic" placeholder="Jaise: Lucent Polity / PYQ" />
+       </div>
+     </div>
+
+     <div id="ai-progress-note" class="hidden" style="margin-bottom:10px;"></div>
+
+     <div class="btn-row" style="margin-top:4px;">
+       <button type="button" id="btn-run-ai-gen" class="btn btn-ai-magic btn-full" onclick="runAiPhotoGeneration()">
+         ✨ Photo Se Questions Banao
+       </button>
+     </div>
+
+     <div id="ai-preview-wrap" class="hidden" style="margin-top:14px;"></div>`
+  );
+}
+
+function toggleAiKeyBox() {
+  const el = document.getElementById("ai-key-box");
+  if (el) el.classList.toggle("hidden");
+}
+
+async function handleSaveAiKeyClick() {
+  const val = document.getElementById("ai-key-input").value.trim();
+  const ok = await saveSharedAiKey(val);
+  if (ok) openAiPhotoQuizModal();
+}
+
+function setAiMode(mode) {
+  haptic(8);
+  aiMode = mode;
+  document.getElementById("ai-mode-gen").classList.toggle("active", mode === "generate");
+  document.getElementById("ai-mode-ext").classList.toggle("active", mode === "extract");
+  const countEl = document.getElementById("ai-q-count");
+  const diffWrap = document.getElementById("ai-diff-wrap");
+  const btn = document.getElementById("btn-run-ai-gen");
+
+  if (mode === "extract") {
+    if (countEl) countEl.parentElement.classList.add("hidden");
+    if (diffWrap) diffWrap.classList.add("hidden");
+    if (btn) btn.textContent = "🎯 Photo Se Saare MCQs Extract Karo";
+  } else {
+    if (countEl) countEl.parentElement.classList.remove("hidden");
+    if (diffWrap) diffWrap.classList.remove("hidden");
+    if (btn) btn.textContent = "✨ Photo Se Questions Banao";
+  }
+}
+
+function handleAiFilesPicked(inputEl) {
+  const picked = Array.from(inputEl.files || []);
+  if (!picked.length) return;
+
+  picked.forEach((f) => {
+    if (aiSelectedFiles.length < 4) aiSelectedFiles.push(f);
+  });
+  if (picked.length > 4 || aiSelectedFiles.length >= 4) {
+    showToast("Ek baar me max 4 pages select kar sakte ho.");
+  }
+  inputEl.value = "";
+  renderAiThumbnails();
+}
+
+function removeAiFile(idx) {
+  aiSelectedFiles.splice(idx, 1);
+  renderAiThumbnails();
+}
+
+function renderAiThumbnails() {
+  const grid = document.getElementById("ai-thumb-grid");
+  if (!grid) return;
+  if (!aiSelectedFiles.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = aiSelectedFiles
+    .map((f, idx) => {
+      const url = URL.createObjectURL(f);
+      return `
+        <div class="ai-thumb-item">
+          <img src="${url}" alt="Page ${idx + 1}" />
+          <span class="ai-thumb-num">P${idx + 1}</span>
+          <button type="button" class="ai-thumb-del" onclick="removeAiFile(${idx})">&times;</button>
+        </div>`;
+    })
+    .join("");
+}
+
+function compressImageForAi(file, maxDim = 1400, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file."));
+      img.onload = () => {
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        resolve({
+          mimeType: "image/jpeg",
+          data: dataUrl.split(",")[1]
+        });
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function extractJsonArrayFromAiText(rawText) {
+  const cleaned = String(rawText || "")
+    .replace(/```json/gi, "")
+    .replace(/```/g, "")
+    .trim();
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const start = cleaned.indexOf("[");
+    const end = cleaned.lastIndexOf("]");
+    if (start !== -1 && end !== -1 && end > start) {
+      parsed = JSON.parse(cleaned.slice(start, end + 1));
+    }
+  }
+
+  if (!Array.isArray(parsed)) return [];
+
+  return parsed
+    .map((item) => {
+      const text = String(item.text || item.question || "").trim();
+      const opts = item.options || {};
+      const A = String(opts.A || item.A || "").trim();
+      const B = String(opts.B || item.B || "").trim();
+      const C = String(opts.C || item.C || "").trim();
+      const D = String(opts.D || item.D || "").trim();
+      const correct = String(item.correct || item.answer || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+      const explanation = String(item.explanation || item.trick || "").trim();
+      const topic = String(item.topic || "").trim();
+
+      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+      return {
+        id: uid("q"),
+        text,
+        options: { A, B, C, D },
+        correct,
+        ...(topic ? { topic } : {}),
+        ...(explanation ? { explanation } : {}),
+        _checked: true
+      };
+    })
+    .filter(Boolean);
+}
+
+async function callGeminiVisionBatch(apiKey, imageParts, promptText) {
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  let lastErr = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
+              { text: promptText }
+            ]
+          }
+        ],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json"
+        }
+      })
+    });
+
+    if (res.ok) {
+      const json = await res.json();
+      const outText =
+        json &&
+        json.candidates &&
+        json.candidates[0] &&
+        json.candidates[0].content &&
+        json.candidates[0].content.parts
+          ? json.candidates[0].content.parts.map((p) => p.text || "").join("\n")
+          : "";
+      return extractJsonArrayFromAiText(outText);
+    }
+
+    const errData = await res.json().catch(() => ({}));
+    const msg = (errData.error && errData.error.message) || `HTTP ${res.status}`;
+    lastErr = { status: res.status, msg };
+
+    // Agar model 404 hai to agla fallback model try karo
+    if (res.status !== 404) break;
+  }
+
+  if (lastErr && lastErr.status === 429) {
+    throw new Error("Free AI limit abhi busy hai, 30 second baad dobara try karo.");
+  }
+  if (lastErr && (lastErr.status === 400 || lastErr.status === 403)) {
+    throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
+  }
+  throw new Error((lastErr && lastErr.msg) || "AI server se response nahi aaya.");
+}
+
+async function runAiPhotoGeneration() {
+  const apiKey = await getSharedAiKey();
+  if (!apiKey) {
+    document.getElementById("ai-key-box").classList.remove("hidden");
+    showToast("Pehle apni free Gemini API Key save karo!", "warn");
+    return;
+  }
+
+  if (!aiSelectedFiles.length) {
+    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
+    return;
+  }
+
+  const targetCount = parseInt(document.getElementById("ai-q-count").value, 10) || 25;
+  const lang = document.getElementById("ai-q-lang").value;
+  const level = document.getElementById("ai-q-level").value;
+  const commonTopic = document.getElementById("ai-q-topic").value.trim();
+
+  const noteEl = document.getElementById("ai-progress-note");
+  const btn = document.getElementById("btn-run-ai-gen");
+  btn.disabled = true;
+  noteEl.classList.remove("hidden");
+
+  try {
+    noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⏳ ${aiSelectedFiles.length} photo compress ho rahi hain...</div>`;
+    const imageParts = await Promise.all(aiSelectedFiles.map((f) => compressImageForAi(f)));
+
+    let allResults = [];
+
+    if (aiMode === "extract") {
+      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🎯 AI photo se saare printed MCQs padh raha hai...</div>`;
+      const extractPrompt = `You are an expert Indian Competitive Exam (SSC CGL, CHSL, NTPC) digitizer.
+Extract EVERY objective MCQ visible in these book/test page image(s).
+Language output: ${lang}.
+Rules:
+1. Keep the exact question and 4 options (A, B, C, D) cleanly formatted without OCR errors.
+2. If an answer key or tick mark is visible in the image, verify it; always provide the 100% factually correct option in "correct" ("A", "B", "C", or "D").
+3. Write a concise 1-line "explanation" (short trick or key fact) in ${lang}.
+4. Return ONLY a valid JSON array of objects with exact keys:
+[{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
+
+      allResults = await callGeminiVisionBatch(apiKey, imageParts, extractPrompt);
+    } else {
+      // Smart auto-batching (max 25 per call so 50 Qs never truncate)
+      const batches = targetCount > 25 ? [25, targetCount - 25] : [targetCount];
+
+      for (let b = 0; b < batches.length; b++) {
+        const batchSize = batches[b];
+        noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">✨ AI ${batches.length > 1 ? `Batch ${b + 1}/${batches.length} ` : ""}(${batchSize} Exam-Level Qs) bana raha hai...</div>`;
+
+        const avoidSection = allResults.length
+          ? `\nIMPORTANT: Do NOT repeat or rephrase any of these already-generated questions. Cover remaining uncovered lines, dates, articles, tables, and facts from the pages:\n${allResults.map((q, i) => `${i + 1}. ${q.text}`).join("\n")}`
+          : "";
+
+        const genPrompt = `You are an expert SSC CGL, SSC CHSL & RRB NTPC exam question setter in India.
+Carefully read EVERY line, box, date, name, and fact in the attached study book/notes page image(s).
+Create EXACTLY ${batchSize} high-quality, exam-oriented multiple-choice questions strictly based on the facts in these pages.
+
+Settings:
+- Language: ${lang}
+- Difficulty & Style: ${level}
+- Distractors: Make the 3 wrong options realistic and close (like real SSC/Testbook exams), never silly or obvious.
+- Coverage: Cover different facts from top to bottom of all uploaded pages.
+- Explanation: Add a crisp 1-line "explanation" / memory trick from the page.
+${avoidSection}
+
+Return ONLY a valid JSON array of objects with exact keys:
+[{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"1-line fact/trick"}]`;
+
+        const batchQs = await callGeminiVisionBatch(apiKey, imageParts, genPrompt);
+        allResults = allResults.concat(batchQs);
+      }
+    }
+
+    if (commonTopic) {
+      allResults.forEach((q) => { q.topic = commonTopic; });
+    }
+
+    if (!allResults.length) {
+      throw new Error("Photo clear nahi padh paya ya questions nahi ban paye. Saaf photo upload karke try karo.");
+    }
+
+    aiGeneratedPool = allResults;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${allResults.length} Exam-Level Questions Ready! Neeche check karke Save dabao.</div>`;
+    haptic(20);
+    renderAiPreviewList();
+  } catch (err) {
+    console.error(err);
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    showToast(err.message || "AI fail ho gaya.", "warn");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderAiPreviewList() {
+  const wrap = document.getElementById("ai-preview-wrap");
+  if (!wrap) return;
+  wrap.classList.remove("hidden");
+
+  const checkedCount = aiGeneratedPool.filter((q) => q._checked).length;
+
+  wrap.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <strong style="font-size:13.5px;">Generated Preview (${checkedCount}/${aiGeneratedPool.length} Selected)</strong>
+      <button type="button" class="btn btn-sm btn-outline" onclick="toggleAllAiChecked()">
+        ${checkedCount === aiGeneratedPool.length ? "Unselect All" : "Select All"}
+      </button>
+    </div>
+
+    <div class="bulk-preview-list" style="max-height:260px;">
+      ${aiGeneratedPool
+        .map(
+          (q, idx) => `
+          <label class="ai-q-check-item ${q._checked ? "selected" : ""}">
+            <input type="checkbox" ${q._checked ? "checked" : ""} onchange="aiGeneratedPool[${idx}]._checked=this.checked; renderAiPreviewList();" />
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:700;font-size:12.5px;line-height:1.4;">Q${idx + 1}. ${esc(q.text)}</div>
+              <div class="muted" style="font-size:11px;margin-top:3px;">
+                A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)}
+              </div>
+              <div style="font-size:11.5px;margin-top:3px;color:var(--success);font-weight:800;">
+                ✓ Ans: ${q.correct} ${q.topic ? `• ${esc(q.topic)}` : ""}
+              </div>
+              ${q.explanation ? `<div class="muted" style="font-size:11px;margin-top:2px;">💡 ${esc(q.explanation)}</div>` : ""}
+            </div>
+          </label>`
+        )
+        .join("")}
+    </div>
+
+    <button type="button" class="btn btn-success btn-full" onclick="saveAiGeneratedQuestions()">
+      ✓ Save ${checkedCount} Questions To My Draft
+    </button>
+  `;
+}
+
+function toggleAllAiChecked() {
+  const allOn = aiGeneratedPool.every((q) => q._checked);
+  aiGeneratedPool.forEach((q) => { q._checked = !allOn; });
+  renderAiPreviewList();
+}
+
+async function saveAiGeneratedQuestions() {
+  const chosen = aiGeneratedPool.filter((q) => q._checked);
+  if (!chosen.length) {
+    showToast("Kam se kam 1 question select karo!", "warn");
+    return;
+  }
+
+  const mySet = getSet(builderSubjectId, currentUser.id);
+  chosen.forEach((q) => {
+    const cleanQ = {
+      id: q.id || uid("q"),
+      text: q.text,
+      options: q.options,
+      correct: q.correct
+    };
+    if (q.topic) cleanQ.topic = q.topic;
+    if (q.explanation) cleanQ.explanation = q.explanation;
+    mySet.questions.push(cleanQ);
+  });
+
+  setLoading(true, `Saving ${chosen.length} AI questions...`);
+  try {
+    await saveMySetToCloud(builderSubjectId);
+    closeModal();
+    haptic(22);
+    showToast(`🔥 ${chosen.length} AI Questions tumhare Draft me save ho gaye!`, "success");
+    renderBuilderView();
+  } catch (err) {
+    console.error(err);
+    showToast("Save fail ho gaya, internet check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
