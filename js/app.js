@@ -1126,7 +1126,7 @@ function renderBuilderView() {
         .join("")
     : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao ya Bulk Paste se ek saath daalo.</div>`;
 
-  const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
+ const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
     ? `<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste Qs</button>`
     : "";
 
