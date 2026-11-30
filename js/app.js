@@ -56,6 +56,7 @@ let editingQuestionId = null;
 let examSubjectId = null;
 let examAuthorId = null;
 let examQIndex = 0;
+let examAuthorIndices = {}; // Har friend ke last question number ki memory
 let activeQuestionId = null;
 let examScreenMode = "runner"; // 'runner' | 'summary' | 'list' | 'filtered'
 let filteredMode = null;       // 'unattempted' | 'marked'
@@ -252,7 +253,6 @@ async function saveMySetToCloud(subId) {
 }
 
 async function fetchLiveExamData(subId) {
-  // Sirf submitted sets (apne ko chhod kar) + apna attempt load karo
   const eligibleIds = db.users
     .filter((u) => u.id !== currentUser.id)
     .filter((u) => {
@@ -298,7 +298,6 @@ async function fetchHistorySubjectData(subId) {
   const canView = sub.status === "completed" || (myAttDoc.exists && myAttDoc.data().submittedAt);
   if (!canView) return false;
 
-  // Submitted sets aur attempts parallel load karo
   const submittedAuthors = Object.values(db.setStatuses)
     .filter((st) => st.subjectId === subId && st.status === "submitted" && st.count > 0)
     .map((st) => st.authorId);
@@ -416,7 +415,6 @@ async function bootApp() {
           loadMembersOnly()
         ]);
         if (!configDoc.exists) {
-          // Bilkul naya database -> Admin setup card dikhao
           document.getElementById("login-screen").classList.add("active");
           document.getElementById("login-card").classList.add("hidden");
           document.getElementById("setup-card").classList.remove("hidden");
@@ -463,7 +461,6 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
     const cred = await auth.createUserWithEmailAndPassword(email, pinToPassword(pin));
     const adminUid = cred.user.uid;
 
-    // Pehle meta/config lock karo, phir member add karo
     await fs.collection("meta").doc("config").set({ adminUid, createdAt: Date.now() });
     await fs.collection("members").doc(adminUid).set({
       name,
@@ -549,6 +546,7 @@ async function enterAppScreen(fromCache = false) {
           if (activeTab === "create") renderCreateTab();
           else if (activeTab === "live") renderLiveTab();
           else if (activeTab === "history") renderHistoryTab();
+          else if (activeTab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
         }
       }).catch(() => {});
     }
@@ -563,7 +561,7 @@ async function enterAppScreen(fromCache = false) {
 async function restoreSavedRoute() {
   const saved = getSavedRoute();
   const r = saved && saved.uid === currentUser.id ? saved : null;
-  const tab = r && ["create", "live", "history"].includes(r.tab) ? r.tab : "create";
+  const tab = r && ["create", "live", "history", "stats"].includes(r.tab) ? r.tab : "create";
   activeTab = tab;
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -603,6 +601,7 @@ async function restoreSavedRoute() {
   saveRoute({ view: "tab", tab });
   if (tab === "live") renderLiveTab();
   else if (tab === "history") renderHistoryTab();
+  else if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
   else renderCreateTab();
 }
 
@@ -658,6 +657,7 @@ async function switchTab(tab) {
   if (tab === "create") renderCreateTab();
   if (tab === "live") renderLiveTab();
   if (tab === "history") renderHistoryTab();
+  if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
 
   // Peeche silently server se fresh data sync karo
   const oldSig = getCoreSig();
@@ -669,6 +669,7 @@ async function switchTab(tab) {
       if (tab === "create") renderCreateTab();
       if (tab === "live") renderLiveTab();
       if (tab === "history") renderHistoryTab();
+      if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
     }
   } catch (err) {
     console.error(err);
@@ -690,7 +691,6 @@ function closeModal() {
 
 document.getElementById("modal-close").addEventListener("click", closeModal);
 
-// SELF PIN CHANGE (Har Member apna secret PIN badal sakta hai)
 document.getElementById("btn-change-pin").addEventListener("click", () => {
   openModal(
     "Apna 4-Digit Secret PIN Badlo",
@@ -730,7 +730,6 @@ async function updateMyPin() {
   }
 }
 
-// ADMIN FRIENDS MANAGER
 document.getElementById("btn-manage-users").addEventListener("click", openFriendsModal);
 
 function openFriendsModal() {
@@ -872,7 +871,7 @@ function renderCreateTab() {
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     adminForm = `
       <div class="card anim-in">
-        <div class="section-title" style="margin-top:0;">+ Create test(Admin)</div>
+        <div class="section-title" style="margin-top:0;">+ Create test (Admin)</div>
         <form id="create-subject-form">
           <div class="form-group">
             <label>Subject / Test Heading</label>
@@ -906,7 +905,7 @@ function renderCreateTab() {
           </div>
           <div class="grid-2">
             <div class="form-group">
-              <label>Exam Date (History Me Dikhegi)</label>
+              <label>Exam Date </label>
               <input type="date" id="sub-exam-date" value="${todayStr}" required />
             </div>
             <div class="form-group">
@@ -914,7 +913,7 @@ function renderCreateTab() {
               <input type="datetime-local" id="sub-start-time" />
             </div>
           </div>
-          <button type="submit" class="btn btn-primary btn-full">Subject Create Karo</button>
+          <button type="submit" class="btn btn-primary btn-full">Create Subject</button>
         </form>
       </div>`;
   }
@@ -976,7 +975,7 @@ function renderCreateTab() {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">Abhi koi Draft subject nahi hai. Live tests <b>Live Test</b> tab me aur complete tests <b>History</b> me milenge.</div>`;
+    : `<div class="card muted anim-in">Abhi koi Draft subject nahi hai. New tests <b>Live Test</b> tab me aur complete tests <b>History</b> me milenge.</div>`;
 
   view.innerHTML = privacyNote + liveNotice + adminForm + `<div class="section-title">Draft Subjects (Question Entry)</div>` + listHtml;
 
@@ -1070,7 +1069,7 @@ async function deleteSubject(subId) {
 }
 
 /* =========================================================
-   PRIVATE QUESTION BUILDER (CLOUD SYNCED)
+   PRIVATE QUESTION BUILDER (AUTO-GROW + BULK PASTE + TRICK)
 ========================================================= */
 async function openBuilder(subId) {
   builderSubjectId = subId;
@@ -1101,7 +1100,7 @@ function renderBuilderView() {
           (q, i) => `
           <div class="card anim-in" style="padding:13px;">
             <div class="card-header" style="margin-bottom:6px;">
-              <strong>Q${i + 1}. ${esc(q.text)}</strong>
+              <strong style="white-space:pre-wrap;word-break:break-word;">Q${i + 1}. ${esc(q.text)}</strong>
               ${
                 !isLocked
                   ? `<div style="display:flex;gap:6px;flex-shrink:0;">
@@ -1117,17 +1116,24 @@ function renderBuilderView() {
               <span><b>C:</b> ${esc(q.options.C)}</span>
               <span><b>D:</b> ${esc(q.options.D)}</span>
             </div>
-            <div style="margin-top:6px;font-size:12px;color:var(--success);font-weight:800;">
-              Sahi Answer: Option ${q.correct}
+            <div style="margin-top:6px;font-size:12px;color:var(--success);font-weight:800;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span>Right Answer: Option ${q.correct}</span>
+              ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
             </div>
+            ${q.explanation ? `<div class="muted" style="font-size:12px;margin-top:5px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
           </div>`
         )
         .join("")
-    : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao.</div>`;
+    : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao ya Bulk Paste se ek saath daalo.</div>`;
+
+  const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
+    ? `<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste Qs</button>`
+    : "";
 
   document.getElementById("main-view").innerHTML = `
-    <div style="margin-bottom:12px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('create')">&larr; Back </button>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <button class="btn btn-sm btn-outline" onclick="switchTab('create')">&larr; Back</button>
+      ${bulkBtnHtml}
     </div>
 
     <div class="card anim-in">
@@ -1144,7 +1150,7 @@ function renderBuilderView() {
         ${
           !isLocked
             ? `<button class="btn btn-success btn-full" onclick="toggleMySetReady(true)">Final Ready / Live Ke Liye Lock Karo</button>`
-            : `<button class="btn btn-warn btn-full" onclick="toggleMySetReady(false)">Wapas Draft Kholo (Edit Karne Ke Liye)</button>`
+            : `<button class="btn btn-warn btn-full" onclick="toggleMySetReady(false)">Back to Draft</button>`
         }
       </div>
     </div>
@@ -1152,26 +1158,39 @@ function renderBuilderView() {
     ${
       !isLocked
         ? `<div class="card anim-in">
-            <div class="section-title" style="margin-top:0;">${editQ ? "Question Edit Karo" : `Question #${mySet.questions.length + 1} Add Karo`}</div>
+            <div class="section-title" style="margin-top:0;">
+              <span>${editQ ? "Question Edit Karo" : `Question #${mySet.questions.length + 1} Add Karo`}</span>
+              ${bulkBtnHtml}
+            </div>
             <form id="q-form">
               <div class="form-group">
-                <label>Question</label>
-                <textarea id="q-text" placeholder="Apna objective question yahan likho..." required>${editQ ? esc(editQ.text) : ""}</textarea>
+                <label>Question (Lamba sawal paste karne par box khud bada ho jayega)</label>
+                <textarea id="q-text" placeholder="Apna objective question yahan likho ya paste karo..." required>${editQ ? esc(editQ.text) : ""}</textarea>
               </div>
               <div class="grid-2">
-                <div class="form-group"><label>Option A</label><input type="text" id="opt-A" value="${editQ ? esc(editQ.options.A) : ""}" required /></div>
-                <div class="form-group"><label>Option B</label><input type="text" id="opt-B" value="${editQ ? esc(editQ.options.B) : ""}" required /></div>
-                <div class="form-group"><label>Option C</label><input type="text" id="opt-C" value="${editQ ? esc(editQ.options.C) : ""}" required /></div>
-                <div class="form-group"><label>Option D</label><input type="text" id="opt-D" value="${editQ ? esc(editQ.options.D) : ""}" required /></div>
+                <div class="form-group"><label>Option A</label><textarea id="opt-A" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.A) : ""}</textarea></div>
+                <div class="form-group"><label>Option B</label><textarea id="opt-B" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.B) : ""}</textarea></div>
+                <div class="form-group"><label>Option C</label><textarea id="opt-C" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.C) : ""}</textarea></div>
+                <div class="form-group"><label>Option D</label><textarea id="opt-D" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.D) : ""}</textarea></div>
+              </div>
+              <div class="grid-2">
+                <div class="form-group">
+                  <label>Sahi Answer</label>
+                  <select id="q-correct" required>
+                    ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${editQ && editQ.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Topic Tag (Optional)</label>
+                  <input type="text" id="q-topic" placeholder="Jaise: Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : ""}" />
+                </div>
               </div>
               <div class="form-group">
-                <label>Sahi Answer</label>
-                <select id="q-correct" required>
-                  ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${editQ && editQ.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
-                </select>
+                <label>Solution / Short Trick (Optional — Result me dikhega)</label>
+                <textarea id="q-exp" class="opt-box" rows="1" placeholder="Yaad rakhne ki trick ya short explanation...">${editQ && editQ.explanation ? esc(editQ.explanation) : ""}</textarea>
               </div>
               <div class="btn-row">
-                <button type="submit" class="btn btn-primary">${editQ ? "Update Karo" : " Save "}</button>
+                <button type="submit" class="btn btn-primary" style="flex:1;">${editQ ? "Update Karo" : "Save Question"}</button>
                 ${editQ ? `<button type="button" class="btn btn-outline" onclick="cancelEditQ()">Cancel</button>` : ""}
               </div>
             </form>
@@ -1179,9 +1198,20 @@ function renderBuilderView() {
         : ""
     }
 
-    <div class="section-title"> Your questions (${mySet.questions.length})</div>
+    <div class="section-title">Your Questions (${mySet.questions.length})</div>
     ${qListHtml}
   `;
+
+  ["q-text", "opt-A", "opt-B", "opt-C", "opt-D", "q-exp"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const grow = () => {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    };
+    grow();
+    el.addEventListener("input", grow);
+  });
 
   const qForm = document.getElementById("q-form");
   if (qForm) {
@@ -1199,6 +1229,11 @@ function renderBuilderView() {
         correct: document.getElementById("q-correct").value
       };
 
+      const topicVal = document.getElementById("q-topic").value.trim();
+      const expVal = document.getElementById("q-exp").value.trim();
+      if (topicVal) qData.topic = topicVal;
+      if (expVal) qData.explanation = expVal;
+
       const isEdit = Boolean(editingQuestionId);
       if (isEdit) {
         const idx = mySet.questions.findIndex((q) => q.id === editingQuestionId);
@@ -1208,7 +1243,7 @@ function renderBuilderView() {
         mySet.questions.push(qData);
       }
 
-      setLoading(true, "Saving to");
+      setLoading(true, "Saving...");
       try {
         await saveMySetToCloud(sub.id);
         haptic(12);
@@ -1309,7 +1344,7 @@ function renderLiveTab() {
 
   if (!liveSubs.length) {
     document.getElementById("main-view").innerHTML = `
-      <div class="card muted anim-in">Abhi koi Live Test active nahi hai. Jab Admin kisi subject ko Live karega tab wo yahan aayega.</div>`;
+      <div class="card muted anim-in">  Abhi koi Live Test active nahi hai.</div>`;
     return;
   }
 
@@ -1340,12 +1375,12 @@ function renderLiveTab() {
         } else if (totalQs === 0) {
           actionHtml = `<span class="muted">Baaki Member ke sets ready nahi hain.</span>`;
         } else {
-          actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${sub.id}')"> Enter &rarr;</button>`;
+          actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${sub.id}')">Enter Exam &rarr;</button>`;
         }
 
         const adminControls = isAdmin
           ? `<div class="btn-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
-               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')">Complete & History Me Bhejo</button>
+               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')"> <b>Complete Test</b></button>
                <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${sub.id}', 'draft')">Wapas Draft</button>
              </div>`
           : "";
@@ -1432,10 +1467,12 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
 
     haptic(15);
     examSubjectId = subId;
+    examAuthorIndices = {};
     const matchedSet = restoreAuthorId ? sets.find((x) => x.user.id === restoreAuthorId) : null;
     examAuthorId = matchedSet ? matchedSet.user.id : sets[0].user.id;
     const maxIdx = (matchedSet || sets[0]).set.questions.length - 1;
     examQIndex = Math.max(0, Math.min(Number(restoreQIndex) || 0, maxIdx));
+    examAuthorIndices[examAuthorId] = examQIndex;
     examScreenMode = "runner";
     filteredMode = null;
 
@@ -1517,7 +1554,7 @@ function renderQuickBar(sub) {
   return `
     <div class="quick-bar">
       <button class="quick-pill qp-done" onclick="openExamSummary()">✓ Done: ${c.answered}/${c.total}</button>
-      <button class="quick-pill qp-unatt" onclick="openQuickList('unattempted')">⏭ Unattempted / Skip: ${c.unattempted}</button>
+      <button class="quick-pill qp-unatt" onclick="openQuickList('unattempted')">⏭ Skip: ${c.unattempted}</button>
       <button class="quick-pill qp-star" onclick="openQuickList('marked')">★ Star List: ${c.marked}</button>
     </div>`;
 }
@@ -1555,6 +1592,7 @@ function renderExamScreen() {
   } else {
     const currentSetObj = sets.find((x) => x.user.id === examAuthorId) || sets[0];
     examAuthorId = currentSetObj.user.id;
+    examAuthorIndices[examAuthorId] = examQIndex;
     activeAuthor = currentSetObj.user;
     activeQ = currentSetObj.set.questions[examQIndex];
     qLabel = `Q ${examQIndex + 1} of ${currentSetObj.set.questions.length}`;
@@ -1592,9 +1630,11 @@ function renderExamScreen() {
            ${sets
              .map(({ user, set }) => {
                const done = set.questions.filter((q) => attempt.answers[q.id]).length;
-               return `<button class="friend-pill ${user.id === examAuthorId ? "active" : ""}" onclick="switchExamFriend('${user.id}')">
+               const isAct = user.id === examAuthorId;
+               return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap karke saare questions number-wise dekho" : "Switch set"}">
                  <span>${esc(user.name.split(" ")[0])}</span>
                  <span class="cnt">${done}/${set.questions.length}</span>
+                 ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
                </button>`;
              })
              .join("")}
@@ -1606,7 +1646,7 @@ function renderExamScreen() {
       (k) => `
       <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${activeQ.id}', '${k}')">
         <span class="opt-key">${k}</span>
-        <span>${esc(activeQ.options[k])}</span>
+        <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
     )
     .join("");
@@ -1635,7 +1675,7 @@ function renderExamScreen() {
 
           <div class="q-text">${esc(activeQ.text)}</div>
           ${optsHtml}
-          <div class="tap-hint">Tip: Selected option par dobara tap karne se answer blank ho jayega.</div>
+          <div class="tap-hint">Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho.</div>
         </div>
       </div>
 
@@ -1650,7 +1690,30 @@ function renderExamScreen() {
   `;
 }
 
-function switchExamFriend(authorId) { haptic(10); examScreenMode = "runner"; examAuthorId = authorId; examQIndex = 0; renderExamScreen(); }
+function switchExamFriend(authorId) {
+  haptic(10);
+  if (examAuthorId) {
+    examAuthorIndices[examAuthorId] = examQIndex;
+  }
+
+  // Agar user pehle se isi dost ke set par hai aur dobara tap karta hai -> Number-wise Question Grid kholo
+  if (examScreenMode === "runner" && authorId === examAuthorId) {
+    openPaletteDrawer(authorId);
+    return;
+  }
+
+  const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+  const targetObj = sets.find((x) => x.user.id === authorId) || sets[0];
+  const savedIdx = examAuthorIndices[targetObj.user.id] || 0;
+
+  examScreenMode = "runner";
+  examAuthorId = targetObj.user.id;
+  examQIndex = Math.max(0, Math.min(savedIdx, targetObj.set.questions.length - 1));
+  examAuthorIndices[examAuthorId] = examQIndex;
+
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderExamScreen();
+}
 
 function selectAnswer(qId, opt) {
   const attempt = getAttempt(examSubjectId, currentUser.id);
@@ -1694,11 +1757,14 @@ function toggleMarkReview(qId) {
 function prevExamQ() {
   const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
   const fIdx = sets.findIndex((x) => x.user.id === examAuthorId);
-  if (examQIndex > 0) examQIndex--;
-  else if (fIdx > 0) {
+  if (examQIndex > 0) {
+    examQIndex--;
+  } else if (fIdx > 0) {
     examAuthorId = sets[fIdx - 1].user.id;
     examQIndex = sets[fIdx - 1].set.questions.length - 1;
   }
+  examAuthorIndices[examAuthorId] = examQIndex;
+  window.scrollTo({ top: 0, behavior: "smooth" });
   renderExamScreen();
 }
 
@@ -1709,10 +1775,14 @@ function nextExamQ() {
 
   if (examQIndex < curLen - 1) {
     examQIndex++;
+    examAuthorIndices[examAuthorId] = examQIndex;
+    window.scrollTo({ top: 0, behavior: "smooth" });
     renderExamScreen();
   } else if (fIdx < sets.length - 1) {
     examAuthorId = sets[fIdx + 1].user.id;
     examQIndex = 0;
+    examAuthorIndices[examAuthorId] = examQIndex;
+    window.scrollTo({ top: 0, behavior: "smooth" });
     renderExamScreen();
   } else {
     openExamSummary();
@@ -1720,7 +1790,7 @@ function nextExamQ() {
 }
 
 /* =========================================================
-   UNATTEMPTED & STAR LISTS + PALETTE + SUMMARY
+   UNATTEMPTED & STAR LISTS + NUMBER-WISE PALETTE + SUMMARY
 ========================================================= */
 function buildFilteredQueue(mode) {
   const attempt = getAttempt(examSubjectId, currentUser.id);
@@ -1815,43 +1885,68 @@ function startFilteredReview(mode, startIdx = 0) {
   renderExamScreen();
 }
 
-function prevReviewQ() { if (filteredIdx > 0) { filteredIdx--; renderExamScreen(); } }
-function nextReviewQ() { if (filteredIdx < filteredQueue.length - 1) { filteredIdx++; renderExamScreen(); } else openExamSummary(); }
+function prevReviewQ() { if (filteredIdx > 0) { filteredIdx--; window.scrollTo({ top: 0, behavior: "smooth" }); renderExamScreen(); } }
+function nextReviewQ() { if (filteredIdx < filteredQueue.length - 1) { filteredIdx++; window.scrollTo({ top: 0, behavior: "smooth" }); renderExamScreen(); } else openExamSummary(); }
 
-function openPaletteDrawer() {
+function openPaletteDrawer(targetAuthorId = null) {
   haptic(10);
   const sub = db.subjects.find((s) => s.id === examSubjectId);
   const attempt = getAttempt(examSubjectId, currentUser.id);
   const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
-  const curObj = sets.find((x) => x.user.id === examAuthorId) || sets[0];
+  const viewAuthorId = targetAuthorId || examAuthorId;
+  const curObj = sets.find((x) => x.user.id === viewAuthorId) || sets[0];
   const c = getExamCounts(sub.id, currentUser.id);
+
+  // Set-specific counts
+  let setAns = 0, setSkip = 0, setStar = 0, setNotVis = 0;
+  curObj.set.questions.forEach((q) => {
+    const hasAns = Boolean(attempt.answers[q.id]);
+    const isVis = Boolean(attempt.visited[q.id]);
+    if (hasAns) setAns++;
+    else if (isVis) setSkip++;
+    else setNotVis++;
+    if (attempt.marked[q.id]) setStar++;
+  });
+
+  const friendSwitcherTabs = sets
+    .map(({ user, set }) => {
+      const done = set.questions.filter((q) => attempt.answers[q.id]).length;
+      const isSel = user.id === curObj.user.id;
+      return `<button class="filter-pill ${isSel ? "active" : ""}" onclick="openPaletteDrawer('${user.id}')">${esc(user.name.split(" ")[0])} (${done}/${set.questions.length})</button>`;
+    })
+    .join("");
 
   const dots = curObj.set.questions
     .map((q, idx) => {
       const st = getQStatusClass(attempt, q.id);
-      const isCur = examScreenMode === "runner" && idx === examQIndex ? "current" : "";
-      return `<button class="q-dot ${st} ${isCur}" onclick="jumpExamQ(${idx})">${idx + 1}</button>`;
+      const isCur = examScreenMode === "runner" && curObj.user.id === examAuthorId && idx === examQIndex ? "current" : "";
+      return `<button class="q-dot ${st} ${isCur}" onclick="jumpExamQ(${idx}, '${curObj.user.id}')">${idx + 1}</button>`;
     })
     .join("");
 
   document.getElementById("palette-content").innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <h3>${esc(curObj.user.name)} — Palette</h3>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div>
+        <h3>${esc(curObj.user.name)} — Question Map</h3>
+        <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
+      </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
     </div>
 
+    <div class="drawer-friend-tabs">${friendSwitcherTabs}</div>
+
     <div class="legend-grid">
-      <div class="legend-item"><span class="leg-dot" style="background:var(--success)"></span> Answered (${c.answered})</div>
-      <div class="legend-item"><span class="leg-dot" style="background:var(--danger)"></span> Skipped (${c.skippedVisited})</div>
-      <div class="legend-item"><span class="leg-dot" style="background:var(--purple)"></span> ★ Starred (${c.marked})</div>
-      <div class="legend-item"><span class="leg-dot" style="background:#f8fafc;border:1.5px solid #cbd5e1;"></span> Not Visited (${c.notVisited})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--success)"></span> Answered (${setAns})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--danger)"></span> Skipped (${setSkip})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--purple)"></span> ★ Starred (${setStar})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:#f8fafc;border:1.5px solid #cbd5e1;"></span> Not Visited (${setNotVis})</div>
     </div>
 
     <div class="palette-grid">${dots}</div>
 
     <div class="btn-row">
-      <button class="btn btn-warn btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openQuickList('unattempted');">Unattempted (${c.unattempted})</button>
-      <button class="btn btn-purple btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openQuickList('marked');">★ Star List (${c.marked})</button>
+      <button class="btn btn-warn btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openQuickList('unattempted');">All Unattempted (${c.unattempted})</button>
+      <button class="btn btn-purple btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openQuickList('marked');">★ All Star (${c.marked})</button>
     </div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); openExamSummary();">Exam Summary & Submit</button>
@@ -1863,7 +1958,22 @@ function openPaletteDrawer() {
 }
 
 function closePaletteDrawer() { document.getElementById("palette-overlay").classList.add("hidden"); }
-function jumpExamQ(idx) { examScreenMode = "runner"; examQIndex = idx; closePaletteDrawer(); renderExamScreen(); }
+
+function jumpExamQ(idx, targetAuthorId = null) {
+  if (examAuthorId) {
+    examAuthorIndices[examAuthorId] = examQIndex;
+  }
+  if (targetAuthorId) {
+    examAuthorId = targetAuthorId;
+  }
+  examScreenMode = "runner";
+  examQIndex = idx;
+  examAuthorIndices[examAuthorId] = idx;
+  closePaletteDrawer();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderExamScreen();
+}
+
 function openExamSummary() { examScreenMode = "summary"; renderExamScreen(); }
 
 function renderExamSummaryView(sub, attempt) {
@@ -1877,8 +1987,8 @@ function renderExamSummaryView(sub, attempt) {
       const u = t - a;
       const m = set.questions.filter((q) => attempt.marked[q.id]).length;
       return `
-        <tr>
-          <td><strong>${esc(user.name)}</strong></td>
+        <tr style="cursor:pointer;" onclick="openPaletteDrawer('${user.id}')">
+          <td><strong>${esc(user.name)}</strong> <span class="muted" style="font-size:11px;">↗</span></td>
           <td>${t}</td>
           <td style="color:var(--success);font-weight:800;">${a}</td>
           <td style="color:var(--danger);font-weight:800;">${u}</td>
@@ -1919,7 +2029,7 @@ function renderExamSummaryView(sub, attempt) {
         </div>
 
         <div class="card anim-in">
-          <div class="section-title" style="margin-top:0;">Member-wise Status</div>
+          <div class="section-title" style="margin-top:0;">Member-wise Status (Tap Karke Question Map Kholo)</div>
           <table class="summary-table">
             <thead><tr><th>Name</th><th>Total</th><th>Done</th><th>Skip</th><th>★ Star</th></tr></thead>
             <tbody>${tableRows}</tbody>
@@ -1928,8 +2038,8 @@ function renderExamSummaryView(sub, attempt) {
 
         <div class="card anim-in" style="background:#ecfdf5;border-color:#6ee7b7;">
           <div class="btn-row" style="margin-top:0;">
-            <button class="btn btn-outline" onclick="examScreenMode='runner'; renderExamScreen();">&larr; Back toS Questions</button>
-            <button class="btn btn-success" style="flex:1;" onclick="confirmFinalSubmit('${sub.id}')">Final Submit test</button>
+            <button class="btn btn-outline" onclick="examScreenMode='runner'; renderExamScreen();">&larr; Back to Questions</button>
+            <button class="btn btn-success" style="flex:1;" onclick="confirmFinalSubmit('${sub.id}')">Final Submit Test</button>
           </div>
         </div>
       </div>
@@ -1949,7 +2059,7 @@ function confirmFinalSubmit(subId) {
      </div>
      <div class="btn-row">
        <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-       <button class="btn btn-success" style="flex:1;" onclick="closeModal(); finalizeSubjectExam('${subId}', false)"> Done </button>
+       <button class="btn btn-success" style="flex:1;" onclick="closeModal(); finalizeSubjectExam('${subId}', false)">Submit Now</button>
      </div>`
   );
 }
@@ -2028,6 +2138,7 @@ async function finalizeSubjectExam(subId, isAuto) {
     await batch.commit();
 
     db.attemptStatuses[key] = { subjectId: subId, userId: currentUser.id, submitted: true };
+    statsLoadedForUid = null;
     setExamChrome(false);
     haptic(25);
     showToast(isAuto ? "Time up! Paper auto-submit ho gaya." : "Test cloud par submit ho gaya!", "success");
@@ -2072,7 +2183,7 @@ function renderHistoryTab() {
   }
 
   document.getElementById("main-view").innerHTML =
-    `<div class="section-title" style="margin-top:0;">Test History </div>` +
+    `<div class="section-title" style="margin-top:0;">Test History</div>` +
     subs
       .slice()
       .reverse()
@@ -2087,7 +2198,7 @@ function renderHistoryTab() {
             </div>
             <div class="meta-row" style="margin:0;">
               ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
-              <span>Submitted: ${subCount}/${db.users.length} Name</span>
+              <span>Submitted: ${subCount}/${db.users.length} Members</span>
               <span>+${sub.marksPerQ} / -${sub.negMark}</span>
             </div>
           </div>`;
@@ -2120,7 +2231,7 @@ function renderHistoryLeaderboard(canView = true) {
 
   if (!canView) {
     document.getElementById("main-view").innerHTML = `
-      <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back </button>
+      <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back</button>
       <div class="card anim-in">
         <h3>Answer Key Server Locked Hai</h3>
         <p class="muted" style="margin-top:6px;">Security ke liye pehle <b>Live Test</b> me apna exam submit karo. Submit hote hi sabhi Member ka ranking aur answer sheet unlock ho jayega.</p>
@@ -2168,7 +2279,7 @@ function renderHistoryLeaderboard(canView = true) {
     : `<div class="card muted">Abhi kisi ne test submit nahi kiya hai.</div>`;
 
   document.getElementById("main-view").innerHTML = `
-    <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back </button>
+    <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back</button>
     <div class="card anim-in">
       <h3>${esc(sub.title)} — Performance Ranking</h3>
       ${dateStr ? `<div class="muted" style="font-size:12.5px;margin:3px 0 6px;">📅 Exam Date: <b>${esc(dateStr)}</b></div>` : ""}
@@ -2241,6 +2352,7 @@ function renderHistoryReview() {
     }
   }
 
+  const accuracyPct = activeStats.attempted > 0 ? Math.round((activeStats.correct / activeStats.attempted) * 100) : 0;
   const clampedPct = Math.max(0, Math.min(100, activeStats.percent));
   const ringC = 213.63;
   const ringOffset = ringC - (ringC * clampedPct) / 100;
@@ -2298,9 +2410,10 @@ function renderHistoryReview() {
     .join("");
 
   const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
-  const allTimedAttempts = db.users
-    .map((u) => getAttempt(sub.id, u.id))
-    .filter((a) => a && a.submittedAt && a.qTimes);
+  const allSubmittedUsers = db.users
+    .map((u) => ({ user: u, att: getAttempt(sub.id, u.id) }))
+    .filter((x) => x.att && x.att.submittedAt);
+
   let scopeTimeSec = 0;
   let scopeTimeCount = 0;
   const qCards = [];
@@ -2323,62 +2436,88 @@ function renderHistoryReview() {
       }
 
       const badgeMap = {
-        correct: `<span class="badge badge-live">Sahi (+${sub.marksPerQ})</span>`,
-        wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Galat (-${sub.negMark})</span>`,
+        correct: `<span class="badge badge-live">Right (+${sub.marksPerQ})</span>`,
+        wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (-${sub.negMark})</span>`,
         skipped: `<span class="badge badge-skip">Skipped (0)</span>`
       };
 
-      const starBadgeHtml = isStarred
-        ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);margin-left:6px;">★ Starred</span>`
-        : "";
+      // Kitne eligible members ne ye question sahi kiya & Group Avg Time
+      const eligibleSolvers = allSubmittedUsers.filter((x) => x.user.id !== author.id);
+      const rightSolversCount = eligibleSolvers.filter((x) => x.att.answers && x.att.answers[q.id] === q.correct).length;
+      const timedSolvers = eligibleSolvers.filter((x) => x.att.qTimes && typeof x.att.qTimes[q.id] === "number");
 
-      let timeMetaHtml = "";
-      if (hasTimeData) {
-        const mySec = attempt.qTimes[q.id] || 0;
-        let avgPart = "";
-        if (allTimedAttempts.length > 1) {
-          const sumSec = allTimedAttempts.reduce((acc, a) => acc + (a.qTimes[q.id] || 0), 0);
-          const avgSec = Math.round(sumSec / allTimedAttempts.length);
-          avgPart = ` • Avg: ${formatQTime(avgSec)}`;
-        }
-        timeMetaHtml = `<span class="muted" style="font-size:12px;margin-left:8px;font-weight:700;">⏱ ${formatQTime(mySec)}${avgPart}</span>`;
+      const mySec = attempt.qTimes ? (attempt.qTimes[q.id] || 0) : 0;
+      let avgSec = 0;
+      if (timedSolvers.length > 0) {
+        const sumSec = timedSolvers.reduce((acc, x) => acc + (x.att.qTimes[q.id] || 0), 0);
+        avgSec = Math.round(sumSec / timedSolvers.length);
       }
+
+      let speedTagHtml = "";
+      if (hasTimeData && timedSolvers.length > 1) {
+        if (status === "correct" && mySec > 0 && mySec <= avgSec) {
+          speedTagHtml = `<span class="insight-tag insight-fast">⚡ Fast & Right</span>`;
+        } else if (status === "wrong" && mySec > avgSec + 5) {
+          speedTagHtml = `<span class="insight-tag insight-slow">🐢 Overtime & Wrong</span>`;
+        }
+      }
+
+      const metaStripHtml = `
+        <div class="q-meta-strip">
+          <span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>
+          ${hasTimeData ? `<span class="q-meta-pill pill-my-time">⏱ Time: <b>${formatQTime(mySec)}</b></span>` : ""}
+          ${timedSolvers.length > 0 ? `<span class="q-meta-pill pill-avg-time">📊 Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
+          <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${sub.id}', '${author.id}', '${q.id}')">
+            ✓ <b>${rightSolversCount}/${eligibleSolvers.length}</b> Right <span class="pill-arrow">↗</span>
+          </button>
+        </div>`;
 
       const optsHtml = ["A", "B", "C", "D"]
         .map((k) => {
           let cls = "option-btn";
           if (k === q.correct) cls += " opt-correct";
           else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
-          const tag = k === chosen ? " <b></b>" : k === q.correct && !chosen ? " <b>(Sahi Answer)</b>" : "";
-          return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span>${esc(q.options[k])}${tag}</span></div>`;
+          const tag = k === chosen ? " <b></b>" : k === q.correct && !chosen ? " <b></b>" : "";
+          return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}${tag}</span></div>`;
         })
         .join("");
 
+      const expBoxHtml = q.explanation
+        ? `<div class="exp-box"><b>💡 Solution / Trick:</b> ${esc(q.explanation)}</div>`
+        : "";
+
       qCards.push(`
         <div class="card anim-in">
-          <div class="card-header">
-            <div>
-              <span class="muted" style="font-size:12px;">Set by: <b>${esc(author.name)}</b> • Q${idx + 1}</span>
-              ${starBadgeHtml}
-              ${timeMetaHtml}
+          <div class="card-header" style="margin-bottom:8px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <span class="q-num-badge">Q${idx + 1}</span>
+              ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
+              ${isStarred ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);">★ Starred</span>` : ""}
+              ${speedTagHtml}
             </div>
             ${badgeMap[status]}
           </div>
-          <div style="font-weight:700;margin-bottom:10px;line-height:1.45;">${esc(q.text)}</div>
+          ${metaStripHtml}
+          <div class="q-text" style="font-size:15.5px;margin-bottom:10px;">${esc(q.text)}</div>
           ${optsHtml}
           ${!chosen ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Attempt nahi kiya (Skipped)</b> • Sahi Answer: <b>Option ${q.correct}</b></div>` : ""}
+          ${expBoxHtml}
         </div>`);
     });
   });
 
+  const avgTimeDisplay = hasTimeData && scopeTimeCount > 0
+    ? formatQTime(Math.round(scopeTimeSec / scopeTimeCount))
+    : "--";
+
   const scopeTimeTag =
     hasTimeData && scopeTimeCount > 0
-      ? ` • ⏱ ${formatQTime(scopeTimeSec)} (Avg ${formatQTime(Math.round(scopeTimeSec / scopeTimeCount))}/Q)`
+      ? ` • ⏱ ${formatQTime(scopeTimeSec)}`
       : "";
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Back </button>
+      <button class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Back</button>
       ${historyAuthorFilter !== "all" ? `<button class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
@@ -2413,15 +2552,17 @@ function renderHistoryReview() {
       <div class="stat-grid-3">
         <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${activeStats.marks}/${activeStats.maxMarks}</div><div class="stat-lbl">Marks</div></div>
         <div class="stat-box"><div class="stat-val">${activeStats.attempted}/${activeStats.totalQ}</div><div class="stat-lbl">Attempted</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${accuracyPct}%</div><div class="stat-lbl">Accuracy</div></div>
         <div class="stat-box clickable ${historyStatusFilter === "all" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('all')"><div class="stat-val">${activeStats.totalQ}</div><div class="stat-lbl">Total Qs</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "correct" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('correct')"><div class="stat-val" style="color:#34d399">${activeStats.correct}</div><div class="stat-lbl">Sahi</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('wrong')"><div class="stat-val" style="color:#fb7185">${activeStats.wrong}</div><div class="stat-lbl">Galat</div></div>
+        <div class="stat-box clickable ${historyStatusFilter === "correct" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('correct')"><div class="stat-val" style="color:#34d399">${activeStats.correct}</div><div class="stat-lbl">Right</div></div>
+        <div class="stat-box clickable ${historyStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('wrong')"><div class="stat-val" style="color:#fb7185">${activeStats.wrong}</div><div class="stat-lbl">Wrong</div></div>
         <div class="stat-box clickable ${historyStatusFilter === "skipped" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('skipped')"><div class="stat-val" style="color:#fbbf24">${activeStats.skipped}</div><div class="stat-lbl">Skipped</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "starred" ? "active-stat" : ""}" style="grid-column:1/-1;" onclick="setHistoryStatusFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${scopeStarred}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box clickable ${historyStatusFilter === "starred" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${scopeStarred}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgTimeDisplay}</div><div class="stat-lbl">Avg Time/Q</div></div>
       </div>
     </div>
 
-    <div class="section-title"><span>Member-wise Breakdown (Tap Karo Data Dekhne Ke Liye)</span></div>
+    <div class="section-title"><span>Member-wise Breakdown</span></div>
     ${breakdownHtml}
 
     <div class="section-title">Question-by-Question Review</div>
