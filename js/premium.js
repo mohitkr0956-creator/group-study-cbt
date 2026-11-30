@@ -1121,7 +1121,7 @@ function renderAiThumbnails() {
     .join("");
 }
 
-function compressImageForAi(file, maxDim = 1400, quality = 0.82) {
+function compressImageForAi(file, maxDim = 1200, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
