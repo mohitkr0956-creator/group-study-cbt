@@ -716,3 +716,177 @@ function openQuestionSolversModal(subId, authorId, qId) {
      ${otherHtml}`
   );
 }
+/* =========================================================
+   5. ADMIN ANSWER KEY FIX & AUTO-RECALCULATE ALL MARKS
+========================================================= */
+function openFixAnswerKeyModal(subId, authorId, qId) {
+  if (!currentUser || currentUser.role !== "admin") return;
+  haptic(10);
+
+  const sub = db.subjects.find((s) => s.id === subId);
+  const author = getUser(authorId);
+  const setObj = db.sets[`${subId}_${authorId}`];
+  const qIdx = setObj ? setObj.questions.findIndex((x) => x.id === qId) : -1;
+  const q = qIdx !== -1 ? setObj.questions[qIdx] : null;
+  if (!sub || !q) return;
+
+  const optsPreview = ["A", "B", "C", "D"]
+    .map(
+      (k) => `
+      <div style="font-size:12.5px;padding:6px 9px;border-radius:9px;margin-bottom:5px;border:1px solid ${k === q.correct ? "#6ee7b7" : "var(--border)"};background:${k === q.correct ? "#ecfdf5" : "var(--surface-alt)"};">
+        <b>${k}:</b> ${esc(q.options[k])} ${k === q.correct ? `<b style="color:var(--success);">(Current Ans)</b>` : ""}
+      </div>`
+    )
+    .join("");
+
+  openModal(
+    `Fix Answer Key • Q${qIdx + 1} (${esc(author.name.split(" ")[0])})`,
+    `<div style="font-size:13.5px;font-weight:700;margin-bottom:8px;line-height:1.45;white-space:pre-wrap;">${esc(q.text)}</div>
+     <div style="margin-bottom:12px;">${optsPreview}</div>
+
+     <div class="form-group">
+       <label>Naya Sahi Option Chuno</label>
+       <select id="fix-ans-correct">
+         ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${q.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
+       </select>
+     </div>
+
+     <div class="form-group">
+       <label>Solution / Correction Note (Optional)</label>
+       <textarea id="fix-ans-exp" style="min-height:66px;line-height:1.4;" placeholder="Jaise: Option B sahi hai kyunki...">${q.explanation ? esc(q.explanation) : ""}</textarea>
+     </div>
+
+     <p class="muted" style="font-size:12px;margin-bottom:10px;">Save karte hi is test ko submit kar chuke <b>sabhi members ke marks, Right/Wrong count aur ranking apne aap update</b> ho jayenge.</p>
+
+     <div class="btn-row">
+       <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveFixedAnswerKey('${subId}', '${authorId}', '${qId}')">Save & Recalculate Marks</button>
+     </div>`
+  );
+}
+
+async function saveFixedAnswerKey(subId, authorId, qId) {
+  if (!currentUser || currentUser.role !== "admin") return;
+  const newCorrect = document.getElementById("fix-ans-correct").value;
+  const newExp = document.getElementById("fix-ans-exp").value.trim();
+
+  setLoading(true, "Updating answer key & recalculating marks...");
+  try {
+    await loadCoreData();
+    await fetchHistorySubjectData(subId);
+
+    const sub = db.subjects.find((s) => s.id === subId);
+    const setKey = `${subId}_${authorId}`;
+    const setObj = db.sets[setKey];
+    if (!sub || !setObj || !Array.isArray(setObj.questions)) {
+      showToast("Question set load nahi ho paya.", "warn");
+      return;
+    }
+
+    const q = setObj.questions.find((x) => x.id === qId);
+    if (!q) {
+      showToast("Question nahi mila.", "warn");
+      return;
+    }
+
+    const oldCorrect = q.correct;
+    const oldExp = q.explanation || "";
+    if (newCorrect === oldCorrect && newExp === oldExp) {
+      closeModal();
+      showToast("Koi change nahi kiya gaya.");
+      return;
+    }
+
+    q.correct = newCorrect;
+    if (newExp) q.explanation = newExp;
+    else delete q.explanation;
+
+    const batch = fs.batch();
+    batch.update(fs.collection("sets").doc(setKey), { questions: setObj.questions });
+
+    let updatedMembersCount = 0;
+    if (newCorrect !== oldCorrect) {
+      const submittedUserIds = Object.values(db.attemptStatuses)
+        .filter((st) => st.subjectId === subId && st.submitted)
+        .map((st) => st.userId);
+
+      submittedUserIds.forEach((uidVal) => {
+        const attKey = `${subId}_${uidVal}`;
+        const att = db.attempts[attKey];
+        if (!att || !att.submittedAt) return;
+
+        const ansMap = att.answers || {};
+        const sets = getEligibleSetsForUser(subId, uidVal);
+        let totalQ = 0, attempted = 0, correct = 0, wrong = 0;
+        const byAuthor = [];
+
+        sets.forEach(({ user, set }) => {
+          let aTotal = set.questions.length, aAtt = 0, aCor = 0, aWrg = 0;
+          set.questions.forEach((itemQ) => {
+            const chosen = ansMap[itemQ.id];
+            if (chosen) {
+              aAtt++;
+              if (chosen === itemQ.correct) aCor++;
+              else aWrg++;
+            }
+          });
+          const aMax = round2(aTotal * sub.marksPerQ);
+          const aMarks = round2(aCor * sub.marksPerQ - aWrg * sub.negMark);
+          byAuthor.push({
+            authorId: user.id,
+            authorName: user.name,
+            total: aTotal,
+            attempted: aAtt,
+            correct: aCor,
+            wrong: aWrg,
+            skipped: aTotal - aAtt,
+            marks: aMarks,
+            maxMarks: aMax,
+            percent: aMax > 0 ? round2((aMarks / aMax) * 100) : 0
+          });
+          totalQ += aTotal;
+          attempted += aAtt;
+          correct += aCor;
+          wrong += aWrg;
+        });
+
+        const maxMarks = round2(totalQ * sub.marksPerQ);
+        const marks = round2(correct * sub.marksPerQ - wrong * sub.negMark);
+        const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
+
+        const newResult = {
+          totalQ,
+          attempted,
+          correct,
+          wrong,
+          skipped: totalQ - attempted,
+          marks,
+          maxMarks,
+          percent,
+          byAuthor
+        };
+
+        att.result = newResult;
+        batch.update(fs.collection("attempts").doc(attKey), { result: newResult });
+        updatedMembersCount++;
+      });
+    }
+
+    await batch.commit();
+    statsLoadedForUid = null;
+    closeModal();
+    haptic(20);
+    showToast(
+      newCorrect !== oldCorrect
+        ? `Answer (${oldCorrect} → ${newCorrect}) update hua! ${updatedMembersCount} members ke marks recalculate ho gaye.`
+        : "Solution / Note update ho gaya!",
+      "success"
+    );
+    renderHistoryReview();
+  } catch (err) {
+    console.error(err);
+    showToast("Update fail ho gaya! Firestore Rules publish check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
