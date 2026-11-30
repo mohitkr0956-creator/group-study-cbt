@@ -1067,3 +1067,381 @@ textarea { resize: vertical; min-height: 78px; }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+/* =========================================================
+   FRESH LAYOUT POLISH, MULTI-LINE PASTE & PREMIUM STATS
+========================================================= */
+.bottom-nav {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+#q-text {
+  min-height: 110px;
+  overflow-y: hidden;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.opt-box {
+  min-height: 44px;
+  overflow-y: hidden;
+  resize: none;
+  line-height: 1.4;
+}
+
+.q-text,
+.opt-text,
+.q-list-preview {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.opt-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Solution / Short Trick Box */
+.exp-box {
+  margin-top: 10px;
+  padding: 10px 13px;
+  background: linear-gradient(135deg, #eef2ff, #f0f9ff);
+  border: 1px solid #c7d2fe;
+  border-radius: 13px;
+  font-size: 13px;
+  line-height: 1.48;
+  color: #1e1b4b;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Speed & Accuracy Insight Pills */
+.insight-tag {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  margin-left: 6px;
+}
+.insight-fast { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.insight-slow { background: #fff1f2; color: #be123c; border: 1px solid #fecdd3; }
+
+/* Bulk Paste Preview */
+.bulk-format-hint {
+  background: var(--surface-alt);
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.bulk-preview-list {
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 8px;
+  margin-bottom: 10px;
+  background: var(--surface-alt);
+}
+
+.bulk-preview-item {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+
+.bulk-error-box {
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #be123c;
+  border-radius: 12px;
+  padding: 9px 11px;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+/* Score Progression Chart (My Stats Tab) */
+.stats-chart {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-around;
+  gap: 8px;
+  height: 145px;
+  padding-top: 10px;
+}
+
+.chart-col {
+  flex: 1;
+  max-width: 52px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.chart-pct {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--primary);
+}
+
+.chart-track {
+  width: 100%;
+  height: 92px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  padding: 2px;
+}
+
+.chart-fill {
+  width: 100%;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #4f46e5, #06b6d4);
+  transition: height 0.45s var(--ease);
+}
+
+.chart-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+/* Vault Answer Reveal Box */
+.vault-ans-box {
+  margin-top: 8px;
+  padding: 9px 12px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 12px;
+  font-size: 13px;
+  color: #065f46;
+  line-height: 1.45;
+}
+/* =========================================================
+   STYLED TIME / AVG / SOLVERS PILLS & QUESTION JUMP GRID
+========================================================= */
+.q-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 11px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.q-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: #334155;
+  line-height: 1.2;
+}
+
+.pill-author {
+  background: #f8fafc;
+  color: #475569;
+  border-color: #e2e8f0;
+}
+
+.pill-my-time {
+  background: #eef2ff;
+  color: #3730a3;
+  border-color: #c7d2fe;
+}
+
+.pill-avg-time {
+  background: #ecfeff;
+  color: #155e75;
+  border-color: #a5f3fc;
+}
+
+.pill-solved-btn {
+  background: linear-gradient(135deg, #ecfdf5, #d1fae5);
+  color: #065f46;
+  border: 1.5px solid #6ee7b7;
+  cursor: pointer;
+  font-weight: 800;
+  transition: transform 0.14s var(--ease), box-shadow 0.18s var(--ease);
+}
+
+.pill-solved-btn:active {
+  transform: scale(0.94);
+}
+
+.pill-solved-btn .pill-arrow {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* Solvers Modal Rows */
+.solver-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  margin-bottom: 7px;
+}
+
+.solver-fastest {
+  background: linear-gradient(135deg, #ecfdf5, #f0fdfa);
+  border-color: #6ee7b7;
+}
+
+.solver-rank {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.solver-rank.rank-fast {
+  background: var(--success);
+  color: #fff;
+}
+
+.solver-wrong-row {
+  background: #fffafb;
+  border-color: #ffe4e6;
+}
+
+.solver-skip-row {
+  background: #fffdf7;
+  border-color: #fef3c7;
+}
+
+/* Active Friend Pill Grid Hint & Drawer Switcher */
+.grid-hint {
+  font-size: 12px;
+  opacity: 0.9;
+  margin-left: 1px;
+}
+
+.drawer-friend-tabs {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: none;
+}
+.drawer-friend-tabs::-webkit-scrollbar { display: none; }
+
+@media (hover: hover) {
+  .pill-solved-btn:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(5, 150, 105, 0.2);
+  }
+}
+/* =========================================================
+   MOBILE COMPACT & BALANCED QUESTION CARD PROPORTIONS
+========================================================= */
+@media (max-width: 600px) {
+  .container {
+    padding: 12px 11px calc(98px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .exam-body {
+    padding: 10px 11px;
+  }
+
+  .card {
+    padding: 13px;
+    border-radius: 16px;
+    margin-bottom: 11px;
+  }
+
+  .q-topbar {
+    margin-bottom: 9px;
+    padding-bottom: 8px;
+  }
+
+  .q-num-badge {
+    font-size: 11.5px;
+    padding: 4px 9px;
+  }
+
+  .mark-toggle {
+    font-size: 11.5px;
+    padding: 5px 9px;
+  }
+
+  .q-meta-strip {
+    gap: 5px;
+    margin-bottom: 9px;
+    padding-bottom: 8px;
+  }
+
+  .q-meta-pill {
+    font-size: 10.5px;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .q-text {
+    font-size: 14px !important;
+    line-height: 1.48 !important;
+    margin-bottom: 11px !important;
+  }
+
+  .option-btn {
+    padding: 9px 11px;
+    margin-bottom: 7px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    line-height: 1.4;
+    gap: 9px;
+    align-items: center;
+  }
+
+  .opt-key {
+    width: 24px;
+    height: 24px;
+    font-size: 11.5px;
+  }
+
+  .tap-hint {
+    font-size: 11px;
+    margin-top: 6px;
+  }
+
+  .exp-box {
+    padding: 8px 11px;
+    font-size: 12.5px;
+    margin-top: 8px;
+  }
+}
