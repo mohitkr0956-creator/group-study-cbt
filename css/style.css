@@ -1585,3 +1585,37 @@ textarea { resize: vertical; min-height: 78px; }
   flex-shrink: 0;
   accent-color: var(--primary);
 }
+/* =========================================================
+   MOBILE-SAFE FIXED-TOP MODAL (SIRF NEECHE BADA HOGA)
+========================================================= */
+#modal-overlay:not(.hidden) {
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding: 12px !important;
+  overflow: hidden !important;
+}
+
+#modal-overlay > div {
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100vh - 24px) !important;
+  max-height: calc(100dvh - 24px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  margin: 0 auto !important;
+}
+
+#modal-overlay > div > div:first-child {
+  flex-shrink: 0 !important;
+}
+
+#modal-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: 10px;
+}
