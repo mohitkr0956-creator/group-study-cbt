@@ -30,19 +30,46 @@ function pinToPassword(pin) {
 }
 
 /* =========================================================
+   SUBJECT FOLDERS CONFIG (GROUP TEST + SUBJECT-WISE)
+========================================================= */
+const CORE_SUBJECTS = [
+  { key: "History", icon: "🏛️", color: "#d97706", bg: "#fef3c7" },
+  { key: "Geography", icon: "🌍", color: "#059669", bg: "#d1fae5" },
+  { key: "Polity", icon: "⚖️", color: "#4f46e5", bg: "#e0e7ff" },
+  { key: "Economics", icon: "📈", color: "#0284c7", bg: "#e0f2fe" },
+  { key: "Physics", icon: "⚡", color: "#7c3aed", bg: "#ede9fe" },
+  { key: "Chemistry", icon: "🧪", color: "#db2777", bg: "#fce7f3" },
+  { key: "Biology", icon: "🧬", color: "#16a34a", bg: "#dcfce7" },
+  { key: "Static", icon: "📌", color: "#ea580c", bg: "#ffedd5" },
+  { key: "Vividh", icon: "📚", color: "#0d9488", bg: "#ccfbf1" }
+];
+
+const EXTRA_SUBJECTS = [
+  { key: "Current Affairs", icon: "📰", color: "#e11d48", bg: "#ffe4e6" },
+  { key: "Maths", icon: "📐", color: "#2563eb", bg: "#dbeafe" },
+  { key: "Reasoning", icon: "🧩", color: "#9333ea", bg: "#f3e8ff" },
+  { key: "English", icon: "🔤", color: "#0891b2", bg: "#cffafe" },
+  { key: "Computer", icon: "💻", color: "#475569", bg: "#f1f5f9" },
+  { key: "Other", icon: "📂", color: "#64748b", bg: "#f1f5f9" }
+];
+
+const ALL_SUBJECTS_META = [...CORE_SUBJECTS, ...EXTRA_SUBJECTS];
+
+/* =========================================================
    IN-MEMORY CACHE & STATE
 ========================================================= */
 const db = {
-  users: [],         // members collection
-  subjects: [],      // subjects collection
-  setStatuses: {},   // key: subId_authorId -> { subjectId, authorId, status, count }
-  sets: {},          // key: subId_authorId -> { subjectId, authorId, status, questions: [] }
+  users: [],           // members collection
+  subjects: [],        // subjects collection
+  setStatuses: {},     // key: subId_authorId -> { subjectId, authorId, status, count }
+  sets: {},            // key: subId_authorId -> { subjectId, authorId, status, questions: [] }
   attemptStatuses: {}, // key: subId_userId -> { subjectId, userId, submitted }
-  attempts: {}       // key: subId_userId -> { ... }
+  attempts: {}         // key: subId_userId -> { ... }
 };
 
 let currentUser = null;
 let activeTab = "create";
+let createFormMode = "group"; // 'group' | 'single'
 let timerInterval = null;
 let countdownInterval = null;
 let toastTimer = null;
@@ -64,6 +91,7 @@ let filteredQueue = [];
 let filteredIdx = 0;
 
 // History State
+let historyFolder = null;      // null (Folder Home) | 'Group Test' | 'Polity' | ...
 let historySubjectId = null;
 let historyInspectUserId = null;
 let historyAuthorFilter = "all";
@@ -99,6 +127,37 @@ function esc(str = "") {
 
 function uid(prefix = "id") {
   return prefix + "_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+}
+
+function isSingleTest(sub) {
+  return Boolean(sub && sub.testMode === "single");
+}
+
+function getTestFolderKey(sub) {
+  if (!sub || !isSingleTest(sub)) return "Group Test";
+  return sub.category || "Other";
+}
+
+function getSubjectMeta(folderKey) {
+  if (folderKey === "Group Test") {
+    return { key: "Group Test", icon: "👥", color: "#4f46e5", bg: "#eef2ff" };
+  }
+  return ALL_SUBJECTS_META.find((x) => x.key === folderKey) || { key: folderKey, icon: "📂", color: "#64748b", bg: "#f1f5f9" };
+}
+
+function getTestDisplayTitle(sub) {
+  if (!sub) return "";
+  if (isSingleTest(sub) && sub.category) {
+    return `${sub.category} — ${sub.title}`;
+  }
+  return sub.title;
+}
+
+function getTestOwnerId(sub) {
+  if (!sub) return null;
+  if (sub.createdBy) return sub.createdBy;
+  const adminU = db.users.find((u) => u.role === "admin");
+  return adminU ? adminU.id : null;
 }
 
 function getUser(userId) {
@@ -190,6 +249,43 @@ function isSubjectTimeLocked(sub) {
   return Date.now() < sub.startTimeMs;
 }
 
+function getEligibleAuthorIdsForUser(sub, userId) {
+  if (!sub) return [];
+  if (isSingleTest(sub)) {
+    const ownerId = getTestOwnerId(sub);
+    if (ownerId && userId === ownerId && sub.allowAdminAttempt === false) return [];
+    return db.users
+      .filter((u) => {
+        const st = getSetStatus(sub.id, u.id);
+        return st.status === "submitted" && st.count > 0;
+      })
+      .map((u) => u.id);
+  }
+  return db.users
+    .filter((u) => u.id !== userId)
+    .filter((u) => {
+      const st = getSetStatus(sub.id, u.id);
+      return st.status === "submitted" && st.count > 0;
+    })
+    .map((u) => u.id);
+}
+
+function getEligibleSetsForUser(subId, userId) {
+  const sub = db.subjects.find((s) => s.id === subId);
+  if (!sub) return [];
+  if (isSingleTest(sub)) {
+    const ownerId = getTestOwnerId(sub);
+    if (ownerId && userId === ownerId && sub.allowAdminAttempt === false) return [];
+    return db.users
+      .map((u) => ({ user: u, set: db.sets[`${subId}_${u.id}`] }))
+      .filter((item) => item.set && item.set.status === "submitted" && item.set.questions.length > 0);
+  }
+  return db.users
+    .filter((u) => u.id !== userId)
+    .map((u) => ({ user: u, set: db.sets[`${subId}_${u.id}`] }))
+    .filter((item) => item.set && item.set.status === "submitted" && item.set.questions.length > 0);
+}
+
 /* =========================================================
    CLOUD DATA FETCHERS (ZERO-LEAK SAFE QUERIES)
 ========================================================= */
@@ -253,13 +349,8 @@ async function saveMySetToCloud(subId) {
 }
 
 async function fetchLiveExamData(subId) {
-  const eligibleIds = db.users
-    .filter((u) => u.id !== currentUser.id)
-    .filter((u) => {
-      const st = getSetStatus(subId, u.id);
-      return st.status === "submitted" && st.count > 0;
-    })
-    .map((u) => u.id);
+  const sub = db.subjects.find((s) => s.id === subId);
+  const eligibleIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
 
   const setPromises = eligibleIds.map(async (authorId) => {
     const key = `${subId}_${authorId}`;
@@ -542,7 +633,8 @@ async function enterAppScreen(fromCache = false) {
           `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
         updateLiveNavDot();
         const tag = document.activeElement ? document.activeElement.tagName : "";
-        if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+        const isRevOn = typeof revQuizActive !== "undefined" && revQuizActive;
+        if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
           if (activeTab === "create") renderCreateTab();
           else if (activeTab === "live") renderLiveTab();
           else if (activeTab === "history") renderHistoryTab();
@@ -570,7 +662,10 @@ async function restoreSavedRoute() {
 
   if (r && r.view === "builder" && r.subId) {
     const sub = db.subjects.find((s) => s.id === r.subId && s.status === "draft");
-    if (sub) { await openBuilder(r.subId); return; }
+    if (sub && (!isSingleTest(sub) || currentUser.role === "admin")) {
+      await openBuilder(r.subId);
+      return;
+    }
   }
 
   if (r && r.view === "exam" && r.subId) {
@@ -584,6 +679,7 @@ async function restoreSavedRoute() {
   if (r && r.view === "historyReview" && r.subId && r.userId) {
     const sub = db.subjects.find((s) => s.id === r.subId && s.status !== "draft");
     if (sub) {
+      historyFolder = getTestFolderKey(sub);
       historySubjectId = r.subId;
       historyInspectUserId = r.userId;
       historyAuthorFilter = r.authorFilter || "all";
@@ -595,7 +691,17 @@ async function restoreSavedRoute() {
 
   if (r && r.view === "historySubject" && r.subId) {
     const sub = db.subjects.find((s) => s.id === r.subId && s.status !== "draft");
-    if (sub) { await openHistorySubject(r.subId); return; }
+    if (sub) {
+      historyFolder = getTestFolderKey(sub);
+      await openHistorySubject(r.subId);
+      return;
+    }
+  }
+
+  if (r && r.view === "historyFolder" && r.folder) {
+    historyFolder = r.folder;
+    renderHistoryTab();
+    return;
   }
 
   saveRoute({ view: "tab", tab });
@@ -619,6 +725,7 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
     localStorage.removeItem("cbt_core_cache");
     db.sets = {};
     db.attempts = {};
+    if (typeof resetPersonalQuizzesCache === "function") resetPersonalQuizzesCache();
     await loadMembersOnly().catch(() => {});
     populateLoginDropdown();
     document.getElementById("app-screen").classList.remove("active");
@@ -638,14 +745,17 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 async function switchTab(tab) {
   stopAllTimers();
+  if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
   activeQuestionId = null;
   setExamChrome(false);
   activeTab = tab;
   saveRoute({ view: "tab", tab });
   builderSubjectId = null;
   examSubjectId = null;
+  historyFolder = null;
   historySubjectId = null;
   historyInspectUserId = null;
+  if (typeof revQuizActive !== "undefined") revQuizActive = false;
 
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -665,7 +775,8 @@ async function switchTab(tab) {
     await loadCoreData();
     updateLiveNavDot();
     const tag = document.activeElement ? document.activeElement.tagName : "";
-    if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+    const isRevOn = typeof revQuizActive !== "undefined" && revQuizActive;
+    if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
       if (tab === "create") renderCreateTab();
       if (tab === "live") renderLiveTab();
       if (tab === "history") renderHistoryTab();
@@ -843,8 +954,14 @@ async function removeFriend(userId) {
 }
 
 /* =========================================================
-   TAB 1: CREATE TEST (SIRF DRAFT TESTS)
+   TAB 1: CREATE TEST (GROUP TEST + ADMIN SINGLE TEST)
 ========================================================= */
+function setCreateFormMode(mode) {
+  haptic(8);
+  createFormMode = mode === "single" ? "single" : "group";
+  renderCreateTab();
+}
+
 function renderCreateTab() {
   const view = document.getElementById("main-view");
   const isAdmin = currentUser.role === "admin";
@@ -853,10 +970,6 @@ function renderCreateTab() {
   const draftSubjects = db.subjects.filter((s) => s.status === "draft");
   const liveCount = db.subjects.filter((s) => s.status === "live").length;
 
-  const privacyNote = `
-    <div class="privacy-banner anim-in">
-      <b>Server Privacy Lock On:</b> Test live hone aur Start Time se pehle kisi member ke questions server se kisi aur ko (Admin ko bhi) nahi milte.
-    </div>`;
 
   const liveNotice = liveCount > 0
     ? `<div class="live-notice-bar anim-in" onclick="switchTab('live')">
@@ -869,22 +982,58 @@ function renderCreateTab() {
   if (isAdmin) {
     const now = new Date();
     const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const isSingle = createFormMode === "single";
+
+    const subjectSelectOptions = `
+      <optgroup label="Core GK Subjects">
+        ${CORE_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+      </optgroup>
+      <optgroup label="Other Subjects">
+        ${EXTRA_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+      </optgroup>`;
+
     adminForm = `
       <div class="card anim-in">
-        <div class="section-title" style="margin-top:0;">+ Create test (Admin)</div>
+        <div class="section-title" style="margin-top:0;">+ Create Test (Admin)</div>
+
+        <div class="mode-toggle-grid">
+          <button type="button" class="mode-toggle-btn ${!isSingle ? "active" : ""}" onclick="setCreateFormMode('group')">
+            <div class="mode-toggle-title">👥 Group Test</div>
+            <div class="mode-toggle-sub">Sabhi dost apne sets banayenge → Group Folder</div>
+          </button>
+          <button type="button" class="mode-toggle-btn ${isSingle ? "active" : ""}" onclick="setCreateFormMode('single')">
+            <div class="mode-toggle-title">👤 Single Test</div>
+            <div class="mode-toggle-sub">Sirf Admin banayega → Subject Folder</div>
+          </button>
+        </div>
+
         <form id="create-subject-form">
-          <div class="form-group">
-            <label>Subject / Test Heading</label>
-            <input type="text" id="sub-title" placeholder="Jaise: Indian Polity - Test 1" required />
-          </div>
+          ${
+            isSingle
+              ? `<div class="grid-2">
+                   <div class="form-group">
+                     <label>Subject Chuno (History Folder)</label>
+                     <select id="sub-category" required>${subjectSelectOptions}</select>
+                   </div>
+                   <div class="form-group">
+                     <label>Chapter / Test Name</label>
+                     <input type="text" id="sub-title" placeholder="Jaise: Samvidhan Sabha" required />
+                   </div>
+                 </div>`
+              : `<div class="form-group">
+                   <label>Group Test Heading</label>
+                   <input type="text" id="sub-title" placeholder="Jaise: Full GK Mix - Test 1" required />
+                 </div>`
+          }
+
           <div class="grid-2">
             <div class="form-group">
-              <label>Questions per Member</label>
-              <input type="number" id="sub-qcount" value="25" min="1" max="100" required />
+              <label>${isSingle ? "Total Questions Target" : "Questions per Member"}</label>
+              <input type="number" id="sub-qcount" value="25" min="1" max="200" required />
             </div>
             <div class="form-group">
               <label>Total Exam Time (Min)</label>
-              <input type="number" id="sub-time" value="60" min="1" max="300" required />
+              <input type="number" id="sub-time" value="${isSingle ? 20 : 60}" min="1" max="300" required />
             </div>
           </div>
           <div class="grid-2">
@@ -905,7 +1054,7 @@ function renderCreateTab() {
           </div>
           <div class="grid-2">
             <div class="form-group">
-              <label>Exam Date </label>
+              <label>Exam Date</label>
               <input type="date" id="sub-exam-date" value="${todayStr}" required />
             </div>
             <div class="form-group">
@@ -913,7 +1062,19 @@ function renderCreateTab() {
               <input type="datetime-local" id="sub-start-time" />
             </div>
           </div>
-          <button type="submit" class="btn btn-primary btn-full">Create Subject</button>
+
+          ${
+            isSingle
+              ? `<label class="single-opt-check">
+                   <input type="checkbox" id="sub-admin-attempt" checked />
+                   <span>Admin bhi ye test attempt karega (AI test me khud bhi ranking me aao)</span>
+                 </label>`
+              : ""
+          }
+
+          <button type="submit" class="btn btn-primary btn-full">
+            ${isSingle ? "Create Single Subject Test" : "Create Group Test"}
+          </button>
         </form>
       </div>`;
   }
@@ -923,9 +1084,64 @@ function renderCreateTab() {
         .slice()
         .reverse()
         .map((sub) => {
+          const single = isSingleTest(sub);
+          const folderKey = getTestFolderKey(sub);
+          const meta = getSubjectMeta(folderKey);
           const mySt = getSetStatus(sub.id, currentUser.id);
-          const readyCount = db.users.filter((u) => getSetStatus(sub.id, u.id).status === "submitted").length;
+          const dateStr = formatExamDate(sub);
 
+          const scheduleText = sub.startTimeMs
+            ? `<span>Start Lock: ${new Date(sub.startTimeMs).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" })}</span>`
+            : "";
+
+          const typePill = single
+            ? `<span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} Single • ${esc(folderKey)}</span>`
+            : `<span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">👥 Group Test</span>`;
+
+          if (single) {
+            const ownerId = getTestOwnerId(sub) || currentUser.id;
+            const ownerUser = getUser(ownerId);
+            const ownerSt = getSetStatus(sub.id, ownerId);
+            const isOwnerReady = ownerSt.status === "submitted";
+
+            const actionRow = isAdmin
+              ? `<div class="btn-row">
+                   <button class="btn btn-sm btn-primary" onclick="openBuilder('${sub.id}')">
+                     ${isOwnerReady ? "Questions Dekho" : "Questions / AI Se Banao"} (${ownerSt.count}/${sub.targetQ})
+                   </button>
+                   <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Live Test Me Bhejo</button>
+                   <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>
+                 </div>`
+              : `<div class="muted" style="font-size:12.5px;margin-top:8px;">⏳ Admin (${esc(ownerUser.name.split(" ")[0])}) is chapter ke questions taiyaar kar rahe hain — Live hote hi <b>Live Test</b> tab me milega.</div>`;
+
+            return `
+              <div class="card anim-in">
+                <div class="card-header">
+                  <div>
+                    <div style="margin-bottom:5px;">${typePill}</div>
+                    <h3>${esc(sub.title)}</h3>
+                    <div class="meta-row">
+                      ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
+                      <span>Target: ${sub.targetQ} Qs</span>
+                      <span>Time: ${sub.timeMin}m</span>
+                      <span>+${sub.marksPerQ} / -${sub.negMark}</span>
+                      ${scheduleText}
+                    </div>
+                  </div>
+                  <span class="badge ${isOwnerReady ? "badge-live" : "badge-draft"}">${isOwnerReady ? "Ready" : "Draft"}</span>
+                </div>
+
+                <div class="status-chips">
+                  <span class="chip ${isOwnerReady ? "ready" : ""}">
+                    Admin (${esc(ownerUser.name.split(" ")[0])}): ${isOwnerReady ? `Final Ready (${ownerSt.count} Qs)` : `Draft (${ownerSt.count}/${sub.targetQ})`}
+                  </span>
+                </div>
+                ${actionRow}
+              </div>`;
+          }
+
+          // GROUP TEST DRAFT CARD
+          const readyCount = db.users.filter((u) => getSetStatus(sub.id, u.id).status === "submitted").length;
           const chips = db.users
             .map((u) => {
               const s = getSetStatus(sub.id, u.id);
@@ -941,16 +1157,11 @@ function renderCreateTab() {
                <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>`
             : "";
 
-          const scheduleText = sub.startTimeMs
-            ? `<span>Start Lock: ${new Date(sub.startTimeMs).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" })}</span>`
-            : "";
-
-          const dateStr = formatExamDate(sub);
-
           return `
             <div class="card anim-in">
               <div class="card-header">
                 <div>
+                  <div style="margin-bottom:5px;">${typePill}</div>
                   <h3>${esc(sub.title)}</h3>
                   <div class="meta-row">
                     ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
@@ -975,18 +1186,29 @@ function renderCreateTab() {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">Abhi koi Draft subject nahi hai. New tests <b>Live Test</b> tab me aur complete tests <b>History</b> me milenge.</div>`;
+    : `<div class="card muted anim-in">Abhi koi Draft test nahi hai. Live tests <b>Live Test</b> tab me aur complete tests <b>History</b> folders me milenge.</div>`;
 
-  view.innerHTML = privacyNote + liveNotice + adminForm + `<div class="section-title">Draft Subjects (Question Entry)</div>` + listHtml;
+  const personalCard = typeof renderPersonalLauncherCardHtml === "function" ? renderPersonalLauncherCardHtml() : "";
+view.innerHTML = liveNotice + adminForm + personalCard + `<div class="section-title">Draft Tests (Question Entry)</div>` + listHtml;
 
   const form = document.getElementById("create-subject-form");
   if (form) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const startVal = document.getElementById("sub-start-time").value;
+      const isSingle = createFormMode === "single";
+      const titleVal = document.getElementById("sub-title").value.trim();
+      const catEl = document.getElementById("sub-category");
+      const adminChk = document.getElementById("sub-admin-attempt");
       const subId = uid("sub");
+
       const subObj = {
-        title: document.getElementById("sub-title").value.trim(),
+        title: titleVal,
+        testMode: isSingle ? "single" : "group",
+        category: isSingle && catEl ? catEl.value : "Group Test",
+        chapter: isSingle ? titleVal : "",
+        createdBy: currentUser.id,
+        allowAdminAttempt: isSingle ? Boolean(adminChk && adminChk.checked) : true,
         targetQ: parseInt(document.getElementById("sub-qcount").value, 10),
         timeMin: parseInt(document.getElementById("sub-time").value, 10),
         marksPerQ: parseFloat(document.getElementById("sub-marks").value),
@@ -997,15 +1219,18 @@ function renderCreateTab() {
         createdAt: Date.now()
       };
 
-      setLoading(true, "Creating subject...");
+      setLoading(true, isSingle ? "Creating single test..." : "Creating group test...");
       try {
         await fs.collection("subjects").doc(subId).set(subObj);
         await loadCoreData();
         haptic(15);
-        showToast("Naya subject create ho gaya!", "success");
+        showToast(
+          isSingle ? `${subObj.category} Single Test ready! Ab questions / AI se add karo.` : "Naya Group Test create ho gaya!",
+          "success"
+        );
         renderCreateTab();
       } catch (err) {
-        showToast("Subject create nahi ho paya.", "warn");
+        showToast("Test create nahi ho paya.", "warn");
       } finally {
         setLoading(false);
       }
@@ -1017,8 +1242,16 @@ async function changeSubjectStatus(subId, newStatus) {
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub) return;
   if (newStatus === "live") {
-    const readyUsers = db.users.filter((u) => getSetStatus(subId, u.id).status === "submitted");
-    if (readyUsers.length < 2) {
+    const readyUsers = db.users.filter((u) => {
+      const st = getSetStatus(subId, u.id);
+      return st.status === "submitted" && st.count > 0;
+    });
+    if (isSingleTest(sub)) {
+      if (readyUsers.length < 1) {
+        showToast("Pehle apna question set 'Final Ready' lock karo!", "warn");
+        return;
+      }
+    } else if (readyUsers.length < 2) {
       showToast("Kam se kam 2 members ka set 'Final Ready' hona chahiye", "warn");
       return;
     }
@@ -1032,7 +1265,7 @@ async function changeSubjectStatus(subId, newStatus) {
       showToast("Test Live ho gaya!", "success");
       await switchTab("live");
     } else if (newStatus === "completed") {
-      showToast("Test Complete! Ab ye sirf History me rahega.", "success");
+      showToast(`Test Complete! Ab ye History → ${getTestFolderKey(sub)} me save rahega.`, "success");
       await switchTab("history");
     } else {
       showToast("Test wapas Draft me aa gaya");
@@ -1045,9 +1278,9 @@ async function changeSubjectStatus(subId, newStatus) {
 }
 
 async function deleteSubject(subId) {
-  if (!confirm("Ye subject aur iske saare questions permanently delete karne hain?")) return;
+  if (!confirm("Ye test aur iske saare questions permanently delete karne hain?")) return;
 
-  setLoading(true, "Deleting subject...");
+  setLoading(true, "Deleting test...");
   try {
     const batch = fs.batch();
     db.users.forEach((u) => {
@@ -1059,7 +1292,7 @@ async function deleteSubject(subId) {
     });
     batch.delete(fs.collection("subjects").doc(subId));
     await batch.commit();
-    showToast("Subject delete ho gaya");
+    showToast("Test delete ho gaya");
     await switchTab(activeTab);
   } catch (err) {
     console.error(err);
@@ -1069,9 +1302,15 @@ async function deleteSubject(subId) {
 }
 
 /* =========================================================
-   PRIVATE QUESTION BUILDER (AUTO-GROW + BULK PASTE + TRICK)
+   PRIVATE QUESTION BUILDER (AUTO-GROW + BULK PASTE + AI)
 ========================================================= */
 async function openBuilder(subId) {
+  const sub = db.subjects.find((s) => s.id === subId);
+  if (sub && isSingleTest(sub) && currentUser.role !== "admin") {
+    showToast("Single Test ke questions sirf Admin banata hai.", "warn");
+    return switchTab("create");
+  }
+
   builderSubjectId = subId;
   editingQuestionId = null;
   setLoading(true, "Loading your private draft...");
@@ -1093,6 +1332,8 @@ function renderBuilderView() {
   const mySet = getSet(sub.id, currentUser.id);
   const editQ = editingQuestionId ? mySet.questions.find((q) => q.id === editingQuestionId) : null;
   const isLocked = mySet.status === "submitted";
+  const single = isSingleTest(sub);
+  const meta = getSubjectMeta(getTestFolderKey(sub));
 
   const qListHtml = mySet.questions.length
     ? mySet.questions
@@ -1124,9 +1365,9 @@ function renderBuilderView() {
           </div>`
         )
         .join("")
-    : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao ya Bulk Paste se ek saath daalo.</div>`;
+    : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao, <b>📸 Photo → AI</b> use karo, ya Bulk Paste se ek saath daalo.</div>`;
 
-const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
+  const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
     ? `<button type="button" class="btn btn-sm btn-ai-magic" onclick="openAiPhotoQuizModal()">📸 Photo → AI</button>`
     : "";
   const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
@@ -1142,8 +1383,9 @@ const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
     <div class="card anim-in">
       <div class="card-header">
         <div>
+          ${single ? `<span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};margin-bottom:5px;">${meta.icon} Single Test • ${esc(sub.category)}</span>` : ""}
           <h3>${esc(sub.title)}</h3>
-          <p class="muted">Sirf tumhe apna question dikh raha hai — baaki sab ke liye locked hai.</p>
+          <p class="muted">${single ? "Admin Single Test — Final Ready lock karke turant Live kar sakte ho." : "Sirf tumhe apna question dikh raha hai — baaki sab ke liye locked hai."}</p>
         </div>
         <span class="badge ${isLocked ? "badge-live" : "badge-draft"}">
           ${isLocked ? "Final Ready" : "Draft"} (${mySet.questions.length}/${sub.targetQ})
@@ -1185,7 +1427,7 @@ const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
                 </div>
                 <div class="form-group">
                   <label>Topic Tag (Optional)</label>
-                  <input type="text" id="q-topic" placeholder="Jaise: Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : ""}" />
+                  <input type="text" id="q-topic" placeholder="Jaise: Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : (single ? esc(sub.category) : "")}" />
                 </div>
               </div>
               <div class="form-group">
@@ -1308,13 +1550,6 @@ async function toggleMySetReady(makeReady) {
 /* =========================================================
    TAB 2: LIVE TEST LOBBY
 ========================================================= */
-function getEligibleSetsForUser(subId, userId) {
-  return db.users
-    .filter((u) => u.id !== userId)
-    .map((u) => ({ user: u, set: db.sets[`${subId}_${u.id}`] }))
-    .filter((item) => item.set && item.set.status === "submitted" && item.set.questions.length > 0);
-}
-
 function getExamCounts(subId, userId) {
   const attempt = getAttempt(subId, userId);
   const sets = getEligibleSetsForUser(subId, userId);
@@ -1347,7 +1582,7 @@ function renderLiveTab() {
 
   if (!liveSubs.length) {
     document.getElementById("main-view").innerHTML = `
-      <div class="card muted anim-in">  Abhi koi Live Test active nahi hai.</div>`;
+      <div class="card muted anim-in">Abhi koi Live Test active nahi hai.</div>`;
     return;
   }
 
@@ -1357,9 +1592,12 @@ function renderLiveTab() {
     `<div class="section-title" style="margin-top:0;">Live Exams</div>` +
     liveSubs
       .map((sub) => {
-        const eligibleStatuses = db.users
-          .filter((u) => u.id !== currentUser.id)
-          .map((u) => getSetStatus(sub.id, u.id))
+        const single = isSingleTest(sub);
+        const folderKey = getTestFolderKey(sub);
+        const meta = getSubjectMeta(folderKey);
+        const eligibleIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
+        const eligibleStatuses = eligibleIds
+          .map((aid) => getSetStatus(sub.id, aid))
           .filter((st) => st.status === "submitted" && st.count > 0);
 
         const totalQs = eligibleStatuses.reduce((sum, x) => sum + x.count, 0);
@@ -1367,23 +1605,32 @@ function renderLiveTab() {
         const timeLocked = isSubjectTimeLocked(sub);
         if (timeLocked) hasLockedCountdown = true;
 
+        const ownerId = getTestOwnerId(sub);
+        const isAdminHostOnly = single && isAdmin && currentUser.id === ownerId && sub.allowAdminAttempt === false;
+        const totalExpectedTakers = single && sub.allowAdminAttempt === false ? Math.max(1, db.users.length - 1) : db.users.length;
         const submittedCount = db.users.filter((u) => hasSubmittedStatus(sub.id, u.id)).length;
+
+        const typePill = single
+          ? `<span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} ${esc(folderKey)} • Single Test</span>`
+          : `<span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">👥 Group Test</span>`;
 
         let actionHtml = "";
         if (isSubmitted) {
           actionHtml = `<button class="btn btn-primary btn-full" onclick="jumpToMyResult('${sub.id}')">Apna Result & Ranking Dekho</button>`;
+        } else if (isAdminHostOnly) {
+          actionHtml = `<div class="muted" style="font-size:12.5px;">Admin Host Mode ON — Students test de rahe hain (${submittedCount}/${totalExpectedTakers} submitted). Sab complete hone par neeche <b>Complete Test</b> dabao.</div>`;
         } else if (timeLocked) {
           const left = Math.ceil((sub.startTimeMs - Date.now()) / 1000);
           actionHtml = `<button class="btn btn-outline btn-full" disabled>Server Locked • Starts in <span data-unlock="${sub.id}">${formatClock(left)}</span></button>`;
         } else if (totalQs === 0) {
-          actionHtml = `<span class="muted">Baaki Member ke sets ready nahi hain.</span>`;
+          actionHtml = `<span class="muted">Abhi koi ready question set nahi hai.</span>`;
         } else {
           actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${sub.id}')">Enter Exam &rarr;</button>`;
         }
 
         const adminControls = isAdmin
           ? `<div class="btn-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
-               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')"> <b>Complete Test</b></button>
+               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')"><b>Complete Test</b></button>
                <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${sub.id}', 'draft')">Wapas Draft</button>
              </div>`
           : "";
@@ -1392,13 +1639,14 @@ function renderLiveTab() {
           <div class="card anim-in">
             <div class="card-header">
               <div>
+                <div style="margin-bottom:5px;">${typePill}</div>
                 <h3>${esc(sub.title)}</h3>
                 <div class="meta-row">
-                  <span>Sets: ${eligibleStatuses.length}</span>
+                  ${!single ? `<span>Sets: ${eligibleStatuses.length}</span>` : ""}
                   <span>Qs: ${totalQs}</span>
                   <span>Time: ${sub.timeMin}m</span>
                   <span>+${sub.marksPerQ} / -${sub.negMark}</span>
-                  <span>Submitted: ${submittedCount}/${db.users.length}</span>
+                  <span>Submitted: ${submittedCount}/${totalExpectedTakers}</span>
                 </div>
               </div>
               <span class="badge ${isSubmitted ? "badge-completed" : timeLocked ? "badge-locked" : "badge-live"}">
@@ -1538,7 +1786,7 @@ function renderExamHeader(sub, attempt) {
   return `
     <div class="exam-header">
       <div class="exam-title-wrap">
-        <div class="exam-sub-name">${esc(sub.title)}</div>
+        <div class="exam-sub-name">${esc(getTestDisplayTitle(sub))}</div>
         <div class="exam-sub-meta">+${sub.marksPerQ} / -${sub.negMark} • ${c.answered}/${c.total} Solved</div>
       </div>
       <div class="exam-right-controls">
@@ -1582,6 +1830,7 @@ function renderExamScreen() {
   }
 
   const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+  const single = isSingleTest(sub) || sets.length === 1;
   let activeQ, activeAuthor, qLabel, isFirst, isLast;
 
   if (examScreenMode === "filtered") {
@@ -1629,19 +1878,23 @@ function renderExamScreen() {
              <button class="btn btn-sm btn-glass" onclick="examScreenMode='runner'; renderExamScreen();">All Qs</button>
            </div>
          </div>`
-      : `<div class="friend-strip">
-           ${sets
-             .map(({ user, set }) => {
-               const done = set.questions.filter((q) => attempt.answers[q.id]).length;
-               const isAct = user.id === examAuthorId;
-               return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap karke saare questions number-wise dekho" : "Switch set"}">
-                 <span>${esc(user.name.split(" ")[0])}</span>
-                 <span class="cnt">${done}/${set.questions.length}</span>
-                 ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
-               </button>`;
-             })
-             .join("")}
-         </div>
+      : `${
+          !single
+            ? `<div class="friend-strip">
+                 ${sets
+                   .map(({ user, set }) => {
+                     const done = set.questions.filter((q) => attempt.answers[q.id]).length;
+                     const isAct = user.id === examAuthorId;
+                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap karke saare questions number-wise dekho" : "Switch set"}">
+                       <span>${esc(user.name.split(" ")[0])}</span>
+                       <span class="cnt">${done}/${set.questions.length}</span>
+                       ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
+                     </button>`;
+                   })
+                   .join("")}
+               </div>`
+            : ""
+        }
          ${renderQuickBar(sub)}`;
 
   const optsHtml = ["A", "B", "C", "D"]
@@ -1669,7 +1922,11 @@ function renderExamScreen() {
             <div>
               <span class="q-num-badge">${qLabel}</span>
               <span id="live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(qSpentSec)}</span>
-              <span class="muted" style="margin-left:8px;font-size:12px;">By ${esc(activeAuthor.name)}</span>
+              ${
+                single
+                  ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(sub.category || "Test")}</span>`
+                  : `<span class="muted" style="margin-left:8px;font-size:12px;">By ${esc(activeAuthor.name)}</span>`
+              }
             </div>
             <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${activeQ.id}')">
               ${isMarked ? "★ Starred" : "☆ Star Lagao"}
@@ -1678,7 +1935,7 @@ function renderExamScreen() {
 
           <div class="q-text">${esc(activeQ.text)}</div>
           ${optsHtml}
-          <div class="tap-hint">Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho.</div>
+          <div class="tap-hint">${single ? "Tip: Upar Palette button par tap karke kisi bhi question number par seedha jaa sakte ho." : "Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho."}</div>
         </div>
       </div>
 
@@ -1699,7 +1956,6 @@ function switchExamFriend(authorId) {
     examAuthorIndices[examAuthorId] = examQIndex;
   }
 
-  // Agar user pehle se isi dost ke set par hai aur dobara tap karta hai -> Number-wise Question Grid kholo
   if (examScreenMode === "runner" && authorId === examAuthorId) {
     openPaletteDrawer(authorId);
     return;
@@ -1823,6 +2079,7 @@ function openQuickList(mode) {
 
 function renderFilteredListView(sub, attempt) {
   const isUnatt = filteredMode === "unattempted";
+  const single = isSingleTest(sub);
   filteredQueue = buildFilteredQueue(filteredMode);
 
   const listCards = filteredQueue.length
@@ -1842,7 +2099,7 @@ function renderFilteredListView(sub, attempt) {
           return `
             <div class="q-list-item anim-in" onclick="startFilteredReview('${filteredMode}', ${idx})">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <span class="muted" style="font-size:12px;"><b>${esc(item.authorName)}</b> • Q${item.qIndex + 1} ${isStar ? "★" : ""}</span>
+                <span class="muted" style="font-size:12px;">${single ? `<b>Q${item.qIndex + 1}</b>` : `<b>${esc(item.authorName)}</b> • Q${item.qIndex + 1}`} ${isStar ? "★" : ""}</span>
                 ${statusBadge}
               </div>
               <div class="q-list-preview">${esc(item.q.text)}</div>
@@ -1896,11 +2153,11 @@ function openPaletteDrawer(targetAuthorId = null) {
   const sub = db.subjects.find((s) => s.id === examSubjectId);
   const attempt = getAttempt(examSubjectId, currentUser.id);
   const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+  const single = isSingleTest(sub) || sets.length === 1;
   const viewAuthorId = targetAuthorId || examAuthorId;
   const curObj = sets.find((x) => x.user.id === viewAuthorId) || sets[0];
   const c = getExamCounts(sub.id, currentUser.id);
 
-  // Set-specific counts
   let setAns = 0, setSkip = 0, setStar = 0, setNotVis = 0;
   curObj.set.questions.forEach((q) => {
     const hasAns = Boolean(attempt.answers[q.id]);
@@ -1911,13 +2168,15 @@ function openPaletteDrawer(targetAuthorId = null) {
     if (attempt.marked[q.id]) setStar++;
   });
 
-  const friendSwitcherTabs = sets
-    .map(({ user, set }) => {
-      const done = set.questions.filter((q) => attempt.answers[q.id]).length;
-      const isSel = user.id === curObj.user.id;
-      return `<button class="filter-pill ${isSel ? "active" : ""}" onclick="openPaletteDrawer('${user.id}')">${esc(user.name.split(" ")[0])} (${done}/${set.questions.length})</button>`;
-    })
-    .join("");
+  const friendSwitcherTabs = !single
+    ? `<div class="drawer-friend-tabs">${sets
+        .map(({ user, set }) => {
+          const done = set.questions.filter((q) => attempt.answers[q.id]).length;
+          const isSel = user.id === curObj.user.id;
+          return `<button class="filter-pill ${isSel ? "active" : ""}" onclick="openPaletteDrawer('${user.id}')">${esc(user.name.split(" ")[0])} (${done}/${set.questions.length})</button>`;
+        })
+        .join("")}</div>`
+    : "";
 
   const dots = curObj.set.questions
     .map((q, idx) => {
@@ -1930,13 +2189,13 @@ function openPaletteDrawer(targetAuthorId = null) {
   document.getElementById("palette-content").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div>
-        <h3>${esc(curObj.user.name)} — Question Map</h3>
+        <h3>${single ? esc(sub.title) : esc(curObj.user.name)} — Question Map</h3>
         <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
       </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
     </div>
 
-    <div class="drawer-friend-tabs">${friendSwitcherTabs}</div>
+    ${friendSwitcherTabs}
 
     <div class="legend-grid">
       <div class="legend-item"><span class="leg-dot" style="background:var(--success)"></span> Answered (${setAns})</div>
@@ -1981,24 +2240,35 @@ function openExamSummary() { examScreenMode = "summary"; renderExamScreen(); }
 
 function renderExamSummaryView(sub, attempt) {
   const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+  const single = isSingleTest(sub) || sets.length === 1;
   const c = getExamCounts(sub.id, currentUser.id);
 
-  const tableRows = sets
-    .map(({ user, set }) => {
-      const t = set.questions.length;
-      const a = set.questions.filter((q) => attempt.answers[q.id]).length;
-      const u = t - a;
-      const m = set.questions.filter((q) => attempt.marked[q.id]).length;
-      return `
-        <tr style="cursor:pointer;" onclick="openPaletteDrawer('${user.id}')">
-          <td><strong>${esc(user.name)}</strong> <span class="muted" style="font-size:11px;">↗</span></td>
-          <td>${t}</td>
-          <td style="color:var(--success);font-weight:800;">${a}</td>
-          <td style="color:var(--danger);font-weight:800;">${u}</td>
-          <td style="color:var(--purple);font-weight:800;">${m}</td>
-        </tr>`;
-    })
-    .join("");
+  const memberTableCard = !single
+    ? `<div class="card anim-in">
+         <div class="section-title" style="margin-top:0;">Member-wise Status (Tap Karke Question Map Kholo)</div>
+         <table class="summary-table">
+           <thead><tr><th>Name</th><th>Total</th><th>Done</th><th>Skip</th><th>★ Star</th></tr></thead>
+           <tbody>
+             ${sets
+               .map(({ user, set }) => {
+                 const t = set.questions.length;
+                 const a = set.questions.filter((q) => attempt.answers[q.id]).length;
+                 const u = t - a;
+                 const m = set.questions.filter((q) => attempt.marked[q.id]).length;
+                 return `
+                   <tr style="cursor:pointer;" onclick="openPaletteDrawer('${user.id}')">
+                     <td><strong>${esc(user.name)}</strong> <span class="muted" style="font-size:11px;">↗</span></td>
+                     <td>${t}</td>
+                     <td style="color:var(--success);font-weight:800;">${a}</td>
+                     <td style="color:var(--danger);font-weight:800;">${u}</td>
+                     <td style="color:var(--purple);font-weight:800;">${m}</td>
+                   </tr>`;
+               })
+               .join("")}
+           </tbody>
+         </table>
+       </div>`
+    : "";
 
   document.getElementById("main-view").innerHTML = `
     <div class="exam-protected">
@@ -2031,13 +2301,7 @@ function renderExamSummaryView(sub, attempt) {
           </div>
         </div>
 
-        <div class="card anim-in">
-          <div class="section-title" style="margin-top:0;">Member-wise Status (Tap Karke Question Map Kholo)</div>
-          <table class="summary-table">
-            <thead><tr><th>Name</th><th>Total</th><th>Done</th><th>Skip</th><th>★ Star</th></tr></thead>
-            <tbody>${tableRows}</tbody>
-          </table>
-        </div>
+        ${memberTableCard}
 
         <div class="card anim-in" style="background:#ecfdf5;border-color:#6ee7b7;">
           <div class="btn-row" style="margin-top:0;">
@@ -2159,6 +2423,8 @@ async function jumpToMyResult(subId) {
   activeTab = "history";
   setExamChrome(false);
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+  const sub = db.subjects.find((s) => s.id === subId);
+  historyFolder = getTestFolderKey(sub);
   historySubjectId = subId;
   historyInspectUserId = currentUser.id;
   historyAuthorFilter = "all";
@@ -2175,42 +2441,167 @@ async function jumpToMyResult(subId) {
 }
 
 /* =========================================================
-   TAB 3: HISTORY (RANKING + FRIEND-WISE DYNAMIC DATA)
+   TAB 3: HISTORY (GROUP TEST + SUBJECT FOLDERS -> RANKING)
 ========================================================= */
+function openHistoryFolder(folderKey) {
+  haptic(10);
+  historyFolder = folderKey;
+  historySubjectId = null;
+  historyInspectUserId = null;
+  saveRoute({ view: "historyFolder", tab: "history", folder: folderKey });
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderHistoryTab();
+}
+
+function closeHistoryFolder() {
+  haptic(8);
+  historyFolder = null;
+  historySubjectId = null;
+  historyInspectUserId = null;
+  saveRoute({ view: "tab", tab: "history" });
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderHistoryTab();
+}
+
 function renderHistoryTab() {
-  const subs = db.subjects.filter((s) => s.status !== "draft");
-  if (!subs.length) {
-    document.getElementById("main-view").innerHTML = `
-      <div class="card muted anim-in">Abhi koi test history me nahi hai. Live ya completed tests yahan milenge.</div>`;
+  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
+
+  if (historyFolder) {
+    renderHistoryFolderView(historyFolder, nonDraftSubs);
     return;
   }
 
-  document.getElementById("main-view").innerHTML =
-    `<div class="section-title" style="margin-top:0;">Test History</div>` +
-    subs
-      .slice()
-      .reverse()
-      .map((sub) => {
-        const subCount = db.users.filter((u) => hasSubmittedStatus(sub.id, u.id)).length;
-        const dateStr = formatExamDate(sub);
-        return `
-          <div class="card card-interactive anim-in" onclick="openHistorySubject('${sub.id}')">
-            <div class="card-header" style="margin-bottom:4px;">
-              <h3>${esc(sub.title)}</h3>
-              <span class="badge badge-${sub.status}">${sub.status}</span>
-            </div>
-            <div class="meta-row" style="margin:0;">
-              ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
-              <span>Submitted: ${subCount}/${db.users.length} Members</span>
-              <span>+${sub.marksPerQ} / -${sub.negMark}</span>
-            </div>
-          </div>`;
-      })
-      .join("");
+  // 1. Group Tests Folder (Top Banner — sabhi purane tests isme aayenge)
+  const groupSubs = nonDraftSubs.filter((s) => getTestFolderKey(s) === "Group Test");
+  const groupMyDone = groupSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
+  const groupHasLive = groupSubs.some((s) => s.status === "live");
+
+  // 2. Subject Folders (9 Core Subjects + koi bhi extra subject jisme >= 1 test ho)
+  const extraUsedKeys = new Set(
+    nonDraftSubs
+      .map((s) => getTestFolderKey(s))
+      .filter((k) => k !== "Group Test" && !CORE_SUBJECTS.some((c) => c.key === k))
+  );
+
+  const visibleSubjectFolders = [
+    ...CORE_SUBJECTS,
+    ...EXTRA_SUBJECTS.filter((e) => extraUsedKeys.has(e.key))
+  ];
+
+  // Agar koi unknown custom subject key ho to use bhi add karo
+  extraUsedKeys.forEach((k) => {
+    if (!visibleSubjectFolders.some((x) => x.key === k)) {
+      visibleSubjectFolders.push(getSubjectMeta(k));
+    }
+  });
+
+  const subjectCardsHtml = visibleSubjectFolders
+    .map((meta) => {
+      const subs = nonDraftSubs.filter((s) => getTestFolderKey(s) === meta.key);
+      const myDone = subs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
+      const hasLive = subs.some((s) => s.status === "live");
+
+      return `
+        <div class="folder-card anim-in ${subs.length === 0 ? "folder-empty" : ""}" onclick="openHistoryFolder('${esc(meta.key)}')">
+          <div class="folder-card-top">
+            <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
+            ${hasLive ? `<span class="badge badge-live" style="font-size:10px;padding:3px 7px;">Live</span>` : `<span class="folder-count-pill">${subs.length}</span>`}
+          </div>
+          <div class="folder-name">${esc(meta.key)}</div>
+          <div class="folder-sub">
+            ${subs.length ? `${subs.length} ${subs.length === 1 ? "Test" : "Tests"} • ${myDone} Done` : "Abhi koi test nahi"}
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  document.getElementById("main-view").innerHTML = `
+    <div class="section-title" style="margin-top:0;">Test History Folders</div>
+
+    <div class="history-group-banner anim-in" onclick="openHistoryFolder('Group Test')">
+      <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+        <div class="group-banner-icon">👥</div>
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            <strong style="font-size:16px;color:#fff;">Group Test</strong>
+            ${groupHasLive ? `<span class="badge badge-live" style="font-size:10px;padding:2px 7px;">Live</span>` : ""}
+          </div>
+          <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
+            Sabhi Group Quiz Tests • ${groupSubs.length} ${groupSubs.length === 1 ? "Test" : "Tests"} (${groupMyDone} Attempted)
+          </div>
+        </div>
+      </div>
+      <span style="font-size:18px;font-weight:800;color:#a5b4fc;flex-shrink:0;">&rarr;</span>
+    </div>
+    ${typeof renderPersonalHistoryBannerHtml === "function" ? renderPersonalHistoryBannerHtml() : ""}
+
+    <div class="section-title">Subject-Wise Tests</div>
+    <div class="folder-grid">${subjectCardsHtml}</div>
+  `;
+}
+
+function renderHistoryFolderView(folderKey, nonDraftSubs) {
+  const meta = getSubjectMeta(folderKey);
+  const subs = nonDraftSubs.filter((s) => getTestFolderKey(s) === folderKey);
+  const myDone = subs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
+
+  const listHtml = subs.length
+    ? subs
+        .slice()
+        .reverse()
+        .map((sub) => {
+          const single = isSingleTest(sub);
+          const totalTakers = single && sub.allowAdminAttempt === false ? Math.max(1, db.users.length - 1) : db.users.length;
+          const subCount = db.users.filter((u) => hasSubmittedStatus(sub.id, u.id)).length;
+          const iDone = hasSubmittedStatus(sub.id, currentUser.id);
+          const dateStr = formatExamDate(sub);
+
+          return `
+            <div class="card card-interactive anim-in" onclick="openHistorySubject('${sub.id}')">
+              <div class="card-header" style="margin-bottom:5px;">
+                <h3 style="min-width:0;">${esc(sub.title)}</h3>
+                <div style="display:flex;gap:5px;flex-shrink:0;align-items:center;">
+                  ${iDone ? `<span class="badge badge-live">✓ Given</span>` : ""}
+                  <span class="badge badge-${sub.status}">${sub.status}</span>
+                </div>
+              </div>
+              <div class="meta-row" style="margin:0;">
+                ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
+                <span>Submitted: ${subCount}/${totalTakers}</span>
+                <span>+${sub.marksPerQ} / -${sub.negMark}</span>
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
+         <b>${esc(folderKey)}</b> folder me abhi koi test nahi hai.<br/>
+         <span style="font-size:12px;">Admin Create tab se <b>Single Test → ${esc(folderKey)}</b> banayega to saare chapters yahin save honge.</span>
+       </div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="closeHistoryFolder()">&larr; All Folders</button>
+      <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} ${subs.length} Tests • ${myDone} Done</span>
+    </div>
+
+    <div class="card anim-in" style="padding:14px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
+        <div>
+          <h3 style="font-size:16.5px;">${esc(folderKey)}</h3>
+          <div class="muted" style="font-size:12px;">${folderKey === "Group Test" ? "Sabhi Group Study Tests ka record" : `${esc(folderKey)} ke chapter-wise tests & rankings`}</div>
+        </div>
+      </div>
+    </div>
+
+    ${listHtml}
+  `;
 }
 
 async function openHistorySubject(subId) {
   haptic(10);
+  const sub = db.subjects.find((s) => s.id === subId);
+  if (sub) historyFolder = getTestFolderKey(sub);
   historySubjectId = subId;
   historyInspectUserId = null;
   saveRoute({ view: "historySubject", tab: "history", subId });
@@ -2230,14 +2621,33 @@ async function openHistorySubject(subId) {
 
 function renderHistoryLeaderboard(canView = true) {
   const sub = db.subjects.find((s) => s.id === historySubjectId);
+  if (!sub) return switchTab("history");
+  const folderKey = getTestFolderKey(sub);
+  const meta = getSubjectMeta(folderKey);
   const dateStr = formatExamDate(sub);
+  const single = isSingleTest(sub);
+  const ownerId = getTestOwnerId(sub);
+
+  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; ${esc(folderKey)}</button>`;
 
   if (!canView) {
+    const isAdminHostLive = single && currentUser.role === "admin" && currentUser.id === ownerId && sub.allowAdminAttempt === false;
     document.getElementById("main-view").innerHTML = `
-      <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back</button>
+      <div style="margin-bottom:12px;">${backBtnHtml}</div>
       <div class="card anim-in">
-        <h3>Answer Key Server Locked Hai</h3>
-        <p class="muted" style="margin-top:6px;">Security ke liye pehle <b>Live Test</b> me apna exam submit karo. Submit hote hi sabhi Member ka ranking aur answer sheet unlock ho jayega.</p>
+        <h3>${isAdminHostLive ? "Test Abhi Live Chal Raha Hai" : "Answer Key Server Locked Hai"}</h3>
+        <p class="muted" style="margin-top:6px;">
+          ${
+            isAdminHostLive
+              ? "Students abhi ye test attempt kar rahe hain. Sabke submit hote hi neeche <b>Complete Test</b> dabao, phir sabhi ki ranking aur sheets unlock ho jayengi."
+              : "Security ke liye pehle <b>Live Test</b> me apna exam submit karo. Submit hote hi sabhi members ki ranking aur answer sheet unlock ho jayegi."
+          }
+        </p>
+        ${
+          isAdminHostLive
+            ? `<div class="btn-row"><button class="btn btn-success btn-full" onclick="changeSubjectStatus('${sub.id}', 'completed')">Complete Test & Unlock Ranking</button></div>`
+            : ""
+        }
       </div>`;
     return;
   }
@@ -2248,6 +2658,7 @@ function renderHistoryLeaderboard(canView = true) {
     .sort((a, b) => b.attempt.result.marks - a.attempt.result.marks);
 
   const pending = db.users.filter((u) => {
+    if (single && sub.allowAdminAttempt === false && u.id === ownerId) return false;
     const a = getAttempt(sub.id, u.id);
     return !a || !a.submittedAt;
   });
@@ -2281,9 +2692,19 @@ function renderHistoryLeaderboard(canView = true) {
         .join("")
     : `<div class="card muted">Abhi kisi ne test submit nahi kiya hai.</div>`;
 
+  const practiceBtnHtml = typeof startTestReattemptPractice === "function"
+    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt (Practice)</button>`
+    : "";
+
   document.getElementById("main-view").innerHTML = `
-    <button class="btn btn-sm btn-outline" style="margin-bottom:12px;" onclick="switchTab('history')">&larr; Back</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+      ${backBtnHtml}
+      ${practiceBtnHtml}
+    </div>
     <div class="card anim-in">
+      <div style="margin-bottom:5px;">
+        <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} ${esc(folderKey)}</span>
+      </div>
       <h3>${esc(sub.title)} — Performance Ranking</h3>
       ${dateStr ? `<div class="muted" style="font-size:12.5px;margin:3px 0 6px;">📅 Exam Date: <b>${esc(dateStr)}</b></div>` : ""}
       <p class="muted">Kisi bhi Member par tap karo uska pura question-by-question sheet (Right, Wrong & Skip) dekhne ke liye.</p>
@@ -2323,10 +2744,13 @@ function renderHistoryReview() {
   if (!attempt || !attempt.result) return openHistorySubject(historySubjectId);
   const r = attempt.result;
   const dateStr = formatExamDate(sub);
+  const single = isSingleTest(sub);
+  const folderKey = getTestFolderKey(sub);
+
   saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: historyStatusFilter });
 
   let activeStats = {
-    scopeLabel: "Overall (Sabhi Sets ka Data)",
+    scopeLabel: single ? `${folderKey} • Single Test` : "Overall (Sabhi Sets ka Data)",
     totalQ: r.totalQ,
     attempted: r.attempted,
     correct: r.correct,
@@ -2337,7 +2761,7 @@ function renderHistoryReview() {
     percent: r.percent
   };
 
-  if (historyAuthorFilter !== "all") {
+  if (!single && historyAuthorFilter !== "all") {
     const found = r.byAuthor.find((b) => b.authorId === historyAuthorFilter);
     if (found) {
       const pct = found.maxMarks > 0 ? round2((found.marks / found.maxMarks) * 100) : 0;
@@ -2360,47 +2784,56 @@ function renderHistoryReview() {
   const ringC = 213.63;
   const ringOffset = ringC - (ringC * clampedPct) / 100;
 
-  const topAuthorTabs = [
-    `<button class="filter-pill ${historyAuthorFilter === "all" ? "active" : ""}" onclick="selectHistoryAuthor('all')">Overall (${r.totalQ})</button>`,
-    ...r.byAuthor.map(
-      (b) =>
-        `<button class="filter-pill ${historyAuthorFilter === b.authorId ? "active" : ""}" onclick="selectHistoryAuthor('${b.authorId}')">${esc(b.authorName.split(" ")[0])} (${b.correct}/${b.total})</button>`
-    )
-  ].join("");
+  const showAuthorBreakdown = !single && r.byAuthor && r.byAuthor.length > 1;
+
+  const topAuthorTabs = showAuthorBreakdown
+    ? `<div class="result-switcher">
+         <button class="filter-pill ${historyAuthorFilter === "all" ? "active" : ""}" onclick="selectHistoryAuthor('all')">Overall (${r.totalQ})</button>
+         ${r.byAuthor
+           .map(
+             (b) =>
+               `<button class="filter-pill ${historyAuthorFilter === b.authorId ? "active" : ""}" onclick="selectHistoryAuthor('${b.authorId}')">${esc(b.authorName.split(" ")[0])} (${b.correct}/${b.total})</button>`
+           )
+           .join("")}
+       </div>`
+    : "";
 
   const sets = getEligibleSetsForUser(sub.id, targetUser.id);
   const markedMap = attempt.marked || {};
   let scopeStarred = 0;
   sets.forEach(({ user: author, set }) => {
-    if (historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
+    if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
     set.questions.forEach((q) => {
       if (markedMap[q.id]) scopeStarred++;
     });
   });
 
-  const breakdownHtml = r.byAuthor
-    .map((b) => {
-      const isSelected = historyAuthorFilter === b.authorId;
-      const authorSet = db.sets[`${sub.id}_${b.authorId}`];
-      const bStarred = authorSet ? authorSet.questions.filter((q) => markedMap[q.id]).length : 0;
-      return `
-      <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
-        <div>
-          <strong>${esc(b.authorName)} ke questions me ${isSelected ? "• Active" : ""}</strong>
-          <div class="muted" style="font-size:12px;">
-            Right: <b style="color:var(--success)">${b.correct}</b> •
-            Wrong: <b style="color:var(--danger)">${b.wrong}</b> •
-            Skip: <b style="color:var(--warn)">${b.skipped}</b> •
-            ★ Star: <b style="color:var(--purple)">${bStarred}</b>
-          </div>
-        </div>
-        <div style="text-align:right;flex-shrink:0;">
-          <div style="font-weight:800;color:var(--primary);">${b.marks} / ${b.maxMarks}</div>
-          <div style="font-size:11px;color:var(--muted);font-weight:700;">${isSelected ? "Selected ✓" : "Data Dekho &rarr;"}</div>
-        </div>
-      </div>`;
-    })
-    .join("");
+  const breakdownSectionHtml = showAuthorBreakdown
+    ? `<div class="section-title"><span>Member-wise Breakdown</span></div>
+       ${r.byAuthor
+         .map((b) => {
+           const isSelected = historyAuthorFilter === b.authorId;
+           const authorSet = db.sets[`${sub.id}_${b.authorId}`];
+           const bStarred = authorSet ? authorSet.questions.filter((q) => markedMap[q.id]).length : 0;
+           return `
+           <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
+             <div>
+               <strong>${esc(b.authorName)} ke questions me ${isSelected ? "• Active" : ""}</strong>
+               <div class="muted" style="font-size:12px;">
+                 Right: <b style="color:var(--success)">${b.correct}</b> •
+                 Wrong: <b style="color:var(--danger)">${b.wrong}</b> •
+                 Skip: <b style="color:var(--warn)">${b.skipped}</b> •
+                 ★ Star: <b style="color:var(--purple)">${bStarred}</b>
+               </div>
+             </div>
+             <div style="text-align:right;flex-shrink:0;">
+               <div style="font-weight:800;color:var(--primary);">${b.marks} / ${b.maxMarks}</div>
+               <div style="font-size:11px;color:var(--muted);font-weight:700;">${isSelected ? "Selected ✓" : "Data Dekho &rarr;"}</div>
+             </div>
+           </div>`;
+         })
+         .join("")}`
+    : "";
 
   const statusPills = [
     { k: "all", lbl: `All (${activeStats.totalQ})` },
@@ -2422,7 +2855,7 @@ function renderHistoryReview() {
   const qCards = [];
 
   sets.forEach(({ user: author, set }) => {
-    if (historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
+    if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
     set.questions.forEach((q, idx) => {
       if (hasTimeData) {
         scopeTimeSec += attempt.qTimes[q.id] || 0;
@@ -2444,8 +2877,9 @@ function renderHistoryReview() {
         skipped: `<span class="badge badge-skip">Skipped (0)</span>`
       };
 
-      // Kitne eligible members ne ye question sahi kiya & Group Avg Time
-      const eligibleSolvers = allSubmittedUsers.filter((x) => x.user.id !== author.id);
+      const eligibleSolvers = single
+        ? allSubmittedUsers
+        : allSubmittedUsers.filter((x) => x.user.id !== author.id);
       const rightSolversCount = eligibleSolvers.filter((x) => x.att.answers && x.att.answers[q.id] === q.correct).length;
       const timedSolvers = eligibleSolvers.filter((x) => x.att.qTimes && typeof x.att.qTimes[q.id] === "number");
 
@@ -2467,7 +2901,7 @@ function renderHistoryReview() {
 
       const metaStripHtml = `
         <div class="q-meta-strip">
-          <span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>
+          ${!single ? `<span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>` : ""}
           ${hasTimeData ? `<span class="q-meta-pill pill-my-time">⏱ Time: <b>${formatQTime(mySec)}</b></span>` : ""}
           ${timedSolvers.length > 0 ? `<span class="q-meta-pill pill-avg-time">📊 Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
           <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${sub.id}', '${author.id}', '${q.id}')">
@@ -2481,8 +2915,7 @@ function renderHistoryReview() {
           let cls = "option-btn";
           if (k === q.correct) cls += " opt-correct";
           else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
-          const tag = k === chosen ? " <b></b>" : k === q.correct && !chosen ? " <b></b>" : "";
-          return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}${tag}</span></div>`;
+          return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}</span></div>`;
         })
         .join("");
 
@@ -2521,17 +2954,17 @@ function renderHistoryReview() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Back</button>
-      ${historyAuthorFilter !== "all" ? `<button class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
+      <button class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
+      ${!single && historyAuthorFilter !== "all" ? `<button class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
-    <div class="result-switcher">${topAuthorTabs}</div>
+    ${topAuthorTabs}
 
     <div class="card hero-result-card anim-in">
       <div class="hero-top">
         <div>
           <h3 style="font-size:18px;">${esc(targetUser.name)}</h3>
-          <div class="hero-sub">${esc(sub.title)}${dateStr ? ` • 📅 ${esc(dateStr)}` : ""}</div>
+          <div class="hero-sub">${esc(getTestDisplayTitle(sub))}${dateStr ? ` • 📅 ${esc(dateStr)}` : ""}</div>
           <div class="scope-pill">${esc(activeStats.scopeLabel)}${scopeTimeTag}</div>
         </div>
         <div class="score-ring-wrap">
@@ -2566,8 +2999,7 @@ function renderHistoryReview() {
       </div>
     </div>
 
-    <div class="section-title"><span>Member-wise Breakdown</span></div>
-    ${breakdownHtml}
+    ${breakdownSectionHtml}
 
     <div class="section-title">Question-by-Question Review</div>
     <div class="filter-bar">${statusPills}</div>
