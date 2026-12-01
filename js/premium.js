@@ -3220,7 +3220,7 @@ function renderPersonalHistoryList() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
       <button class="btn btn-sm btn-ai-magic" onclick="openPersonalQuizCreator()">+ Naya Self Quiz</button>
     </div>
 
