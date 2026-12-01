@@ -92,6 +92,7 @@ let filteredIdx = 0;
 
 // History State
 let historyFolder = null;      // null (Folder Home) | 'Group Test' | 'Polity' | ...
+let historyGroupTypeFilter = "all";
 let historySubjectId = null;
 let historyInspectUserId = null;
 let historyAuthorFilter = "all";
@@ -133,9 +134,13 @@ function isSingleTest(sub) {
   return Boolean(sub && sub.testMode === "single");
 }
 
-function getTestFolderKey(sub) {
+function getTestSubjectKey(sub) {
   if (!sub || !isSingleTest(sub)) return "Group Test";
   return sub.category || "Other";
+}
+
+function getTestFolderKey(sub) {
+  return "Group Test";
 }
 
 function getSubjectMeta(folderKey) {
@@ -633,7 +638,7 @@ async function enterAppScreen(fromCache = false) {
           `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
         updateLiveNavDot();
         const tag = document.activeElement ? document.activeElement.tagName : "";
-        const isRevOn = typeof revQuizActive !== "undefined" && revQuizActive;
+        const isRevOn = (typeof revQuizActive !== "undefined" && revQuizActive) || (typeof pyqViewActive !== "undefined" && pyqViewActive);
         if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
           if (activeTab === "create") renderCreateTab();
           else if (activeTab === "live") renderLiveTab();
@@ -726,6 +731,7 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
     db.sets = {};
     db.attempts = {};
     if (typeof resetPersonalQuizzesCache === "function") resetPersonalQuizzesCache();
+    if (typeof resetPyqCache === "function") resetPyqCache();
     await loadMembersOnly().catch(() => {});
     populateLoginDropdown();
     document.getElementById("app-screen").classList.remove("active");
@@ -746,6 +752,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 async function switchTab(tab) {
   stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+  if (typeof stopPyqMode === "function") stopPyqMode();
   activeQuestionId = null;
   setExamChrome(false);
   activeTab = tab;
@@ -775,7 +782,7 @@ async function switchTab(tab) {
     await loadCoreData();
     updateLiveNavDot();
     const tag = document.activeElement ? document.activeElement.tagName : "";
-    const isRevOn = typeof revQuizActive !== "undefined" && revQuizActive;
+    const isRevOn = (typeof revQuizActive !== "undefined" && revQuizActive) || (typeof pyqViewActive !== "undefined" && pyqViewActive);
     if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
       if (tab === "create") renderCreateTab();
       if (tab === "live") renderLiveTab();
@@ -1003,7 +1010,7 @@ function renderCreateTab() {
           </button>
           <button type="button" class="mode-toggle-btn ${isSingle ? "active" : ""}" onclick="setCreateFormMode('single')">
             <div class="mode-toggle-title">👤 Single Test</div>
-            <div class="mode-toggle-sub">Sirf Admin banayega → Subject Folder</div>
+            <div class="mode-toggle-sub">Sirf Admin banayega → Group Test me (👑 Badge)</div>
           </button>
         </div>
 
@@ -1012,7 +1019,7 @@ function renderCreateTab() {
             isSingle
               ? `<div class="grid-2">
                    <div class="form-group">
-                     <label>Subject Chuno (History Folder)</label>
+                     <label>Subject Chuno (Topic Badge)</label>
                      <select id="sub-category" required>${subjectSelectOptions}</select>
                    </div>
                    <div class="form-group">
@@ -1085,7 +1092,7 @@ function renderCreateTab() {
         .reverse()
         .map((sub) => {
           const single = isSingleTest(sub);
-          const folderKey = getTestFolderKey(sub);
+          const folderKey = getTestSubjectKey(sub);
           const meta = getSubjectMeta(folderKey);
           const mySt = getSetStatus(sub.id, currentUser.id);
           const dateStr = formatExamDate(sub);
@@ -1186,10 +1193,11 @@ function renderCreateTab() {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">Abhi koi Draft test nahi hai. Live tests <b>Live Test</b> tab me aur complete tests <b>History</b> folders me milenge.</div>`;
+    : `<div class="card muted anim-in">Abhi koi Draft test nahi hai. Live tests <b>Live Test</b> tab me aur complete tests <b>All Tests</b> tab me milenge.</div>`;
 
   const personalCard = typeof renderPersonalLauncherCardHtml === "function" ? renderPersonalLauncherCardHtml() : "";
-view.innerHTML = liveNotice + adminForm + personalCard + `<div class="section-title">Draft Tests (Question Entry)</div>` + listHtml;
+  const pyqAdminCard = isAdmin && typeof renderPyqAdminLauncherHtml === "function" ? renderPyqAdminLauncherHtml() : "";
+  view.innerHTML = liveNotice + adminForm + pyqAdminCard + personalCard + `<div class="section-title">Draft Tests (Question Entry)</div>` + listHtml;
 
   const form = document.getElementById("create-subject-form");
   if (form) {
@@ -1260,19 +1268,23 @@ async function changeSubjectStatus(subId, newStatus) {
   setLoading(true, "Updating test status...");
   try {
     await fs.collection("subjects").doc(subId).update({ status: newStatus });
+    sub.status = newStatus;
+    saveCoreCache();
     haptic(18);
     if (newStatus === "live") {
       showToast("Test Live ho gaya!", "success");
-      await switchTab("live");
+      switchTab("live");
     } else if (newStatus === "completed") {
-      showToast(`Test Complete! Ab ye History → ${getTestFolderKey(sub)} me save rahega.`, "success");
-      await switchTab("history");
+      showToast("Test Complete! Ab ye All Tests → Group & Admin Tests me save rahega.", "success");
+      switchTab("history");
     } else {
       showToast("Test wapas Draft me aa gaya");
-      await switchTab("create");
+      switchTab("create");
     }
   } catch (err) {
+    console.error(err);
     showToast("Status update fail ho gaya.", "warn");
+  } finally {
     setLoading(false);
   }
 }
@@ -1292,11 +1304,22 @@ async function deleteSubject(subId) {
     });
     batch.delete(fs.collection("subjects").doc(subId));
     await batch.commit();
+
+    db.subjects = db.subjects.filter((s) => s.id !== subId);
+    db.users.forEach((u) => {
+      const k = `${subId}_${u.id}`;
+      delete db.setStatuses[k];
+      delete db.sets[k];
+      delete db.attemptStatuses[k];
+      delete db.attempts[k];
+    });
+    saveCoreCache();
     showToast("Test delete ho gaya");
-    await switchTab(activeTab);
+    switchTab(activeTab);
   } catch (err) {
     console.error(err);
     showToast("Delete fail ho gaya.", "warn");
+  } finally {
     setLoading(false);
   }
 }
@@ -1333,7 +1356,7 @@ function renderBuilderView() {
   const editQ = editingQuestionId ? mySet.questions.find((q) => q.id === editingQuestionId) : null;
   const isLocked = mySet.status === "submitted";
   const single = isSingleTest(sub);
-  const meta = getSubjectMeta(getTestFolderKey(sub));
+  const meta = getSubjectMeta(getTestSubjectKey(sub));
 
   const qListHtml = mySet.questions.length
     ? mySet.questions
@@ -1593,7 +1616,7 @@ function renderLiveTab() {
     liveSubs
       .map((sub) => {
         const single = isSingleTest(sub);
-        const folderKey = getTestFolderKey(sub);
+        const folderKey = getTestSubjectKey(sub);
         const meta = getSubjectMeta(folderKey);
         const eligibleIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
         const eligibleStatuses = eligibleIds
@@ -2406,6 +2429,7 @@ async function finalizeSubjectExam(subId, isAuto) {
 
     db.attemptStatuses[key] = { subjectId: subId, userId: currentUser.id, submitted: true };
     statsLoadedForUid = null;
+    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
     setExamChrome(false);
     haptic(25);
     showToast(isAuto ? "Time up! Paper auto-submit ho gaya." : "Test cloud par submit ho gaya!", "success");
@@ -2471,82 +2495,49 @@ function renderHistoryTab() {
     return;
   }
 
-  // 1. Group Tests Folder (Top Banner — sabhi purane tests isme aayenge)
-  const groupSubs = nonDraftSubs.filter((s) => getTestFolderKey(s) === "Group Test");
-  const groupMyDone = groupSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
-  const groupHasLive = groupSubs.some((s) => s.status === "live");
-
-  // 2. Subject Folders (9 Core Subjects + koi bhi extra subject jisme >= 1 test ho)
-  const extraUsedKeys = new Set(
-    nonDraftSubs
-      .map((s) => getTestFolderKey(s))
-      .filter((k) => k !== "Group Test" && !CORE_SUBJECTS.some((c) => c.key === k))
-  );
-
-  const visibleSubjectFolders = [
-    ...CORE_SUBJECTS,
-    ...EXTRA_SUBJECTS.filter((e) => extraUsedKeys.has(e.key))
-  ];
-
-  // Agar koi unknown custom subject key ho to use bhi add karo
-  extraUsedKeys.forEach((k) => {
-    if (!visibleSubjectFolders.some((x) => x.key === k)) {
-      visibleSubjectFolders.push(getSubjectMeta(k));
-    }
-  });
-
-  const subjectCardsHtml = visibleSubjectFolders
-    .map((meta) => {
-      const subs = nonDraftSubs.filter((s) => getTestFolderKey(s) === meta.key);
-      const myDone = subs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
-      const hasLive = subs.some((s) => s.status === "live");
-
-      return `
-        <div class="folder-card anim-in ${subs.length === 0 ? "folder-empty" : ""}" onclick="openHistoryFolder('${esc(meta.key)}')">
-          <div class="folder-card-top">
-            <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
-            ${hasLive ? `<span class="badge badge-live" style="font-size:10px;padding:3px 7px;">Live</span>` : `<span class="folder-count-pill">${subs.length}</span>`}
-          </div>
-          <div class="folder-name">${esc(meta.key)}</div>
-          <div class="folder-sub">
-            ${subs.length ? `${subs.length} ${subs.length === 1 ? "Test" : "Tests"} • ${myDone} Done` : "Abhi koi test nahi"}
-          </div>
-        </div>`;
-    })
-    .join("");
+  const groupOnlyCount = nonDraftSubs.filter((s) => !isSingleTest(s)).length;
+  const adminDirectCount = nonDraftSubs.filter((s) => isSingleTest(s)).length;
+  const groupMyDone = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
+  const groupHasLive = nonDraftSubs.some((s) => s.status === "live");
 
   document.getElementById("main-view").innerHTML = `
-    <div class="section-title" style="margin-top:0;">Test History Folders</div>
+    <div class="section-title" style="margin-top:0;">All Tests & Practice Hub</div>
 
-    <div class="history-group-banner anim-in" onclick="openHistoryFolder('Group Test')">
+    <div class="history-group-banner anim-in" onclick="historyGroupTypeFilter='all'; openHistoryFolder('Group Test')">
       <div style="display:flex;align-items:center;gap:12px;min-width:0;">
-        <div class="group-banner-icon">👥</div>
+        <div class="group-banner-icon">🏆</div>
         <div style="min-width:0;">
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-            <strong style="font-size:16px;color:#fff;">Group Test</strong>
+            <strong style="font-size:16px;color:#fff;">Group & Admin Tests</strong>
             ${groupHasLive ? `<span class="badge badge-live" style="font-size:10px;padding:2px 7px;">Live</span>` : ""}
           </div>
           <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-            Sabhi Group Quiz Tests • ${groupSubs.length} ${groupSubs.length === 1 ? "Test" : "Tests"} (${groupMyDone} Attempted)
+            👥 ${groupOnlyCount} Group • 👑 ${adminDirectCount} Admin Direct • ${groupMyDone} Attempted
           </div>
         </div>
       </div>
       <span style="font-size:18px;font-weight:800;color:#a5b4fc;flex-shrink:0;">&rarr;</span>
     </div>
-    ${typeof renderPersonalHistoryBannerHtml === "function" ? renderPersonalHistoryBannerHtml() : ""}
 
-    <div class="section-title">Subject-Wise Tests</div>
-    <div class="folder-grid">${subjectCardsHtml}</div>
+    ${typeof renderPersonalHistoryBannerHtml === "function" ? renderPersonalHistoryBannerHtml() : ""}
+    ${typeof renderAllTestsPyqSlotsHtml === "function" ? renderAllTestsPyqSlotsHtml() : ""}
   `;
 }
 
 function renderHistoryFolderView(folderKey, nonDraftSubs) {
-  const meta = getSubjectMeta(folderKey);
-  const subs = nonDraftSubs.filter((s) => getTestFolderKey(s) === folderKey);
-  const myDone = subs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
+  const allSubs = nonDraftSubs.slice();
+  const groupCnt = allSubs.filter((s) => !isSingleTest(s)).length;
+  const adminCnt = allSubs.filter((s) => isSingleTest(s)).length;
+  const myDone = allSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
 
-  const listHtml = subs.length
-    ? subs
+  const filteredSubs = allSubs.filter((s) => {
+    if (historyGroupTypeFilter === "group") return !isSingleTest(s);
+    if (historyGroupTypeFilter === "admin") return isSingleTest(s);
+    return true;
+  });
+
+  const listHtml = filteredSubs.length
+    ? filteredSubs
         .slice()
         .reverse()
         .map((sub) => {
@@ -2556,10 +2547,17 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
           const iDone = hasSubmittedStatus(sub.id, currentUser.id);
           const dateStr = formatExamDate(sub);
 
+          const typeBadge = single
+            ? `<span class="cat-mini-pill" style="background:#fef3c7;color:#b45309;">👑 Admin Direct${sub.category && sub.category !== "Group Test" ? ` • ${esc(sub.category)}` : ""}</span>`
+            : `<span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">👥 Group Test</span>`;
+
           return `
             <div class="card card-interactive anim-in" onclick="openHistorySubject('${sub.id}')">
               <div class="card-header" style="margin-bottom:5px;">
-                <h3 style="min-width:0;">${esc(sub.title)}</h3>
+                <div style="min-width:0;">
+                  <div style="margin-bottom:4px;">${typeBadge}</div>
+                  <h3>${esc(sub.title)}</h3>
+                </div>
                 <div style="display:flex;gap:5px;flex-shrink:0;align-items:center;">
                   ${iDone ? `<span class="badge badge-live">✓ Given</span>` : ""}
                   <span class="badge badge-${sub.status}">${sub.status}</span>
@@ -2573,25 +2571,23 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
-         <b>${esc(folderKey)}</b> folder me abhi koi test nahi hai.<br/>
-         <span style="font-size:12px;">Admin Create tab se <b>Single Test → ${esc(folderKey)}</b> banayega to saare chapters yahin save honge.</span>
-       </div>`;
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is filter me abhi koi test nahi hai.</div>`;
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="closeHistoryFolder()">&larr; All Folders</button>
-      <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} ${subs.length} Tests • ${myDone} Done</span>
+      <button class="btn btn-sm btn-outline" onclick="closeHistoryFolder()">&larr; All Tests</button>
+      <span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">🏆 ${allSubs.length} Tests • ${myDone} Done</span>
     </div>
 
     <div class="card anim-in" style="padding:14px;">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
-        <div>
-          <h3 style="font-size:16.5px;">${esc(folderKey)}</h3>
-          <div class="muted" style="font-size:12px;">${folderKey === "Group Test" ? "Sabhi Group Study Tests ka record" : `${esc(folderKey)} ke chapter-wise tests & rankings`}</div>
-        </div>
-      </div>
+      <h3 style="font-size:16.5px;">🏆 Group & Admin Tests</h3>
+      <div class="muted" style="font-size:12px;">Sabhi Group Tests aur Admin Direct Tests ki ranking & full review</div>
+    </div>
+
+    <div class="filter-bar">
+      <button class="filter-pill ${historyGroupTypeFilter === "all" ? "active" : ""}" onclick="historyGroupTypeFilter='all'; renderHistoryTab();">All (${allSubs.length})</button>
+      <button class="filter-pill ${historyGroupTypeFilter === "group" ? "active" : ""}" onclick="historyGroupTypeFilter='group'; renderHistoryTab();">👥 Group (${groupCnt})</button>
+      <button class="filter-pill ${historyGroupTypeFilter === "admin" ? "active" : ""}" onclick="historyGroupTypeFilter='admin'; renderHistoryTab();">👑 Admin Direct (${adminCnt})</button>
     </div>
 
     ${listHtml}
@@ -2623,12 +2619,13 @@ function renderHistoryLeaderboard(canView = true) {
   const sub = db.subjects.find((s) => s.id === historySubjectId);
   if (!sub) return switchTab("history");
   const folderKey = getTestFolderKey(sub);
-  const meta = getSubjectMeta(folderKey);
+  const subjectKey = getTestSubjectKey(sub);
+  const meta = getSubjectMeta(subjectKey);
   const dateStr = formatExamDate(sub);
   const single = isSingleTest(sub);
   const ownerId = getTestOwnerId(sub);
 
-  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; ${esc(folderKey)}</button>`;
+  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; Group Tests</button>`;
 
   if (!canView) {
     const isAdminHostLive = single && currentUser.role === "admin" && currentUser.id === ownerId && sub.allowAdminAttempt === false;
@@ -2703,7 +2700,7 @@ function renderHistoryLeaderboard(canView = true) {
     </div>
     <div class="card anim-in">
       <div style="margin-bottom:5px;">
-        <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} ${esc(folderKey)}</span>
+        ${single ? `<span class="cat-mini-pill" style="background:#fef3c7;color:#b45309;">👑 Admin Direct${sub.category && sub.category !== "Group Test" ? ` • ${esc(sub.category)}` : ""}</span>` : `<span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${meta.icon} Group Test</span>`}
       </div>
       <h3>${esc(sub.title)} — Performance Ranking</h3>
       ${dateStr ? `<div class="muted" style="font-size:12.5px;margin:3px 0 6px;">📅 Exam Date: <b>${esc(dateStr)}</b></div>` : ""}
@@ -2745,12 +2742,12 @@ function renderHistoryReview() {
   const r = attempt.result;
   const dateStr = formatExamDate(sub);
   const single = isSingleTest(sub);
-  const folderKey = getTestFolderKey(sub);
+  const subjectKey = getTestSubjectKey(sub);
 
   saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: historyStatusFilter });
 
   let activeStats = {
-    scopeLabel: single ? `${folderKey} • Single Test` : "Overall (Sabhi Sets ka Data)",
+    scopeLabel: single ? `👑 Admin Direct • ${subjectKey}` : "Overall (Sabhi Sets ka Data)",
     totalQ: r.totalQ,
     attempted: r.attempted,
     correct: r.correct,
