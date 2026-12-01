@@ -236,7 +236,9 @@ async function renderStatsTab(forceReload = false) {
   if (!nonDraftSubs.length) {
     view.innerHTML = `
       <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
-      <div class="card muted anim-in">Abhi koi test complete nahi hua hai. Jaise hi tum pehla Live Test doge, tumhara subject analysis aur Mistake/Star revision vault yahan ban jayega.</div>`;
+      <div id="pyq-stats-widget"></div>
+      <div class="card muted anim-in">Abhi koi Group Test complete nahi hua hai. Jaise hi tum pehla Live Test doge, tumhara Group analysis aur Mistake/Star revision vault yahan ban jayega.</div>`;
+    if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
 
@@ -288,8 +290,8 @@ function collectMyVaultAndStats() {
     if (!att || !att.submittedAt || !att.result) return;
 
     const r = att.result;
-    const folderKey = getTestFolderKey(sub);
     const single = isSingleTest(sub);
+    const folderKey = typeof getTestSubjectKey === "function" ? getTestSubjectKey(sub) : (single && sub.category ? sub.category : "Group Test");
 
     const sets = getEligibleSetsForUser(sub.id, currentUser.id);
     const markedMap = att.marked || {};
@@ -387,7 +389,9 @@ function renderStatsDashboard() {
   if (!data.testRecords.length) {
     view.innerHTML = `
       <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
-      <div class="card muted anim-in">Tumne abhi tak koi Live Test submit nahi kiya hai. Test dete hi yahan tumhara subject-wise analysis aur Mistake Notebook dikhega.</div>`;
+      <div id="pyq-stats-widget"></div>
+      <div class="card muted anim-in">Tumne abhi tak koi Group / Admin Live Test submit nahi kiya hai. Test dete hi yahan tumhara Group analysis aur Mistake Notebook dikhega.</div>`;
+    if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
 
@@ -571,6 +575,8 @@ function renderStatsDashboard() {
       <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
     </div>
 
+    <div id="pyq-stats-widget"></div>
+
     <div class="filter-bar" style="margin-bottom:10px;">
       <button class="filter-pill ${statsScopeFilter === "all" ? "active" : ""}" onclick="statsScopeFilter='all'; renderStatsDashboard();">All (${data.testRecords.length})</button>
       <button class="filter-pill ${statsScopeFilter === "group" ? "active" : ""}" onclick="statsScopeFilter='group'; renderStatsDashboard();">👥 Group (${groupTestsCount})</button>
@@ -638,6 +644,7 @@ function renderStatsDashboard() {
 
     ${vaultCardsHtml}
   `;
+  if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
 }
 
 /* =========================================================
@@ -2662,6 +2669,7 @@ async function startPersonalExam(quizId, isReattempt = false) {
 
     stopAllTimers();
     pqStopTimer();
+    if (typeof stopPyqMode === "function") stopPyqMode();
     examSubjectId = null;
     builderSubjectId = null;
 
@@ -3038,7 +3046,7 @@ function jumpPqQ(idx) {
 }
 
 function exitPersonalExamEarly() {
-  if (!confirm("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz History → My Self Quiz me saved rahega.")) return;
+  if (!confirm("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz All Tests → My Self Quiz me saved rahega.")) return;
   stopPersonalQuizMode();
   setExamChrome(false);
   openPersonalHistoryView();
@@ -3103,6 +3111,7 @@ async function finalizePersonalExam(isAuto) {
     if (idx !== -1) pqCache.list[idx] = updatedQuiz;
     else pqCache.list.unshift(updatedQuiz);
 
+    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
     const targetId = quiz.id;
     stopPersonalQuizMode();
     setExamChrome(false);
@@ -3123,6 +3132,7 @@ async function finalizePersonalExam(isAuto) {
 async function openPersonalHistoryView(force = false) {
   stopAllTimers();
   stopPersonalQuizMode();
+  if (typeof stopPyqMode === "function") stopPyqMode();
   setExamChrome(false);
 
   activeTab = "history";
@@ -3210,7 +3220,7 @@ function renderPersonalHistoryList() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All History</button>
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
       <button class="btn btn-sm btn-ai-magic" onclick="openPersonalQuizCreator()">+ Naya Self Quiz</button>
     </div>
 
