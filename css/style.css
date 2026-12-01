@@ -1901,3 +1901,102 @@ textarea { resize: vertical; min-height: 78px; }
     border-radius: 16px;
   }
 }
+/* =========================================================
+   PYQ BANK, FULL MOCKS BANNER & UPLOAD STUDIO STYLES
+========================================================= */
+.pyq-admin-card {
+  background: linear-gradient(135deg, #431407 0%, #1e1b4b 58%, #0f172a 100%);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 20px;
+  padding: 16px;
+  margin-bottom: 14px;
+  box-shadow: 0 12px 26px rgba(67, 20, 7, 0.22);
+}
+
+.history-pyq-banner {
+  padding: 16px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, #7c2d12 0%, #9a3412 52%, #b45309 100%);
+  box-shadow: 0 12px 26px rgba(154, 52, 18, 0.24);
+  cursor: pointer;
+  margin-bottom: 16px;
+  transition: transform 0.18s var(--ease), box-shadow 0.2s var(--ease);
+}
+.history-pyq-banner:active { transform: scale(0.985); }
+
+.pyq-banner-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  flex-shrink: 0;
+}
+
+.pyq-exam-chip-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  scrollbar-width: none;
+}
+.pyq-exam-chip-row::-webkit-scrollbar { display: none; }
+
+.pyq-exam-chip {
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(11, 17, 32, 0.32);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pyq-chip-cnt {
+  background: rgba(255, 255, 255, 0.2);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.pyq-growth-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 7px 10px;
+  margin-top: 8px;
+  color: #334155;
+}
+
+@media (hover: hover) {
+  .history-pyq-banner:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 16px 32px rgba(154, 52, 18, 0.34);
+  }
+  .pyq-exam-chip:hover {
+    background: rgba(11, 17, 32, 0.52);
+  }
+}
+
+@media (max-width: 600px) {
+  .pyq-admin-card,
+  .history-pyq-banner {
+    padding: 14px;
+    border-radius: 16px;
+  }
+}
