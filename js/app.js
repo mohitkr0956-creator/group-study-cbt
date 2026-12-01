@@ -2575,7 +2575,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="closeHistoryFolder()">&larr; All Tests</button>
+      <button class="btn btn-sm btn-outline" onclick="closeHistoryFolder()">&larr; Back</button>
       <span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">🏆 ${allSubs.length} Tests • ${myDone} Done</span>
     </div>
 
@@ -2625,7 +2625,7 @@ function renderHistoryLeaderboard(canView = true) {
   const single = isSingleTest(sub);
   const ownerId = getTestOwnerId(sub);
 
-  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; Group Tests</button>`;
+  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; Back </button>`;
 
   if (!canView) {
     const isAdminHostLive = single && currentUser.role === "admin" && currentUser.id === ownerId && sub.allowAdminAttempt === false;
