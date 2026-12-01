@@ -1,0 +1,2348 @@
+/* =========================================================
+   PYQ BANK & SECTIONAL FULL MOCKS ENGINE (100% PRIVATE)
+   - Admin PYQ Upload Studio (JSON File + Bulk + AI Photo + Manual)
+   - Subject-Wise Chapter PYQs (Exam Mode + Quick Read Mode)
+   - Sectional Full Mocks (NTPC, Group D, SSC, GD, CPO, BPSC)
+   - Private Unlimited Attempts, Growth Meter, Section Analysis,
+     Time-Killer Alert, 1-Click Wrong Retry & Daily Streak
+========================================================= */
+
+const PYQ_EXAM_GROUPS = [
+  { key: "NTPC", icon: "🚆", color: "#2563eb", bg: "#dbeafe", defaultSections: ["Maths", "Reasoning", "General Awareness"] },
+  { key: "Group D", icon: "🛤️", color: "#ea580c", bg: "#ffedd5", defaultSections: ["Maths", "Science", "Reasoning", "General Knowledge"] },
+  { key: "SSC CGL / CHSL", icon: "🏛️", color: "#4f46e5", bg: "#e0e7ff", defaultSections: ["Reasoning", "General Awareness", "Maths", "English"] },
+  { key: "SSC GD", icon: "🛡️", color: "#059669", bg: "#d1fae5", defaultSections: ["Reasoning", "General Knowledge", "Maths", "Hindi / English"] },
+  { key: "SSC CPO", icon: "⭐", color: "#7c3aed", bg: "#ede9fe", defaultSections: ["Reasoning", "General Knowledge", "Maths", "English"] },
+  { key: "BPSC / State", icon: "📜", color: "#d97706", bg: "#fef3c7", defaultSections: ["History & Polity", "Geography & Eco", "Science", "Maths & Current"] },
+  { key: "Other", icon: "🎯", color: "#475569", bg: "#f1f5f9", defaultSections: ["Section 1", "Section 2", "Section 3", "Section 4"] }
+];
+
+const PYQ_SUBJECT_LIST = [
+  ...CORE_SUBJECTS,
+  { key: "Maths", icon: "📐", color: "#2563eb", bg: "#dbeafe" },
+  { key: "Reasoning", icon: "🧩", color: "#9333ea", bg: "#f3e8ff" },
+  { key: "English", icon: "🔤", color: "#0891b2", bg: "#cffafe" },
+  { key: "Current Affairs", icon: "📰", color: "#e11d48", bg: "#ffe4e6" },
+  { key: "Computer", icon: "💻", color: "#475569", bg: "#f1f5f9" }
+];
+
+// Global PYQ State
+let pyqViewActive = false;
+let pyqIndexCache = { uid: "", metas: [], attempts: {} };
+let pyqBankCache = {}; // pyqId -> questions[]
+
+// Browser & Review State
+let pyqCurrentFullFilter = "all";
+let pyqCurrentSubject = null;
+let pyqChapterExamTagFilter = "all";
+let pyqReviewId = null;
+let pyqReviewSectionFilter = "all";
+let pyqReviewStatusFilter = "all";
+
+// Active PYQ CBT Exam State
+let pyqActiveMeta = null;
+let pyqRun = null;
+let pyqTimer = null;
+
+// Quick Read Mode State
+let pyqReadState = null;
+
+// Admin Upload Studio State
+let pyqStudio = null;
+let pyqStudioFiles = [];
+
+/* =========================================================
+   HELPERS & DAILY STREAK
+========================================================= */
+function escJs(str = "") {
+  return String(str)
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/"/g, "&quot;");
+}
+
+function getExamGroupMeta(key) {
+  return PYQ_EXAM_GROUPS.find((x) => x.key === key) || PYQ_EXAM_GROUPS[PYQ_EXAM_GROUPS.length - 1];
+}
+
+function getPyqSubjectMeta(key) {
+  return PYQ_SUBJECT_LIST.find((x) => x.key === key) || getSubjectMeta(key);
+}
+
+function pyqStopTimer() {
+  if (pyqTimer) {
+    clearInterval(pyqTimer);
+    pyqTimer = null;
+  }
+}
+
+function stopPyqMode() {
+  pyqStopTimer();
+  pyqActiveMeta = null;
+  pyqRun = null;
+  pyqReadState = null;
+  pyqStudio = null;
+  pyqViewActive = false;
+}
+
+function resetPyqCache() {
+  stopPyqMode();
+  pyqIndexCache = { uid: "", metas: [], attempts: {} };
+  pyqBankCache = {};
+  pyqReviewId = null;
+  pyqCurrentSubject = null;
+}
+
+function getTodayDateKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function recordDailyPracticeProgress(solvedCount) {
+  if (!currentUser || !solvedCount || solvedCount <= 0) return;
+  const key = `cbt_daily_${currentUser.id}`;
+  let data = {};
+  try { data = JSON.parse(localStorage.getItem(key) || "{}"); } catch (_) { data = {}; }
+  const today = getTodayDateKey();
+  data[today] = (data[today] || 0) + solvedCount;
+  // Keep last 45 days only
+  const keys = Object.keys(data).sort();
+  if (keys.length > 45) {
+    keys.slice(0, keys.length - 45).forEach((k) => delete data[k]);
+  }
+  try { localStorage.setItem(key, JSON.stringify(data)); } catch (_) {}
+}
+
+function getDailyPracticeStats() {
+  if (!currentUser) return { todaySolved: 0, streak: 0 };
+  const key = `cbt_daily_${currentUser.id}`;
+  let data = {};
+  try { data = JSON.parse(localStorage.getItem(key) || "{}"); } catch (_) { data = {}; }
+  const todayKey = getTodayDateKey();
+  const todaySolved = data[todayKey] || 0;
+
+  let streak = 0;
+  const d = new Date();
+  if (!data[todayKey]) d.setDate(d.getDate() - 1);
+  for (let i = 0; i < 60; i++) {
+    const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (data[k] && data[k] > 0) {
+      streak++;
+      d.setDate(d.getDate() - 1);
+    } else {
+      break;
+    }
+  }
+  return { todaySolved, streak };
+}
+
+/* =========================================================
+   CLOUD FETCH & SAVE LAYER
+========================================================= */
+async function loadPyqIndex(force = false) {
+  if (!currentUser) return pyqIndexCache;
+  if (!force && pyqIndexCache.uid === currentUser.id) return pyqIndexCache;
+
+  try {
+    const [metaSnap, attSnap] = await Promise.all([
+      fs.collection("pyqMeta").orderBy("createdAt", "desc").get(),
+      fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").get()
+    ]);
+
+    const metas = metaSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const attempts = {};
+    attSnap.forEach((d) => { attempts[d.id] = d.data(); });
+
+    pyqIndexCache = { uid: currentUser.id, metas, attempts };
+    return pyqIndexCache;
+  } catch (err) {
+    console.error("PYQ index load error:", err);
+    return pyqIndexCache;
+  }
+}
+
+async function fetchPyqQuestions(pyqId, force = false) {
+  if (!force && pyqBankCache[pyqId]) return pyqBankCache[pyqId];
+  const doc = await fs.collection("pyqBank").doc(pyqId).get();
+  if (!doc.exists) return [];
+  const qs = Array.isArray(doc.data().questions) ? doc.data().questions : [];
+  pyqBankCache[pyqId] = qs;
+  return qs;
+}
+
+async function savePyqToCloud(metaObj, questionsArr) {
+  const batch = fs.batch();
+  batch.set(fs.collection("pyqMeta").doc(metaObj.id), metaObj);
+  batch.set(fs.collection("pyqBank").doc(metaObj.id), {
+    id: metaObj.id,
+    updatedAt: Date.now(),
+    questions: questionsArr
+  });
+  await batch.commit();
+
+  pyqBankCache[metaObj.id] = questionsArr;
+  if (pyqIndexCache.uid === currentUser.id) {
+    const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
+    if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
+    else pyqIndexCache.metas.unshift(metaObj);
+  }
+}
+
+async function deletePyqFromCloud(pyqId) {
+  const batch = fs.batch();
+  batch.delete(fs.collection("pyqMeta").doc(pyqId));
+  batch.delete(fs.collection("pyqBank").doc(pyqId));
+  await batch.commit();
+
+  delete pyqBankCache[pyqId];
+  if (pyqIndexCache.uid === currentUser.id) {
+    pyqIndexCache.metas = pyqIndexCache.metas.filter((m) => m.id !== pyqId);
+  }
+}
+
+/* =========================================================
+   1. CREATE TAB ADMIN LAUNCHER + ALL TESTS HUB SECTIONS
+========================================================= */
+function renderPyqAdminLauncherHtml() {
+  if (!currentUser || currentUser.role !== "admin") return "";
+  return `
+    <div class="pyq-admin-card anim-in">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div>
+          <span class="cat-mini-pill" style="background:rgba(251,191,36,0.2);color:#fde68a;">👑 Admin PYQ Bank</span>
+          <h3 style="color:#fff;font-size:16px;margin-top:6px;">PYQ Upload Studio</h3>
+          <p style="color:#cbd5e1;font-size:12px;margin-top:3px;line-height:1.45;">
+            Chapter-wise PYQs aur NTPC / Group D / SSC ke Sectional Full Mock Sets ek click me upload karo (JSON File, Bulk Paste ya Photo → AI).
+          </p>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:11px;">
+        <button type="button" class="btn btn-warn btn-sm" style="flex:1;" onclick="openPyqUploadStudio('chapter')">
+          📚 + Chapter PYQ
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" style="flex:1;" onclick="openPyqUploadStudio('full')">
+          🎯 + Full Mock Set
+        </button>
+      </div>
+    </div>`;
+}
+
+function hydrateAllTestsPyqSections() {
+  if (!currentUser) return;
+  loadPyqIndex(false).then(() => {
+    if (activeTab !== "history" || historyFolder || historySubjectId || pyqViewActive) return;
+    const fullBox = document.getElementById("alltests-pyq-full-slot");
+    const subBox = document.getElementById("alltests-pyq-subjects-slot");
+    if (fullBox) fullBox.innerHTML = buildPyqFullMocksHubHtml();
+    if (subBox) subBox.innerHTML = buildPyqSubjectsHubHtml();
+  });
+}
+
+function renderAllTestsPyqSlotsHtml() {
+  const isLoaded = pyqIndexCache.uid === currentUser.id;
+  if (!isLoaded) hydrateAllTestsPyqSections();
+
+  return `
+    <div id="alltests-pyq-full-slot">${isLoaded ? buildPyqFullMocksHubHtml() : buildPyqFullMocksHubHtml(true)}</div>
+    <div class="section-title">
+      <span>📚 Subject-Wise PYQ Bank</span>
+      ${currentUser && currentUser.role === "admin" ? `<button class="btn btn-sm btn-outline" onclick="openPyqUploadStudio('chapter')">+ Upload PYQ</button>` : `<span class="muted" style="font-size:11.5px;font-weight:700;">🔒 Private • Unlimited</span>`}
+    </div>
+    <div id="alltests-pyq-subjects-slot">${isLoaded ? buildPyqSubjectsHubHtml() : buildPyqSubjectsHubHtml(true)}</div>
+  `;
+}
+
+function buildPyqFullMocksHubHtml(loading = false) {
+  const fullMocks = pyqIndexCache.uid === currentUser.id
+    ? pyqIndexCache.metas.filter((m) => m.type === "full")
+    : [];
+  const doneCount = fullMocks.filter((m) => Boolean(pyqIndexCache.attempts[m.id])).length;
+
+  const examPills = PYQ_EXAM_GROUPS.slice(0, 6)
+    .map((eg) => {
+      const cnt = fullMocks.filter((m) => m.examType === eg.key).length;
+      return `<button type="button" class="pyq-exam-chip" onclick="event.stopPropagation(); openPyqFullMocksView('${escJs(eg.key)}')">
+        <span>${eg.icon} ${esc(eg.key)}</span>
+        <span class="pyq-chip-cnt">${cnt}</span>
+      </button>`;
+    })
+    .join("");
+
+  return `
+    <div class="history-pyq-banner anim-in" onclick="openPyqFullMocksView('all')">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+          <div class="pyq-banner-icon">🎯</div>
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <strong style="font-size:16px;color:#fff;">PYQ Full Mocks</strong>
+              <span class="private-pill" style="background:rgba(251,191,36,0.2);border-color:rgba(252,211,77,0.45);color:#fde68a;padding:2px 8px;font-size:10px;">Original Pattern</span>
+            </div>
+            <div style="font-size:12px;color:#fed7aa;margin-top:2px;">
+              ${
+                loading
+                  ? "NTPC, Group D, SSC, GD, CPO Full Sets loading..."
+                  : `Sectional CBT (Maths, Science, Reasoning, GK) • ${fullMocks.length} Sets (${doneCount} Attempted)`
+              }
+            </div>
+          </div>
+        </div>
+        <span style="font-size:18px;font-weight:800;color:#fdba74;flex-shrink:0;">&rarr;</span>
+      </div>
+      <div class="pyq-exam-chip-row">${examPills}</div>
+    </div>`;
+}
+
+function buildPyqSubjectsHubHtml(loading = false) {
+  const chapters = pyqIndexCache.uid === currentUser.id
+    ? pyqIndexCache.metas.filter((m) => m.type === "chapter")
+    : [];
+
+  return `
+    <div class="folder-grid">
+      ${PYQ_SUBJECT_LIST.map((meta) => {
+        const list = chapters.filter((m) => m.subject === meta.key);
+        const totalQs = list.reduce((s, x) => s + (x.totalQ || 0), 0);
+        const done = list.filter((m) => Boolean(pyqIndexCache.attempts[m.id])).length;
+
+        return `
+          <div class="folder-card anim-in ${list.length === 0 ? "folder-empty" : ""}" onclick="openPyqSubjectView('${escJs(meta.key)}')">
+            <div class="folder-card-top">
+              <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
+              <span class="folder-count-pill">${loading ? "..." : list.length}</span>
+            </div>
+            <div class="folder-name">${esc(meta.key)}</div>
+            <div class="folder-sub">
+              ${
+                loading
+                  ? "Syncing..."
+                  : list.length
+                  ? `${list.length} Ch • ${totalQs} Qs (${done} Done)`
+                  : "Abhi chapter nahi"
+              }
+            </div>
+          </div>`;
+      }).join("")}
+    </div>`;
+}
+
+/* =========================================================
+   2. PYQ FULL MOCKS BROWSER (NTPC, GROUP D, SSC, GD, CPO)
+========================================================= */
+async function openPyqFullMocksView(examFilter = "all", force = false) {
+  stopAllTimers();
+  if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+  stopPyqMode();
+  setExamChrome(false);
+
+  activeTab = "history";
+  historyFolder = null;
+  historySubjectId = null;
+  pyqViewActive = true;
+  pyqCurrentFullFilter = examFilter || "all";
+
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+
+  setLoading(true, "Loading PYQ Full Mocks...");
+  try {
+    await loadPyqIndex(force);
+    renderPyqFullMocksList();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPyqFullMocksList() {
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const allFull = pyqIndexCache.metas.filter((m) => m.type === "full");
+  const filtered = allFull.filter((m) => pyqCurrentFullFilter === "all" || m.examType === pyqCurrentFullFilter);
+
+  const filterPills = [
+    `<button class="filter-pill ${pyqCurrentFullFilter === "all" ? "active" : ""}" onclick="pyqCurrentFullFilter='all'; renderPyqFullMocksList();">All (${allFull.length})</button>`,
+    ...PYQ_EXAM_GROUPS.map((eg) => {
+      const c = allFull.filter((m) => m.examType === eg.key).length;
+      return `<button class="filter-pill ${pyqCurrentFullFilter === eg.key ? "active" : ""}" onclick="pyqCurrentFullFilter='${escJs(eg.key)}'; renderPyqFullMocksList();">${eg.icon} ${esc(eg.key)} (${c})</button>`;
+    })
+  ].join("");
+
+  const cardsHtml = filtered.length
+    ? filtered
+        .map((m) => {
+          const eg = getExamGroupMeta(m.examType);
+          const att = pyqIndexCache.attempts[m.id];
+          const secChips = (m.sectionsMeta || [])
+            .map((s) => `<span class="chip" style="font-size:11px;padding:3px 8px;">${esc(s.name)}: ${s.count}</span>`)
+            .join("");
+
+          const growthHtml = att
+            ? `<div class="pyq-growth-strip">
+                 <span>✓ Attempts: <b>${att.attemptCount || 1}</b></span>
+                 <span>1st: <b>${att.firstPercent}%</b></span>
+                 <span>Best: <b style="color:var(--success);">${att.bestPercent}%</b>${
+                   att.attemptCount > 1 && att.bestPercent > att.firstPercent
+                     ? ` (+${round2(att.bestPercent - att.firstPercent)}%)`
+                     : ""
+                 }</span>
+               </div>`
+            : "";
+
+          return `
+            <div class="card anim-in">
+              <div class="card-header" style="margin-bottom:6px;">
+                <div style="min-width:0;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px;">
+                    <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType)}</span>
+                    ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
+                  </div>
+                  <h3>${esc(m.title)}</h3>
+                  <div class="meta-row" style="margin:4px 0 0;">
+                    <span>Qs: <b>${m.totalQ || 0}</b></span>
+                    <span>Time: <b>${m.timeMin}m</b></span>
+                    <span>+${m.marksPerQ} / -${m.negMark}</span>
+                  </div>
+                </div>
+                <span class="badge ${att ? "badge-live" : "badge-locked"}">${att ? `${att.bestPercent}% Best` : "🔒 Private"}</span>
+              </div>
+
+              ${secChips ? `<div class="status-chips" style="margin:8px 0;">${secChips}</div>` : ""}
+              ${growthHtml}
+
+              <div class="btn-row">
+                <button class="btn btn-success btn-sm" style="flex:1;" onclick="startPyqExam('${m.id}')">
+                  ${att ? "🔄 Re-Attempt Exam" : "▶ Start Full Exam"}
+                </button>
+                ${att ? `<button class="btn btn-primary btn-sm" onclick="openPyqReview('${m.id}')">📊 Analysis</button>` : ""}
+                <button class="btn btn-outline btn-sm" onclick="openPyqReadMode('${m.id}')">📖 Read</button>
+                ${
+                  isAdmin
+                    ? `<button class="btn btn-outline btn-sm" onclick="openPyqUploadStudio('full', '${m.id}')">✏️</button>
+                       <button class="btn btn-danger-outline btn-sm" onclick="confirmDeletePyq('${m.id}', 'full')">Del</button>`
+                    : ""
+                }
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
+         Is exam category me abhi koi Full PYQ Mock upload nahi hua hai.<br/>
+         ${isAdmin ? `<button class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('full')">+ Pehla Full Mock Upload Karo</button>` : `<span style="font-size:12px;">Admin jaldi hi NTPC / Group D / SSC ke original sets upload karenge.</span>`}
+       </div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-outline" onclick="openPyqFullMocksView(pyqCurrentFullFilter, true)">Sync</button>
+        ${isAdmin ? `<button class="btn btn-sm btn-primary" onclick="openPyqUploadStudio('full')">+ Add Set</button>` : ""}
+      </div>
+    </div>
+
+    <div class="card hero-result-card anim-in" style="padding:15px;">
+      <h3 style="font-size:17px;">🎯 PYQ Full Mock Sets</h3>
+      <div class="hero-sub">Asli exam jaisa sectional CBT • 100% Private • Unlimited Attempts</div>
+    </div>
+
+    <div class="result-switcher">${filterPills}</div>
+    ${cardsHtml}
+  `;
+}
+
+/* =========================================================
+   3. SUBJECT-WISE CHAPTER PYQ BROWSER
+========================================================= */
+async function openPyqSubjectView(subjectKey, force = false) {
+  stopAllTimers();
+  if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+  stopPyqMode();
+  setExamChrome(false);
+
+  activeTab = "history";
+  historyFolder = null;
+  historySubjectId = null;
+  pyqViewActive = true;
+  pyqCurrentSubject = subjectKey;
+  pyqChapterExamTagFilter = "all";
+
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+
+  setLoading(true, `Loading ${subjectKey} PYQs...`);
+  try {
+    await loadPyqIndex(force);
+    renderPyqSubjectChapterList();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPyqSubjectChapterList() {
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const meta = getPyqSubjectMeta(pyqCurrentSubject);
+  const allChapters = pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === pyqCurrentSubject);
+
+  const uniqueTags = Array.from(new Set(allChapters.map((m) => (m.examTag || "").trim()).filter(Boolean)));
+  if (pyqChapterExamTagFilter !== "all" && !uniqueTags.includes(pyqChapterExamTagFilter)) {
+    pyqChapterExamTagFilter = "all";
+  }
+
+  const filtered = allChapters.filter(
+    (m) => pyqChapterExamTagFilter === "all" || (m.examTag || "").trim() === pyqChapterExamTagFilter
+  );
+
+  const tagPills = uniqueTags.length
+    ? `<div class="filter-bar">
+         <button class="filter-pill ${pyqChapterExamTagFilter === "all" ? "active" : ""}" onclick="pyqChapterExamTagFilter='all'; renderPyqSubjectChapterList();">All (${allChapters.length})</button>
+         ${uniqueTags
+           .map((t) => `<button class="filter-pill ${pyqChapterExamTagFilter === t ? "active" : ""}" onclick="pyqChapterExamTagFilter='${escJs(t)}'; renderPyqSubjectChapterList();">${esc(t)}</button>`)
+           .join("")}
+       </div>`
+    : "";
+
+  const listHtml = filtered.length
+    ? filtered
+        .map((m) => {
+          const att = pyqIndexCache.attempts[m.id];
+          const growthHtml = att
+            ? `<div class="pyq-growth-strip">
+                 <span>✓ Attempts: <b>${att.attemptCount || 1}</b></span>
+                 <span>1st: <b>${att.firstPercent}%</b></span>
+                 <span>Best: <b style="color:var(--success);">${att.bestPercent}%</b>${
+                   att.attemptCount > 1 && att.bestPercent > att.firstPercent
+                     ? ` (+${round2(att.bestPercent - att.firstPercent)}%)`
+                     : ""
+                 }</span>
+               </div>`
+            : "";
+
+          return `
+            <div class="card anim-in">
+              <div class="card-header" style="margin-bottom:5px;">
+                <div style="min-width:0;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;">
+                    ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
+                    <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${m.totalQ || 0} Qs • ${m.timeMin}m</span>
+                  </div>
+                  <h3>${esc(m.title)}</h3>
+                </div>
+                <span class="badge ${att ? "badge-live" : "badge-locked"}">${att ? `${att.bestPercent}%` : "🔒 Private"}</span>
+              </div>
+
+              ${growthHtml}
+
+              <div class="btn-row">
+                <button class="btn btn-success btn-sm" style="flex:1;" onclick="startPyqExam('${m.id}')">
+                  ${att ? "🔄 Exam Again" : "▶ Exam Mode"}
+                </button>
+                <button class="btn btn-outline btn-sm" onclick="openPyqReadMode('${m.id}')">📖 Read</button>
+                ${att ? `<button class="btn btn-primary btn-sm" onclick="openPyqReview('${m.id}')">📊 Analysis</button>` : ""}
+                ${
+                  isAdmin
+                    ? `<button class="btn btn-outline btn-sm" onclick="openPyqUploadStudio('chapter', '${m.id}')">✏️</button>
+                       <button class="btn btn-danger-outline btn-sm" onclick="confirmDeletePyq('${m.id}', 'chapter')">Del</button>`
+                    : ""
+                }
+              </div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
+         <b>${esc(pyqCurrentSubject)}</b> me abhi koi PYQ chapter upload nahi hai.<br/>
+         ${isAdmin ? `<button class="btn btn-warn btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ ${esc(pyqCurrentSubject)} Chapter Upload Karo</button>` : `<span style="font-size:12px;">Admin jaise hi chapters upload karenge, tum unlimited private practice kar paoge.</span>`}
+       </div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-outline" onclick="openPyqSubjectView('${escJs(pyqCurrentSubject)}', true)">Sync</button>
+        ${isAdmin ? `<button class="btn btn-sm btn-warn" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ Add Chapter</button>` : ""}
+      </div>
+    </div>
+
+    <div class="card anim-in" style="padding:14px;">
+      <div style="display:flex;align-items:center;gap:11px;">
+        <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
+        <div>
+          <h3 style="font-size:16.5px;">${esc(pyqCurrentSubject)} — PYQ Bank</h3>
+          <div class="muted" style="font-size:12px;">🔒 100% Private • Unlimited Attempts • Exam & Read Mode</div>
+        </div>
+      </div>
+    </div>
+
+    ${tagPills}
+    ${listHtml}
+  `;
+}
+
+async function confirmDeletePyq(pyqId, type) {
+  if (!currentUser || currentUser.role !== "admin") return;
+  if (!confirm("Ye PYQ chapter/set permanently delete karna hai?")) return;
+  setLoading(true, "Deleting PYQ...");
+  try {
+    await deletePyqFromCloud(pyqId);
+    showToast("PYQ delete ho gaya");
+    if (type === "full") renderPyqFullMocksList();
+    else renderPyqSubjectChapterList();
+  } catch (err) {
+    console.error(err);
+    showToast("Delete fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* =========================================================
+   4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
+========================================================= */
+async function startPyqExam(pyqId, opts = {}) {
+  setLoading(true, "Loading PYQ exam...");
+  try {
+    await loadPyqIndex(false);
+    const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
+    const allQs = await fetchPyqQuestions(pyqId);
+    if (!meta || !allQs.length) {
+      showToast("Is test me koi question nahi mila.", "warn");
+      return;
+    }
+
+    let qs = allQs;
+    const isWrongRetry = Array.isArray(opts.wrongOnlyIds) && opts.wrongOnlyIds.length > 0;
+    if (isWrongRetry) {
+      const idSet = new Set(opts.wrongOnlyIds);
+      qs = allQs.filter((q) => idSet.has(q.id));
+      if (!qs.length) {
+        showToast("Retry ke liye koi galat question nahi bacha!", "success");
+        return;
+      }
+    }
+
+    stopAllTimers();
+    if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+    pyqStopTimer();
+
+    // Build sections cleanly
+    const secMap = new Map();
+    if (meta.type === "full" && !isWrongRetry) {
+      (meta.sectionsMeta || []).forEach((s) => secMap.set(s.name, []));
+      qs.forEach((q) => {
+        const sName = (q.section || "General").trim();
+        if (!secMap.has(sName)) secMap.set(sName, []);
+        secMap.get(sName).push(q);
+      });
+    } else {
+      secMap.set(meta.subject || "Questions", qs);
+    }
+
+    const sections = [];
+    secMap.forEach((list, name) => {
+      if (list.length) sections.push({ name, questions: list });
+    });
+
+    const durationMin = isWrongRetry ? Math.max(5, Math.ceil(qs.length * 0.9)) : (meta.timeMin || 20);
+
+    pyqViewActive = true;
+    pyqActiveMeta = meta;
+    pyqRun = {
+      sections,
+      activeSecIdx: 0,
+      qIdx: 0,
+      secIndices: {},
+      answers: {},
+      visited: {},
+      marked: {},
+      qTimes: {},
+      startedAt: Date.now(),
+      durationMin,
+      screenMode: "runner", // 'runner' | 'summary' | 'list' | 'filtered'
+      filteredMode: null,
+      filteredQueue: [],
+      filteredIdx: 0,
+      isWrongRetry
+    };
+
+    haptic(15);
+    setExamChrome(true);
+    renderPyqExamScreen();
+    startPyqExamTimer();
+  } catch (err) {
+    console.error(err);
+    showToast("PYQ exam load nahi ho paya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function getPyqRemainingSec() {
+  if (!pyqRun) return 0;
+  const elapsed = Math.floor((Date.now() - pyqRun.startedAt) / 1000);
+  return Math.max(0, pyqRun.durationMin * 60 - elapsed);
+}
+
+function getPyqCounts() {
+  let total = 0, answered = 0, unattempted = 0, skippedVisited = 0, notVisited = 0, marked = 0;
+  pyqRun.sections.forEach((sec) => {
+    sec.questions.forEach((q) => {
+      total++;
+      const hasAns = Boolean(pyqRun.answers[q.id]);
+      const isVis = Boolean(pyqRun.visited[q.id]);
+      if (hasAns) answered++;
+      else {
+        unattempted++;
+        if (isVis) skippedVisited++;
+        else notVisited++;
+      }
+      if (pyqRun.marked[q.id]) marked++;
+    });
+  });
+  return { total, answered, unattempted, skippedVisited, notVisited, marked };
+}
+
+function startPyqExamTimer() {
+  pyqStopTimer();
+  pyqTimer = setInterval(() => {
+    if (!pyqActiveMeta || !pyqRun) return pyqStopTimer();
+    const left = getPyqRemainingSec();
+    const el = document.getElementById("pyq-live-timer");
+    if (left <= 0) {
+      pyqStopTimer();
+      finalizePyqExam(true);
+      return;
+    }
+    if (el) {
+      el.textContent = formatClock(left);
+      el.classList.toggle("low", left <= 60);
+    }
+    if (pyqRun.screenMode === "runner" || pyqRun.screenMode === "filtered") {
+      const curQ =
+        pyqRun.screenMode === "filtered"
+          ? pyqRun.filteredQueue[pyqRun.filteredIdx] && pyqRun.filteredQueue[pyqRun.filteredIdx].q
+          : pyqRun.sections[pyqRun.activeSecIdx].questions[pyqRun.qIdx];
+      if (curQ) {
+        pyqRun.qTimes[curQ.id] = (pyqRun.qTimes[curQ.id] || 0) + 1;
+        const qEl = document.getElementById("pyq-live-q-timer");
+        if (qEl) qEl.textContent = `⏱ ${formatClock(pyqRun.qTimes[curQ.id])}`;
+      }
+    }
+  }, 1000);
+}
+
+function renderPyqHeader() {
+  const left = getPyqRemainingSec();
+  const c = getPyqCounts();
+  const pct = c.total > 0 ? Math.round((c.answered / c.total) * 100) : 0;
+  const tag = pyqRun.isWrongRetry ? "🔁 Wrong Retry • " : "🔒 ";
+
+  return `
+    <div class="exam-header">
+      <div class="exam-title-wrap">
+        <div class="exam-sub-name">${tag}${esc(pyqActiveMeta.title)}</div>
+        <div class="exam-sub-meta">+${pyqActiveMeta.marksPerQ} / -${pyqActiveMeta.negMark} • ${c.answered}/${c.total} Solved</div>
+      </div>
+      <div class="exam-right-controls">
+        <div id="pyq-live-timer" class="timer-pill ${left <= 60 ? "low" : ""}">${formatClock(left)}</div>
+        <button class="btn btn-sm btn-glass" onclick="openPyqPaletteDrawer()">Palette</button>
+        <button class="btn btn-sm btn-success" onclick="pyqRun.screenMode='summary'; renderPyqExamScreen();">Submit</button>
+      </div>
+    </div>
+    <div class="exam-progress-track">
+      <div class="exam-progress-fill" style="width:${pct}%"></div>
+    </div>`;
+}
+
+function renderPyqExamScreen() {
+  if (!pyqActiveMeta || !pyqRun) return switchTab("history");
+  const c = getPyqCounts();
+  const isSectional = pyqRun.sections.length > 1;
+
+  if (pyqRun.screenMode === "summary") {
+    const secTable = isSectional
+      ? `<div class="card anim-in">
+           <div class="section-title" style="margin-top:0;">Section-wise Status (Tap Karke Map Kholo)</div>
+           <table class="summary-table">
+             <thead><tr><th>Section</th><th>Total</th><th>Done</th><th>Skip</th><th>★</th></tr></thead>
+             <tbody>
+               ${pyqRun.sections
+                 .map((sec, sIdx) => {
+                   const t = sec.questions.length;
+                   const a = sec.questions.filter((q) => pyqRun.answers[q.id]).length;
+                   const m = sec.questions.filter((q) => pyqRun.marked[q.id]).length;
+                   return `<tr style="cursor:pointer;" onclick="openPyqPaletteDrawer(${sIdx})">
+                     <td><strong>${esc(sec.name)}</strong> ↗</td>
+                     <td>${t}</td>
+                     <td style="color:var(--success);font-weight:800;">${a}</td>
+                     <td style="color:var(--danger);font-weight:800;">${t - a}</td>
+                     <td style="color:var(--purple);font-weight:800;">${m}</td>
+                   </tr>`;
+                 })
+                 .join("")}
+             </tbody>
+           </table>
+         </div>`
+      : "";
+
+    document.getElementById("main-view").innerHTML = `
+      <div class="exam-protected">
+        ${renderPyqHeader()}
+        <div class="exam-body">
+          <div class="card anim-in">
+            <h3 style="margin-bottom:4px;">${pyqRun.isWrongRetry ? "Wrong Retry Summary" : "Private PYQ Exam Summary"}</h3>
+            <p class="muted">Final submit karte hi complete analysis aur solutions unlock ho jayenge.</p>
+            <div class="stat-grid">
+              <div class="stat-box"><div class="stat-val">${c.total}</div><div class="stat-lbl">Total Qs</div></div>
+              <div class="stat-box"><div class="stat-val" style="color:var(--success)">${c.answered}</div><div class="stat-lbl">Answered</div></div>
+              <div class="stat-box clickable" style="border-color:#fcd34d;background:#fffbeb;" onclick="openPyqQuickList('unattempted')">
+                <div class="stat-val" style="color:var(--warn)">${c.unattempted}</div>
+                <div class="stat-lbl">Skip / Left ↗</div>
+              </div>
+              <div class="stat-box clickable" style="border-color:#ddd6fe;background:#f5f3ff;" onclick="openPyqQuickList('marked')">
+                <div class="stat-val" style="color:var(--purple)">${c.marked}</div>
+                <div class="stat-lbl">★ Starred ↗</div>
+              </div>
+            </div>
+          </div>
+
+          ${secTable}
+
+          <div class="card anim-in" style="background:#ecfdf5;border-color:#6ee7b7;">
+            <div class="btn-row" style="margin-top:0;">
+              <button class="btn btn-outline" onclick="pyqRun.screenMode='runner'; renderPyqExamScreen();">&larr; Back</button>
+              <button class="btn btn-success" style="flex:1;" onclick="finalizePyqExam(false)">Final Submit Test</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    return;
+  }
+
+  if (pyqRun.screenMode === "list") {
+    const isUnatt = pyqRun.filteredMode === "unattempted";
+    pyqRun.filteredQueue = buildPyqFilteredQueue(pyqRun.filteredMode);
+
+    const cards = pyqRun.filteredQueue.length
+      ? pyqRun.filteredQueue
+          .map((item, idx) => {
+            const ans = pyqRun.answers[item.q.id];
+            const vis = pyqRun.visited[item.q.id];
+            const badge = isUnatt
+              ? vis
+                ? `<span class="badge badge-skip">Skipped</span>`
+                : `<span class="badge badge-completed">Not Visited</span>`
+              : ans
+              ? `<span class="badge badge-live">Answered (${ans})</span>`
+              : `<span class="badge badge-skip">Unattempted</span>`;
+
+            return `
+              <div class="q-list-item anim-in" onclick="startPyqFilteredReview('${pyqRun.filteredMode}', ${idx})">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span class="muted" style="font-size:12px;">${isSectional ? `<b>${esc(item.secName)}</b> • ` : ""}<b>Q${item.qIndex + 1}</b> ${pyqRun.marked[item.q.id] ? "★" : ""}</span>
+                  ${badge}
+                </div>
+                <div class="q-list-preview">${esc(item.q.text)}</div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is list me koi question nahi bacha hai.</div>`;
+
+    document.getElementById("main-view").innerHTML = `
+      <div class="exam-protected">
+        ${renderPyqHeader()}
+        <div class="review-banner ${isUnatt ? "unatt-banner" : ""}">
+          <span>${isUnatt ? `Unattempted List (${pyqRun.filteredQueue.length})` : `★ Starred List (${pyqRun.filteredQueue.length})`}</span>
+          <button class="btn btn-sm btn-glass" onclick="pyqRun.screenMode='runner'; renderPyqExamScreen();">Back to Exam</button>
+        </div>
+        <div class="exam-body">
+          ${cards}
+          <button class="btn btn-outline btn-full" onclick="pyqRun.screenMode='summary'; renderPyqExamScreen();">Exam Summary</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  let activeQ, activeSecName, qLabel, isFirst, isLast;
+  if (pyqRun.screenMode === "filtered") {
+    const item = pyqRun.filteredQueue[pyqRun.filteredIdx];
+    if (!item) {
+      pyqRun.screenMode = "summary";
+      return renderPyqExamScreen();
+    }
+    activeQ = item.q;
+    activeSecName = item.secName;
+    qLabel = `${pyqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${pyqRun.filteredIdx + 1}/${pyqRun.filteredQueue.length}`;
+    isFirst = pyqRun.filteredIdx === 0;
+    isLast = pyqRun.filteredIdx === pyqRun.filteredQueue.length - 1;
+  } else {
+    const sec = pyqRun.sections[pyqRun.activeSecIdx];
+    pyqRun.secIndices[pyqRun.activeSecIdx] = pyqRun.qIdx;
+    activeQ = sec.questions[pyqRun.qIdx];
+    activeSecName = sec.name;
+    qLabel = `Q ${pyqRun.qIdx + 1} of ${sec.questions.length}`;
+    isFirst = pyqRun.activeSecIdx === 0 && pyqRun.qIdx === 0;
+    isLast = pyqRun.activeSecIdx === pyqRun.sections.length - 1 && pyqRun.qIdx === sec.questions.length - 1;
+  }
+
+  pyqRun.visited[activeQ.id] = true;
+  const selected = pyqRun.answers[activeQ.id] || null;
+  const isMarked = Boolean(pyqRun.marked[activeQ.id]);
+  const spent = pyqRun.qTimes[activeQ.id] || 0;
+
+  const sectionStrip =
+    pyqRun.screenMode === "filtered"
+      ? `<div class="review-banner ${pyqRun.filteredMode === "unattempted" ? "unatt-banner" : ""}">
+           <span>${pyqRun.filteredMode === "unattempted" ? "Unattempted Questions" : "★ Starred Questions"}</span>
+           <button class="btn btn-sm btn-glass" onclick="pyqRun.screenMode='runner'; renderPyqExamScreen();">All Qs</button>
+         </div>`
+      : `${
+          isSectional
+            ? `<div class="friend-strip">
+                 ${pyqRun.sections
+                   .map((sec, sIdx) => {
+                     const done = sec.questions.filter((q) => pyqRun.answers[q.id]).length;
+                     const isAct = sIdx === pyqRun.activeSecIdx;
+                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchPyqSection(${sIdx})">
+                       <span>${esc(sec.name)}</span>
+                       <span class="cnt">${done}/${sec.questions.length}</span>
+                       ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
+                     </button>`;
+                   })
+                   .join("")}
+               </div>`
+            : ""
+        }
+         <div class="quick-bar">
+           <button class="quick-pill qp-done" onclick="pyqRun.screenMode='summary'; renderPyqExamScreen();">✓ Done: ${c.answered}/${c.total}</button>
+           <button class="quick-pill qp-unatt" onclick="openPyqQuickList('unattempted')">⏭ Skip: ${c.unattempted}</button>
+           <button class="quick-pill qp-star" onclick="openPyqQuickList('marked')">★ Star: ${c.marked}</button>
+         </div>`;
+
+  const optsHtml = ["A", "B", "C", "D"]
+    .map(
+      (k) => `
+      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${activeQ.id}', '${k}')">
+        <span class="opt-key">${k}</span>
+        <span class="opt-text">${esc(activeQ.options[k])}</span>
+      </button>`
+    )
+    .join("");
+
+  document.getElementById("main-view").innerHTML = `
+    <div class="exam-protected">
+      ${renderPyqHeader()}
+      ${sectionStrip}
+
+      <div class="exam-body">
+        <div class="card anim-in">
+          <div class="q-topbar">
+            <div>
+              <span class="q-num-badge">${qLabel}</span>
+              <span id="pyq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
+              ${isSectional ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(activeSecName)}</span>` : ""}
+            </div>
+            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${activeQ.id}')">
+              ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+            </button>
+          </div>
+          ${activeQ.examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(activeQ.examTag)}</span></div>` : ""}
+          <div class="q-text">${esc(activeQ.text)}</div>
+          ${optsHtml}
+          <div class="tap-hint">${isSectional ? "Tip: Upar kisi bhi section (Maths / Science / Reasoning / GK) par tap karke switch kar sakte ho." : "Tip: Upar Palette button se kisi bhi question number par seedha jaa sakte ho."}</div>
+        </div>
+      </div>
+
+      <div class="exam-footer">
+        <button class="btn btn-sm btn-outline" onclick="clearPyqAnswer('${activeQ.id}')">Clear</button>
+        <button class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="pyqPrevQ()">&larr; Prev</button>
+        <div class="exam-footer-right">
+          <button class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="pyqNextQ()">
+            ${isLast ? "Review Summary" : "Save & Next"} &rarr;
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function switchPyqSection(secIdx) {
+  haptic(10);
+  pyqRun.secIndices[pyqRun.activeSecIdx] = pyqRun.qIdx;
+  if (pyqRun.screenMode === "runner" && secIdx === pyqRun.activeSecIdx) {
+    openPyqPaletteDrawer(secIdx);
+    return;
+  }
+  pyqRun.screenMode = "runner";
+  pyqRun.activeSecIdx = secIdx;
+  const savedIdx = pyqRun.secIndices[secIdx] || 0;
+  pyqRun.qIdx = Math.max(0, Math.min(savedIdx, pyqRun.sections[secIdx].questions.length - 1));
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPyqExamScreen();
+}
+
+function selectPyqAnswer(qId, opt) {
+  haptic(12);
+  if (pyqRun.answers[qId] === opt) delete pyqRun.answers[qId];
+  else pyqRun.answers[qId] = opt;
+  renderPyqExamScreen();
+}
+
+function clearPyqAnswer(qId) {
+  if (pyqRun.answers[qId]) {
+    haptic(10);
+    delete pyqRun.answers[qId];
+    renderPyqExamScreen();
+  }
+}
+
+function togglePyqMark(qId) {
+  haptic(12);
+  if (pyqRun.marked[qId]) delete pyqRun.marked[qId];
+  else pyqRun.marked[qId] = true;
+  renderPyqExamScreen();
+}
+
+function pyqPrevQ() {
+  if (pyqRun.screenMode === "filtered") {
+    if (pyqRun.filteredIdx > 0) pyqRun.filteredIdx--;
+  } else if (pyqRun.qIdx > 0) {
+    pyqRun.qIdx--;
+  } else if (pyqRun.activeSecIdx > 0) {
+    pyqRun.activeSecIdx--;
+    pyqRun.qIdx = pyqRun.sections[pyqRun.activeSecIdx].questions.length - 1;
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPyqExamScreen();
+}
+
+function pyqNextQ() {
+  if (pyqRun.screenMode === "filtered") {
+    if (pyqRun.filteredIdx < pyqRun.filteredQueue.length - 1) pyqRun.filteredIdx++;
+    else pyqRun.screenMode = "summary";
+  } else {
+    const curLen = pyqRun.sections[pyqRun.activeSecIdx].questions.length;
+    if (pyqRun.qIdx < curLen - 1) {
+      pyqRun.qIdx++;
+    } else if (pyqRun.activeSecIdx < pyqRun.sections.length - 1) {
+      pyqRun.activeSecIdx++;
+      pyqRun.qIdx = 0;
+    } else {
+      pyqRun.screenMode = "summary";
+    }
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPyqExamScreen();
+}
+
+function buildPyqFilteredQueue(mode) {
+  const list = [];
+  pyqRun.sections.forEach((sec, sIdx) => {
+    sec.questions.forEach((q, idx) => {
+      if (mode === "unattempted" && !pyqRun.answers[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, q });
+      else if (mode === "marked" && pyqRun.marked[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, q });
+    });
+  });
+  return list;
+}
+
+function openPyqQuickList(mode) {
+  pyqRun.filteredMode = mode;
+  pyqRun.filteredQueue = buildPyqFilteredQueue(mode);
+  pyqRun.screenMode = "list";
+  renderPyqExamScreen();
+}
+
+function startPyqFilteredReview(mode, startIdx) {
+  const list = buildPyqFilteredQueue(mode);
+  if (!list.length) return openPyqQuickList(mode);
+  pyqRun.filteredMode = mode;
+  pyqRun.filteredQueue = list;
+  pyqRun.filteredIdx = Math.min(startIdx, list.length - 1);
+  pyqRun.screenMode = "filtered";
+  renderPyqExamScreen();
+}
+
+function openPyqPaletteDrawer(secIdxOverride = null) {
+  haptic(10);
+  const viewSecIdx = secIdxOverride !== null ? secIdxOverride : pyqRun.activeSecIdx;
+  const sec = pyqRun.sections[viewSecIdx] || pyqRun.sections[0];
+  const isSectional = pyqRun.sections.length > 1;
+  const c = getPyqCounts();
+
+  let sAns = 0, sSkip = 0, sStar = 0, sNotVis = 0;
+  sec.questions.forEach((q) => {
+    if (pyqRun.answers[q.id]) sAns++;
+    else if (pyqRun.visited[q.id]) sSkip++;
+    else sNotVis++;
+    if (pyqRun.marked[q.id]) sStar++;
+  });
+
+  const secTabs = isSectional
+    ? `<div class="drawer-friend-tabs">${pyqRun.sections
+        .map((s, idx) => {
+          const d = s.questions.filter((q) => pyqRun.answers[q.id]).length;
+          return `<button class="filter-pill ${idx === viewSecIdx ? "active" : ""}" onclick="openPyqPaletteDrawer(${idx})">${esc(s.name)} (${d}/${s.questions.length})</button>`;
+        })
+        .join("")}</div>`
+    : "";
+
+  const dots = sec.questions
+    .map((q, idx) => {
+      const st = getQStatusClass(pyqRun, q.id);
+      const isCur = pyqRun.screenMode === "runner" && viewSecIdx === pyqRun.activeSecIdx && idx === pyqRun.qIdx ? "current" : "";
+      return `<button class="q-dot ${st} ${isCur}" onclick="jumpPyqQ(${viewSecIdx}, ${idx})">${idx + 1}</button>`;
+    })
+    .join("");
+
+  document.getElementById("palette-content").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div>
+        <h3>${esc(sec.name)} — Question Map</h3>
+        <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
+      </div>
+      <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
+    </div>
+    ${secTabs}
+    <div class="legend-grid">
+      <div class="legend-item"><span class="leg-dot" style="background:var(--success)"></span> Answered (${sAns})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--danger)"></span> Skipped (${sSkip})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:var(--purple)"></span> ★ Starred (${sStar})</div>
+      <div class="legend-item"><span class="leg-dot" style="background:#f8fafc;border:1.5px solid #cbd5e1;"></span> Not Visited (${sNotVis})</div>
+    </div>
+    <div class="palette-grid">${dots}</div>
+    <div class="btn-row">
+      <button class="btn btn-warn btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openPyqQuickList('unattempted');">Skip (${c.unattempted})</button>
+      <button class="btn btn-purple btn-sm" style="flex:1;" onclick="closePaletteDrawer(); openPyqQuickList('marked');">★ Star (${c.marked})</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pyqRun.screenMode='summary'; renderPyqExamScreen();">Exam Summary & Submit</button>
+      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPyqExamEarly();">Exit Without Submit</button>
+    </div>`;
+
+  document.getElementById("palette-overlay").classList.remove("hidden");
+}
+
+function jumpPyqQ(secIdx, qIdx) {
+  pyqRun.secIndices[pyqRun.activeSecIdx] = pyqRun.qIdx;
+  pyqRun.activeSecIdx = secIdx;
+  pyqRun.qIdx = qIdx;
+  pyqRun.secIndices[secIdx] = qIdx;
+  pyqRun.screenMode = "runner";
+  closePaletteDrawer();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  renderPyqExamScreen();
+}
+
+function exitPyqExamEarly() {
+  if (!confirm("Bina submit kiye exam se bahar nikalna hai?")) return;
+  const meta = pyqActiveMeta;
+  stopPyqMode();
+  setExamChrome(false);
+  if (meta && meta.type === "full") openPyqFullMocksView(meta.examType);
+  else if (meta && meta.subject) openPyqSubjectView(meta.subject);
+  else switchTab("history");
+}
+
+async function finalizePyqExam(isAuto) {
+  pyqStopTimer();
+  if (!pyqActiveMeta || !pyqRun) return;
+
+  const meta = pyqActiveMeta;
+  const marksPerQ = meta.marksPerQ || 1;
+  const negMark = meta.negMark || 0;
+
+  let totalQ = 0, attempted = 0, correct = 0, wrong = 0, totalTimeSec = 0;
+  const sectionStats = [];
+
+  pyqRun.sections.forEach((sec) => {
+    let sTotal = sec.questions.length, sAtt = 0, sCor = 0, sWrg = 0, sTime = 0;
+    sec.questions.forEach((q) => {
+      const ch = pyqRun.answers[q.id];
+      const t = pyqRun.qTimes[q.id] || 0;
+      sTime += t;
+      if (ch) {
+        sAtt++;
+        if (ch === q.correct) sCor++;
+        else sWrg++;
+      }
+    });
+    const sMax = round2(sTotal * marksPerQ);
+    const sMarks = round2(sCor * marksPerQ - sWrg * negMark);
+    sectionStats.push({
+      name: sec.name,
+      total: sTotal,
+      attempted: sAtt,
+      correct: sCor,
+      wrong: sWrg,
+      skipped: sTotal - sAtt,
+      marks: sMarks,
+      maxMarks: sMax,
+      percent: sMax > 0 ? round2((sMarks / sMax) * 100) : 0,
+      accuracy: sAtt > 0 ? Math.round((sCor / sAtt) * 100) : 0,
+      timeSec: sTime
+    });
+    totalQ += sTotal;
+    attempted += sAtt;
+    correct += sCor;
+    wrong += sWrg;
+    totalTimeSec += sTime;
+  });
+
+  const maxMarks = round2(totalQ * marksPerQ);
+  const marks = round2(correct * marksPerQ - wrong * negMark);
+  const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
+  const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
+
+  recordDailyPracticeProgress(attempted);
+
+  // Agar sirf "Retry Wrong Only" mini-practice thi, official record overwrite mat karo!
+  if (pyqRun.isWrongRetry) {
+    const retrySnapshot = {
+      meta,
+      totalQ,
+      attempted,
+      correct,
+      wrong,
+      skipped: totalQ - attempted,
+      accuracy,
+      wrongIds: pyqRun.sections[0].questions
+        .filter((q) => pyqRun.answers[q.id] && pyqRun.answers[q.id] !== q.correct)
+        .map((q) => q.id)
+    };
+    stopPyqMode();
+    pyqViewActive = true;
+    setExamChrome(false);
+    haptic(25);
+    renderPyqWrongRetrySummary(retrySnapshot);
+    return;
+  }
+
+  const prev = pyqIndexCache.attempts[meta.id];
+  const prevHistory = prev && Array.isArray(prev.history) ? prev.history : [];
+  const nextHistory = [
+    ...prevHistory.slice(-9),
+    { percent, marks, maxMarks, accuracy, correct, wrong, date: Date.now() }
+  ];
+
+  const attemptDoc = {
+    pyqId: meta.id,
+    type: meta.type,
+    subject: meta.subject || "",
+    examType: meta.examType || "",
+    title: meta.title,
+    attemptCount: (prev ? prev.attemptCount || 0 : 0) + 1,
+    firstPercent: prev && typeof prev.firstPercent === "number" ? prev.firstPercent : percent,
+    bestPercent: prev && typeof prev.bestPercent === "number" ? Math.max(prev.bestPercent, percent) : percent,
+    lastSubmittedAt: Date.now(),
+    history: nextHistory,
+    lastAttempt: {
+      startedAt: pyqRun.startedAt,
+      submittedAt: Date.now(),
+      answers: pyqRun.answers,
+      marked: pyqRun.marked,
+      qTimes: pyqRun.qTimes,
+      result: {
+        totalQ,
+        attempted,
+        correct,
+        wrong,
+        skipped: totalQ - attempted,
+        marks,
+        maxMarks,
+        percent,
+        accuracy,
+        totalTimeSec,
+        sectionStats
+      }
+    }
+  };
+
+  setLoading(true, "Saving private PYQ result...");
+  try {
+    await fs
+      .collection("personal")
+      .doc(currentUser.id)
+      .collection("pyqAttempts")
+      .doc(meta.id)
+      .set(attemptDoc);
+
+    pyqIndexCache.attempts[meta.id] = attemptDoc;
+    const targetId = meta.id;
+    stopPyqMode();
+    setExamChrome(false);
+    haptic(25);
+    showToast(isAuto ? "Time up! Private PYQ submit ho gaya." : "Private PYQ result save ho gaya!", "success");
+    await openPyqReview(targetId);
+  } catch (err) {
+    console.error(err);
+    showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPyqWrongRetrySummary(snap) {
+  document.getElementById("main-view").innerHTML = `
+    <div class="card hero-result-card anim-in">
+      <h3>🔁 Wrong Questions Retry Complete!</h3>
+      <div class="hero-sub">${esc(snap.meta.title)} (Official score unchanged)</div>
+      <div class="stat-grid-3" style="margin-top:14px;">
+        <div class="stat-box"><div class="stat-val">${snap.totalQ}</div><div class="stat-lbl">Retried Qs</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#34d399">${snap.correct}</div><div class="stat-lbl">Now Right</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#fb7185">${snap.wrong}</div><div class="stat-lbl">Still Wrong</div></div>
+      </div>
+      <div class="btn-row" style="margin-top:14px;">
+        ${
+          snap.wrongIds.length
+            ? `<button class="btn btn-warn btn-full" onclick="startPyqExam('${snap.meta.id}', { wrongOnlyIds: ${JSON.stringify(snap.wrongIds)} })">🔁 Baaki ${snap.wrongIds.length} Galat Phir Se Try Karo</button>`
+            : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Sabhi purani galtiyan 100% clear ho gayin!</div>`
+        }
+        <button class="btn btn-outline btn-full" onclick="openPyqReview('${snap.meta.id}')">&larr; Back to Full Analysis</button>
+      </div>
+    </div>`;
+}
+
+/* =========================================================
+   5. PYQ RESULT & ANALYSIS (SECTIONAL + TIME-KILLER + RETRY)
+========================================================= */
+async function openPyqReview(pyqId) {
+  haptic(10);
+  setLoading(true, "Loading private analysis...");
+  try {
+    await loadPyqIndex(false);
+    await fetchPyqQuestions(pyqId);
+    pyqViewActive = true;
+    pyqReviewId = pyqId;
+    pyqReviewSectionFilter = "all";
+    pyqReviewStatusFilter = "all";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    renderPyqReviewScreen();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPyqReviewScreen() {
+  const meta = pyqIndexCache.metas.find((m) => m.id === pyqReviewId);
+  const attDoc = pyqIndexCache.attempts[pyqReviewId];
+  const questions = pyqBankCache[pyqReviewId] || [];
+
+  if (!meta || !attDoc || !attDoc.lastAttempt || !attDoc.lastAttempt.result) {
+    return switchTab("history");
+  }
+
+  const att = attDoc.lastAttempt;
+  const r = att.result;
+  const answers = att.answers || {};
+  const markedMap = att.marked || {};
+  const qTimes = att.qTimes || {};
+
+  const isFull = meta.type === "full" && Array.isArray(r.sectionStats) && r.sectionStats.length > 1;
+  const backAction =
+    meta.type === "full"
+      ? `openPyqFullMocksView('${escJs(meta.examType || "all")}')`
+      : `openPyqSubjectView('${escJs(meta.subject)}')`;
+
+  const wrongIds = questions
+    .filter((q) => answers[q.id] && answers[q.id] !== q.correct)
+    .map((q) => q.id);
+
+  // Time-Killer Questions (Slowest Wrong or Skipped with >= 15s)
+  const timeKillers = questions
+    .map((q, idx) => {
+      const ch = answers[q.id] || null;
+      const status = !ch ? "skipped" : ch === q.correct ? "correct" : "wrong";
+      return { q, idx, status, sec: qTimes[q.id] || 0 };
+    })
+    .filter((x) => x.status !== "correct" && x.sec >= 15)
+    .sort((a, b) => b.sec - a.sec)
+    .slice(0, 4);
+
+  const timeKillerHtml = timeKillers.length
+    ? `<div class="card anim-in" style="border-color:#fecdd3;background:#fffafb;">
+         <div class="section-title" style="margin-top:0;color:#be123c;">🐢 Time-Killer Alert (Sabse Zyada Time Laga & Galat/Skip)</div>
+         ${timeKillers
+           .map(
+             (tk) => `
+             <div class="solver-row solver-wrong-row" style="margin-bottom:6px;">
+               <div style="min-width:0;flex:1;">
+                 <div style="font-size:12px;font-weight:800;color:#be123c;">
+                   Q${tk.idx + 1}${tk.q.section ? ` (${esc(tk.q.section)})` : ""} • ${tk.status === "wrong" ? "Wrong" : "Skipped"}
+                 </div>
+                 <div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(tk.q.text)}</div>
+               </div>
+               <span class="q-meta-pill" style="background:#ffe4e6;color:#be123c;border-color:#fda4af;flex-shrink:0;">⏱ ${formatQTime(tk.sec)}</span>
+             </div>`
+           )
+           .join("")}
+       </div>`
+    : "";
+
+  // Active stats (Overall or Selected Section)
+  let viewStats = {
+    label: `Attempts: ${attDoc.attemptCount} • 1st: ${attDoc.firstPercent}% → Best: ${attDoc.bestPercent}%`,
+    totalQ: r.totalQ,
+    attempted: r.attempted,
+    correct: r.correct,
+    wrong: r.wrong,
+    skipped: r.skipped,
+    marks: r.marks,
+    maxMarks: r.maxMarks,
+    percent: r.percent,
+    accuracy: r.accuracy,
+    timeSec: r.totalTimeSec || 0
+  };
+
+  if (isFull && pyqReviewSectionFilter !== "all") {
+    const foundSec = r.sectionStats.find((s) => s.name === pyqReviewSectionFilter);
+    if (foundSec) {
+      viewStats = {
+        label: `Section: ${foundSec.name} • ⏱ ${formatQTime(foundSec.timeSec)}`,
+        totalQ: foundSec.total,
+        attempted: foundSec.attempted,
+        correct: foundSec.correct,
+        wrong: foundSec.wrong,
+        skipped: foundSec.skipped,
+        marks: foundSec.marks,
+        maxMarks: foundSec.maxMarks,
+        percent: foundSec.percent,
+        accuracy: foundSec.accuracy,
+        timeSec: foundSec.timeSec
+      };
+    }
+  }
+
+  const scopeStarCount = questions.filter((q) => {
+    if (isFull && pyqReviewSectionFilter !== "all" && (q.section || "General") !== pyqReviewSectionFilter) return false;
+    return Boolean(markedMap[q.id]);
+  }).length;
+
+  const avgSec = viewStats.totalQ > 0 && viewStats.timeSec > 0 ? Math.round(viewStats.timeSec / viewStats.totalQ) : 0;
+  const clampedPct = Math.max(0, Math.min(100, viewStats.percent));
+  const ringC = 213.63;
+  const ringOffset = ringC - (ringC * clampedPct) / 100;
+
+  const sectionBreakdownHtml = isFull
+    ? `<div class="section-title">Section-Wise Score & Time</div>
+       <div class="result-switcher">
+         <button class="filter-pill ${pyqReviewSectionFilter === "all" ? "active" : ""}" onclick="pyqReviewSectionFilter='all'; renderPyqReviewScreen();">Overall (${r.totalQ})</button>
+         ${r.sectionStats
+           .map((s) => `<button class="filter-pill ${pyqReviewSectionFilter === s.name ? "active" : ""}" onclick="pyqReviewSectionFilter='${escJs(s.name)}'; renderPyqReviewScreen();">${esc(s.name)} (${s.correct}/${s.total})</button>`)
+           .join("")}
+       </div>
+       ${r.sectionStats
+         .map((s) => {
+           const activeCls = pyqReviewSectionFilter === s.name ? "active-author" : "";
+           return `
+             <div class="breakdown-card ${activeCls}" onclick="pyqReviewSectionFilter='${escJs(s.name)}'; renderPyqReviewScreen();">
+               <div>
+                 <strong>${esc(s.name)}</strong> <span class="muted" style="font-size:11.5px;">• ⏱ ${formatQTime(s.timeSec)}</span>
+                 <div class="muted" style="font-size:12px;">
+                   Right: <b style="color:var(--success)">${s.correct}</b> • Wrong: <b style="color:var(--danger)">${s.wrong}</b> • Skip: <b style="color:var(--warn)">${s.skipped}</b> • Acc: <b>${s.accuracy}%</b>
+                 </div>
+               </div>
+               <div style="text-align:right;flex-shrink:0;">
+                 <div style="font-weight:800;color:var(--primary);">${s.marks}/${s.maxMarks}</div>
+                 <div style="font-size:11px;color:var(--muted);font-weight:700;">${s.percent}%</div>
+               </div>
+             </div>`;
+         })
+         .join("")}`
+    : "";
+
+  const statusPills = [
+    { k: "all", lbl: `All (${viewStats.totalQ})` },
+    { k: "correct", lbl: `Sahi (${viewStats.correct})` },
+    { k: "wrong", lbl: `Galat (${viewStats.wrong})` },
+    { k: "skipped", lbl: `Skip (${viewStats.skipped})` },
+    { k: "starred", lbl: `★ Star (${scopeStarCount})` }
+  ]
+    .map((s) => `<button class="filter-pill ${pyqReviewStatusFilter === s.k ? "active" : ""}" onclick="pyqReviewStatusFilter='${s.k}'; renderPyqReviewScreen();">${s.lbl}</button>`)
+    .join("");
+
+  const qCards = [];
+  questions.forEach((q, idx) => {
+    if (isFull && pyqReviewSectionFilter !== "all" && (q.section || "General") !== pyqReviewSectionFilter) return;
+    const chosen = answers[q.id] || null;
+    const isStar = Boolean(markedMap[q.id]);
+    const status = !chosen ? "skipped" : chosen === q.correct ? "correct" : "wrong";
+
+    if (pyqReviewStatusFilter === "starred") {
+      if (!isStar) return;
+    } else if (pyqReviewStatusFilter !== "all" && pyqReviewStatusFilter !== status) {
+      return;
+    }
+
+    const badgeMap = {
+      correct: `<span class="badge badge-live">Right (+${meta.marksPerQ})</span>`,
+      wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (-${meta.negMark})</span>`,
+      skipped: `<span class="badge badge-skip">Skipped (0)</span>`
+    };
+
+    const optsHtml = ["A", "B", "C", "D"]
+      .map((k) => {
+        let cls = "option-btn";
+        if (k === q.correct) cls += " opt-correct";
+        else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
+        return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}</span></div>`;
+      })
+      .join("");
+
+    qCards.push(`
+      <div class="card anim-in">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+            <span class="q-num-badge">Q${idx + 1}</span>
+            ${q.section ? `<span class="badge badge-completed">${esc(q.section)}</span>` : ""}
+            ${q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
+            ${qTimes[q.id] ? `<span class="q-meta-pill pill-my-time">⏱ ${formatQTime(qTimes[q.id])}</span>` : ""}
+            ${isStar ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);">★ Starred</span>` : ""}
+          </div>
+          ${badgeMap[status]}
+        </div>
+        <div class="q-text" style="font-size:15.5px;margin-bottom:10px;">${esc(q.text)}</div>
+        ${optsHtml}
+        ${!chosen ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>` : ""}
+        ${q.explanation ? `<div class="exp-box"><b>💡 Solution / Trick:</b> ${esc(q.explanation)}</div>` : ""}
+      </div>`);
+  });
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="${backAction}">&larr; Back</button>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm btn-outline" onclick="openPyqReadMode('${meta.id}')">📖 Read</button>
+        <button class="btn btn-sm btn-success" onclick="startPyqExam('${meta.id}')">🔄 Re-Attempt</button>
+      </div>
+    </div>
+
+    <div class="card hero-result-card anim-in">
+      <div class="hero-top">
+        <div>
+          <h3 style="font-size:17px;">${esc(meta.title)}</h3>
+          <div class="hero-sub">🔒 Private PYQ • ${esc(meta.type === "full" ? meta.examType : meta.subject)}</div>
+          <div class="scope-pill">${esc(viewStats.label)}</div>
+        </div>
+        <div class="score-ring-wrap">
+          <svg class="score-ring-svg" viewBox="0 0 84 84">
+            <defs>
+              <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="50%" stop-color="#818cf8" />
+                <stop offset="100%" stop-color="#34d399" />
+              </linearGradient>
+            </defs>
+            <circle class="ring-bg" cx="42" cy="42" r="34"></circle>
+            <circle class="ring-fg" cx="42" cy="42" r="34" stroke-dasharray="${ringC}" stroke-dashoffset="${ringOffset}"></circle>
+          </svg>
+          <div class="ring-text">
+            <span class="ring-pct">${viewStats.percent}%</span>
+            <span class="ring-lbl">Score</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="stat-grid-3">
+        <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${viewStats.marks}/${viewStats.maxMarks}</div><div class="stat-lbl">Marks</div></div>
+        <div class="stat-box"><div class="stat-val">${viewStats.attempted}/${viewStats.totalQ}</div><div class="stat-lbl">Attempted</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${viewStats.accuracy}%</div><div class="stat-lbl">Accuracy</div></div>
+        <div class="stat-box clickable ${pyqReviewStatusFilter === "all" ? "active-stat" : ""}" onclick="pyqReviewStatusFilter='all'; renderPyqReviewScreen();"><div class="stat-val">${viewStats.totalQ}</div><div class="stat-lbl">Total Qs</div></div>
+        <div class="stat-box clickable ${pyqReviewStatusFilter === "correct" ? "active-stat" : ""}" onclick="pyqReviewStatusFilter='correct'; renderPyqReviewScreen();"><div class="stat-val" style="color:#34d399">${viewStats.correct}</div><div class="stat-lbl">Right</div></div>
+        <div class="stat-box clickable ${pyqReviewStatusFilter === "wrong" ? "active-stat" : ""}" onclick="pyqReviewStatusFilter='wrong'; renderPyqReviewScreen();"><div class="stat-val" style="color:#fb7185">${viewStats.wrong}</div><div class="stat-lbl">Wrong</div></div>
+        <div class="stat-box clickable ${pyqReviewStatusFilter === "skipped" ? "active-stat" : ""}" onclick="pyqReviewStatusFilter='skipped'; renderPyqReviewScreen();"><div class="stat-val" style="color:#fbbf24">${viewStats.skipped}</div><div class="stat-lbl">Skipped</div></div>
+        <div class="stat-box clickable ${pyqReviewStatusFilter === "starred" ? "active-stat" : ""}" onclick="pyqReviewStatusFilter='starred'; renderPyqReviewScreen();"><div class="stat-val" style="color:#c084fc">★ ${scopeStarCount}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgSec ? formatQTime(avgSec) : "--"}</div><div class="stat-lbl">Avg Time/Q</div></div>
+      </div>
+
+      ${
+        wrongIds.length
+          ? `<button class="btn btn-warn btn-full" style="margin-top:12px;" onclick='startPyqExam("${meta.id}", { wrongOnlyIds: ${JSON.stringify(wrongIds)} })'>
+               🔁 Sirf ${wrongIds.length} Galat Sawal Dobara Do (Smart Retry)
+             </button>`
+          : ""
+      }
+    </div>
+
+    ${sectionBreakdownHtml}
+    ${timeKillerHtml}
+
+    <div class="section-title">Question-by-Question Review</div>
+    <div class="filter-bar">${statusPills}</div>
+    ${qCards.length ? qCards.join("") : `<div class="card muted anim-in">Is filter me koi question nahi hai.</div>`}
+  `;
+}
+
+/* =========================================================
+   6. QUICK READ MODE (BINA TIMER FAST REVISION)
+========================================================= */
+async function openPyqReadMode(pyqId) {
+  haptic(10);
+  setLoading(true, "Loading Read Mode...");
+  try {
+    await loadPyqIndex(false);
+    const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
+    const qs = await fetchPyqQuestions(pyqId);
+    if (!meta || !qs.length) {
+      showToast("Questions load nahi hue.", "warn");
+      return;
+    }
+    pyqViewActive = true;
+    pyqReadState = { meta, questions: qs, showAnswers: true, secFilter: "all" };
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    renderPyqReadMode();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function renderPyqReadMode() {
+  if (!pyqReadState) return switchTab("history");
+  const { meta, questions, showAnswers, secFilter } = pyqReadState;
+  const backAction =
+    meta.type === "full"
+      ? `openPyqFullMocksView('${escJs(meta.examType || "all")}')`
+      : `openPyqSubjectView('${escJs(meta.subject)}')`;
+
+  const secs = Array.from(new Set(questions.map((q) => q.section).filter(Boolean)));
+  const filtered = questions.filter((q) => secFilter === "all" || q.section === secFilter);
+
+  const secBar = secs.length > 1
+    ? `<div class="result-switcher">
+         <button class="filter-pill ${secFilter === "all" ? "active" : ""}" onclick="pyqReadState.secFilter='all'; renderPyqReadMode();">All (${questions.length})</button>
+         ${secs.map((s) => `<button class="filter-pill ${secFilter === s ? "active" : ""}" onclick="pyqReadState.secFilter='${escJs(s)}'; renderPyqReadMode();">${esc(s)}</button>`).join("")}
+       </div>`
+    : "";
+
+  const cards = filtered
+    .map(
+      (q, i) => `
+      <div class="card anim-in" style="padding:14px;">
+        <div class="card-header" style="margin-bottom:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="q-num-badge">Q${i + 1}</span>
+            ${q.section ? `<span class="badge badge-completed">${esc(q.section)}</span>` : ""}
+            ${q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
+          </div>
+        </div>
+        <div class="q-text" style="font-size:14.5px;margin-bottom:8px;">${esc(q.text)}</div>
+        ${
+          showAnswers
+            ? `<div class="vault-ans-box" style="margin-top:4px;">
+                 <div><b>✓ Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
+                 ${q.explanation ? `<div style="margin-top:4px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
+               </div>`
+            : `<div class="meta-row" style="margin:0;">
+                 <span><b>A:</b> ${esc(q.options.A)}</span>
+                 <span><b>B:</b> ${esc(q.options.B)}</span>
+                 <span><b>C:</b> ${esc(q.options.C)}</span>
+                 <span><b>D:</b> ${esc(q.options.D)}</span>
+               </div>`
+        }
+      </div>`
+    )
+    .join("");
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="${backAction}">&larr; Back</button>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm ${showAnswers ? "btn-primary" : "btn-outline"}" onclick="pyqReadState.showAnswers=!pyqReadState.showAnswers; renderPyqReadMode();">
+          ${showAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
+        </button>
+        <button class="btn btn-sm btn-success" onclick="startPyqExam('${meta.id}')">▶ Start Exam</button>
+      </div>
+    </div>
+
+    <div class="card anim-in" style="padding:14px;">
+      <h3>📖 ${esc(meta.title)}</h3>
+      <div class="muted" style="font-size:12px;">Quick Read Revision Mode • ${filtered.length} Questions</div>
+    </div>
+
+    ${secBar}
+    ${cards}
+  `;
+}
+
+/* =========================================================
+   7. ADMIN PYQ UPLOAD STUDIO (JSON FILE + BULK + AI + MANUAL)
+========================================================= */
+async function openPyqUploadStudio(type = "chapter", editId = null, presetSubject = null) {
+  if (!currentUser || currentUser.role !== "admin") {
+    showToast("Sirf Admin PYQ upload kar sakta hai.", "warn");
+    return;
+  }
+
+  stopAllTimers();
+  pyqStopTimer();
+  setExamChrome(false);
+  pyqViewActive = true;
+  pyqStudioFiles = [];
+
+  if (editId) {
+    setLoading(true, "Loading PYQ for editing...");
+    try {
+      await loadPyqIndex(false);
+      const meta = pyqIndexCache.metas.find((m) => m.id === editId);
+      const qs = await fetchPyqQuestions(editId, true);
+      if (!meta) {
+        showToast("PYQ nahi mila.", "warn");
+        return;
+      }
+      const sections =
+        meta.type === "full" && meta.sectionsMeta && meta.sectionsMeta.length
+          ? meta.sectionsMeta.map((s) => s.name)
+          : getExamGroupMeta(meta.examType || "Group D").defaultSections.slice();
+
+      pyqStudio = {
+        id: meta.id,
+        isEdit: true,
+        type: meta.type,
+        subject: meta.subject || "Polity",
+        examType: meta.examType || "Group D",
+        title: meta.title || "",
+        examTag: meta.examTag || "",
+        timeMin: meta.timeMin || (meta.type === "full" ? 90 : 20),
+        marksPerQ: meta.marksPerQ || 1,
+        negMark: meta.negMark !== undefined ? meta.negMark : 0.33,
+        sections,
+        activeSection: sections[0] || "General",
+        inputTab: "json",
+        questions: qs.map((q) => ({ ...q }))
+      };
+    } finally {
+      setLoading(false);
+    }
+  } else {
+    const isFull = type === "full";
+    const defExam = "Group D";
+    const defSecs = getExamGroupMeta(defExam).defaultSections.slice();
+    pyqStudio = {
+      id: uid("pyq"),
+      isEdit: false,
+      type: isFull ? "full" : "chapter",
+      subject: presetSubject || "Polity",
+      examType: defExam,
+      title: "",
+      examTag: isFull ? "" : "NTPC / SSC PYQ",
+      timeMin: isFull ? 90 : 20,
+      marksPerQ: 1,
+      negMark: isFull ? 0.33 : 0.25,
+      sections: defSecs,
+      activeSection: defSecs[0],
+      inputTab: "json", // 'json' | 'bulk' | 'ai' | 'manual'
+      questions: []
+    };
+  }
+
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderPyqUploadStudio();
+}
+
+function syncPyqStudioFormFields() {
+  if (!pyqStudio) return;
+  const g = (id) => document.getElementById(id);
+  if (g("ps-title")) pyqStudio.title = g("ps-title").value.trim();
+  if (g("ps-exam-tag")) pyqStudio.examTag = g("ps-exam-tag").value.trim();
+  if (g("ps-subject")) pyqStudio.subject = g("ps-subject").value;
+  if (g("ps-exam-type")) pyqStudio.examType = g("ps-exam-type").value;
+  if (g("ps-time")) pyqStudio.timeMin = Math.max(1, parseInt(g("ps-time").value, 10) || 20);
+  if (g("ps-marks")) pyqStudio.marksPerQ = parseFloat(g("ps-marks").value) || 1;
+  if (g("ps-neg")) pyqStudio.negMark = parseFloat(g("ps-neg").value) || 0;
+}
+
+function switchPyqStudioType(newType) {
+  syncPyqStudioFormFields();
+  pyqStudio.type = newType;
+  if (newType === "full") {
+    pyqStudio.timeMin = 90;
+    pyqStudio.negMark = 0.33;
+    pyqStudio.sections = getExamGroupMeta(pyqStudio.examType).defaultSections.slice();
+    pyqStudio.activeSection = pyqStudio.sections[0];
+  } else {
+    pyqStudio.timeMin = 20;
+    pyqStudio.negMark = 0.25;
+  }
+  renderPyqUploadStudio();
+}
+
+function onPyqStudioExamTypeChange(val) {
+  syncPyqStudioFormFields();
+  pyqStudio.examType = val;
+  pyqStudio.sections = getExamGroupMeta(val).defaultSections.slice();
+  pyqStudio.activeSection = pyqStudio.sections[0];
+  renderPyqUploadStudio();
+}
+
+function applyCustomPyqSections() {
+  syncPyqStudioFormFields();
+  const inp = document.getElementById("ps-custom-secs");
+  if (!inp) return;
+  const list = inp.value
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (!list.length) {
+    showToast("Kam se kam 1 section naam likho.", "warn");
+    return;
+  }
+  pyqStudio.sections = Array.from(new Set(list));
+  if (!pyqStudio.sections.includes(pyqStudio.activeSection)) {
+    pyqStudio.activeSection = pyqStudio.sections[0];
+  }
+  showToast(`Sections set: ${pyqStudio.sections.join(", ")}`, "success");
+  renderPyqUploadStudio();
+}
+
+function renderPyqUploadStudio() {
+  if (!pyqStudio) return switchTab("create");
+  const isFull = pyqStudio.type === "full";
+
+  const secSelectorHtml = isFull
+    ? `<div class="card anim-in" style="padding:13px;">
+         <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Active Section Chuno (Naye Qs isi section me judenge)</div>
+         <div class="filter-bar" style="margin:0 0 8px;">
+           ${pyqStudio.sections
+             .map((s) => {
+               const cnt = pyqStudio.questions.filter((q) => (q.section || pyqStudio.sections[0]) === s).length;
+               return `<button type="button" class="filter-pill ${pyqStudio.activeSection === s ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.activeSection='${escJs(s)}'; renderPyqUploadStudio();">${esc(s)} (${cnt})</button>`;
+             })
+             .join("")}
+         </div>
+         <div style="display:flex;gap:6px;">
+           <input type="text" id="ps-custom-secs" style="font-size:12.5px;padding:7px 10px;" value="${esc(pyqStudio.sections.join(", "))}" placeholder="Maths, Science, Reasoning, GK" />
+           <button type="button" class="btn btn-sm btn-outline" onclick="applyCustomPyqSections()">Set</button>
+         </div>
+       </div>`
+    : "";
+
+  const tabHtml = `
+    <div class="filter-bar" style="margin-bottom:10px;">
+      <button type="button" class="filter-pill ${pyqStudio.inputTab === "json" ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.inputTab='json'; renderPyqUploadStudio();">📁 JSON Upload</button>
+      <button type="button" class="filter-pill ${pyqStudio.inputTab === "bulk" ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.inputTab='bulk'; renderPyqUploadStudio();">📋 Bulk Paste</button>
+      <button type="button" class="filter-pill ${pyqStudio.inputTab === "ai" ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.inputTab='ai'; renderPyqUploadStudio();">📸 Photo → AI</button>
+      <button type="button" class="filter-pill ${pyqStudio.inputTab === "manual" ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.inputTab='manual'; renderPyqUploadStudio();">✍️ Manual</button>
+    </div>`;
+
+  let uploaderBody = "";
+  if (pyqStudio.inputTab === "json") {
+    uploaderBody = `
+      <p class="muted" style="font-size:12px;margin-bottom:8px;">
+        Ek hi click me 50–500 questions wali <b>.json</b> file upload karo ya JSON text neeche paste karo.${isFull ? ` (Agar JSON me <code>section</code> nahi likha, to sab <b>${esc(pyqStudio.activeSection)}</b> me add honge.)` : ""}
+      </p>
+      <div class="btn-row" style="margin:0 0 10px;">
+        <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
+          📁 Select .json File
+          <input type="file" accept=".json,application/json,text/plain" class="hidden" onchange="handlePyqJsonFilePicked(this)" />
+        </label>
+        <button type="button" class="btn btn-outline btn-sm" onclick="copyPyqJsonTemplate()">📋 Copy Format</button>
+      </div>
+      <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='[{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"...","examTag":"NTPC 2022"}]'></textarea>
+      <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ JSON Se Questions Add Karo</button>`;
+  } else if (pyqStudio.inputTab === "bulk") {
+    uploaderBody = `
+      <p class="muted" style="font-size:12px;margin-bottom:8px;">
+        Numbered MCQs (1. Q... A) B) C) D) Ans: B) yahan paste karo — ${isFull ? `sab <b>${esc(pyqStudio.activeSection)}</b> me judenge.` : "seedha is chapter me jud jayenge."}
+      </p>
+      <textarea id="ps-bulk-paste" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B"></textarea>
+      <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Bulk Paste Se Add Karo</button>`;
+  } else if (pyqStudio.inputTab === "ai") {
+    uploaderBody = `
+      <label class="ai-upload-zone" for="ps-ai-files">
+        <div style="font-size:20px;">📷</div>
+        <div style="font-weight:800;font-size:13px;color:var(--navy);">PYQ Book / Notes ke 1–4 Pages Chuno</div>
+        <div class="muted" style="font-size:11.5px;">AI photo se saare printed MCQs seedha nikaal dega</div>
+        <input type="file" id="ps-ai-files" accept="image/*" multiple class="hidden" onchange="handlePyqStudioAiFiles(this)" />
+      </label>
+      <div id="ps-ai-thumbs" class="ai-thumb-grid"></div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>AI Mode</label>
+          <select id="ps-ai-mode">
+            <option value="extract" selected>🎯 PYQ Extractor (Printed MCQs)</option>
+            <option value="generate">📖 Book Notes Se 25 MCQs Banao</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Language</label>
+          <select id="ps-ai-lang">
+            <option value="Hindi">Hindi (Devanagari)</option>
+            <option value="English">English (Pure)</option>
+            <option value="Same as photo">Same as Photo</option>
+          </select>
+        </div>
+      </div>
+      <div id="ps-ai-status" class="hidden" style="margin-bottom:8px;"></div>
+      <button type="button" id="btn-ps-ai-run" class="btn btn-ai-magic btn-sm btn-full" onclick="runPyqStudioAiImport()">✨ Photo Se PYQs Add Karo</button>`;
+  } else {
+    uploaderBody = `
+      <div class="form-group">
+        <label>Question Text</label>
+        <textarea id="ps-m-text" style="min-height:70px;" placeholder="Question likho..."></textarea>
+      </div>
+      <div class="grid-2">
+        <div class="form-group"><label>Option A</label><input type="text" id="ps-m-a" /></div>
+        <div class="form-group"><label>Option B</label><input type="text" id="ps-m-b" /></div>
+        <div class="form-group"><label>Option C</label><input type="text" id="ps-m-c" /></div>
+        <div class="form-group"><label>Option D</label><input type="text" id="ps-m-d" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Correct Option</label>
+          <select id="ps-m-ans"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option></select>
+        </div>
+        <div class="form-group">
+          <label>Exam Year Tag (Optional)</label>
+          <input type="text" id="ps-m-tag" placeholder="Jaise: NTPC 2022" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Short Trick / Solution (Optional)</label>
+        <input type="text" id="ps-m-exp" placeholder="1-line explanation..." />
+      </div>
+      <button type="button" class="btn btn-primary btn-sm btn-full" onclick="addPyqManualQuestion()">+ Add Question</button>`;
+  }
+
+  const visibleQs = isFull
+    ? pyqStudio.questions
+        .map((q, idx) => ({ q, idx }))
+        .filter((x) => (x.q.section || pyqStudio.sections[0]) === pyqStudio.activeSection)
+    : pyqStudio.questions.map((q, idx) => ({ q, idx }));
+
+  const qListHtml = visibleQs.length
+    ? visibleQs
+        .slice(-30)
+        .reverse()
+        .map(
+          ({ q, idx }) => `
+          <div class="card" style="padding:11px;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+              <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
+              <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;">
+              A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
+            </div>
+          </div>`
+        )
+        .join("")
+    : `<div class="card muted" style="font-size:12.5px;">Abhi ${isFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : "is chapter"} me koi question add nahi hua hai.</div>`;
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="exitPyqUploadStudio()">&larr; Back</button>
+      <button class="btn btn-sm btn-success" onclick="publishPyqStudio()">☁️ Save & Publish (${pyqStudio.questions.length} Qs)</button>
+    </div>
+
+    <div class="card anim-in">
+      <div class="section-title" style="margin-top:0;">🛠️ ${pyqStudio.isEdit ? "Edit PYQ" : "Admin PYQ Upload Studio"}</div>
+
+      ${
+        !pyqStudio.isEdit
+          ? `<div class="mode-toggle-grid">
+               <button type="button" class="mode-toggle-btn ${!isFull ? "active" : ""}" onclick="switchPyqStudioType('chapter')">
+                 <div class="mode-toggle-title">📚 Chapter-Wise PYQ</div>
+                 <div class="mode-toggle-sub">Subject Folder me chapter save hoga</div>
+               </button>
+               <button type="button" class="mode-toggle-btn ${isFull ? "active" : ""}" onclick="switchPyqStudioType('full')">
+                 <div class="mode-toggle-title">🎯 Full PYQ Mock</div>
+                 <div class="mode-toggle-sub">NTPC/Group D/SSC Sectional Set</div>
+               </button>
+             </div>`
+          : ""
+      }
+
+      <div class="grid-2">
+        ${
+          isFull
+            ? `<div class="form-group">
+                 <label>Exam Category</label>
+                 <select id="ps-exam-type" onchange="onPyqStudioExamTypeChange(this.value)">
+                   ${PYQ_EXAM_GROUPS.map((eg) => `<option value="${esc(eg.key)}" ${pyqStudio.examType === eg.key ? "selected" : ""}>${eg.icon} ${esc(eg.key)}</option>`).join("")}
+                 </select>
+               </div>`
+            : `<div class="form-group">
+                 <label>Subject Folder</label>
+                 <select id="ps-subject">
+                   ${PYQ_SUBJECT_LIST.map((s) => `<option value="${esc(s.key)}" ${pyqStudio.subject === s.key ? "selected" : ""}>${s.icon} ${esc(s.key)}</option>`).join("")}
+                 </select>
+               </div>`
+        }
+        <div class="form-group">
+          <label>${isFull ? "Set Name" : "Chapter Name"}</label>
+          <input type="text" id="ps-title" value="${esc(pyqStudio.title)}" placeholder="${isFull ? "Jaise: Group D - Set 1 (2022)" : "Jaise: Samvidhan Sabha (PYQ)"}" />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Exam Tag / Source</label>
+          <input type="text" id="ps-exam-tag" value="${esc(pyqStudio.examTag)}" placeholder="${isFull ? "Jaise: 17 Aug Shift-1" : "Jaise: NTPC / SSC / Group D"}" />
+        </div>
+        <div class="form-group">
+          <label>Time (Minutes)</label>
+          <input type="number" id="ps-time" value="${pyqStudio.timeMin}" min="1" max="240" />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Marks / Question</label>
+          <input type="number" id="ps-marks" value="${pyqStudio.marksPerQ}" step="0.5" min="0.5" />
+        </div>
+        <div class="form-group">
+          <label>Negative Marking</label>
+          <select id="ps-neg">
+            <option value="0" ${pyqStudio.negMark == 0 ? "selected" : ""}>No Negative (0)</option>
+            <option value="0.25" ${pyqStudio.negMark == 0.25 ? "selected" : ""}>1/4 (-0.25)</option>
+            <option value="0.33" ${pyqStudio.negMark == 0.33 ? "selected" : ""}>1/3 (-0.33)</option>
+            <option value="0.5" ${pyqStudio.negMark == 0.5 ? "selected" : ""}>1/2 (-0.50)</option>
+            <option value="1" ${pyqStudio.negMark == 1 ? "selected" : ""}>Full (-1.00)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    ${secSelectorHtml}
+
+    <div class="card anim-in">
+      <div class="section-title" style="margin-top:0;">Add Questions ${isFull ? `→ ${esc(pyqStudio.activeSection)}` : ""}</div>
+      ${tabHtml}
+      ${uploaderBody}
+    </div>
+
+    <div class="section-title">
+      <span>Added Questions (${visibleQs.length}${isFull ? ` in ${esc(pyqStudio.activeSection)}` : ""} • Total ${pyqStudio.questions.length})</span>
+      ${pyqStudio.questions.length ? `<button type="button" class="btn btn-sm btn-success" onclick="publishPyqStudio()">☁️ Save & Publish</button>` : ""}
+    </div>
+    ${qListHtml}
+  `;
+
+  if (pyqStudio.inputTab === "ai") renderPyqStudioAiThumbs();
+}
+
+function exitPyqUploadStudio() {
+  const wasType = pyqStudio && pyqStudio.type;
+  const wasSub = pyqStudio && pyqStudio.subject;
+  const wasExam = pyqStudio && pyqStudio.examType;
+  const wasEdit = pyqStudio && pyqStudio.isEdit;
+  pyqStudio = null;
+  pyqViewActive = false;
+  if (wasEdit) {
+    if (wasType === "full") openPyqFullMocksView(wasExam || "all");
+    else openPyqSubjectView(wasSub || "Polity");
+  } else {
+    switchTab("create");
+  }
+}
+
+function normalizeImportedPyqList(rawItems) {
+  const isFull = pyqStudio.type === "full";
+  return rawItems
+    .map((item) => {
+      const text = String(item.text || item.question || item.q || "").trim();
+      const opts = item.options || item.opts || {};
+      const A = String(opts.A || item.A || "").trim();
+      const B = String(opts.B || item.B || "").trim();
+      const C = String(opts.C || item.C || "").trim();
+      const D = String(opts.D || item.D || "").trim();
+      const correct = String(item.correct || item.answer || item.ans || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-D]/g, "")
+        .slice(0, 1);
+
+      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+      const obj = {
+        id: item.id || uid("pq"),
+        text,
+        options: { A, B, C, D },
+        correct
+      };
+      if (item.explanation || item.trick) obj.explanation = String(item.explanation || item.trick).trim();
+      if (item.examTag) obj.examTag = String(item.examTag).trim();
+      if (isFull) {
+        const secName = String(item.section || pyqStudio.activeSection || pyqStudio.sections[0]).trim();
+        obj.section = secName;
+        if (!pyqStudio.sections.includes(secName)) pyqStudio.sections.push(secName);
+      }
+      return obj;
+    })
+    .filter(Boolean);
+}
+
+function parseFlexibleJsonPayload(rawText) {
+  const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (Array.isArray(parsed)) return normalizeImportedPyqList(parsed);
+    if (parsed && Array.isArray(parsed.questions)) return normalizeImportedPyqList(parsed.questions);
+  } catch (_) {}
+  const arr = extractJsonArrayFromAiText(cleaned);
+  return normalizeImportedPyqList(arr);
+}
+
+function handlePyqJsonFilePicked(inputEl) {
+  syncPyqStudioFormFields();
+  const file = inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const list = parseFlexibleJsonPayload(ev.target.result);
+    inputEl.value = "";
+    if (!list.length) {
+      showToast("JSON file me valid questions nahi mile! Format check karo.", "warn");
+      return;
+    }
+    pyqStudio.questions.push(...list);
+    haptic(18);
+    showToast(`🔥 ${list.length} questions JSON file se add ho gaye!`, "success");
+    renderPyqUploadStudio();
+  };
+  reader.readAsText(file);
+}
+
+function importPyqFromJsonText() {
+  syncPyqStudioFormFields();
+  const raw = (document.getElementById("ps-json-paste").value || "").trim();
+  if (!raw) return showToast("Pehle JSON text paste karo!", "warn");
+  const list = parseFlexibleJsonPayload(raw);
+  if (!list.length) return showToast("Valid JSON questions nahi mile.", "warn");
+  pyqStudio.questions.push(...list);
+  haptic(16);
+  showToast(`✓ ${list.length} questions add ho gaye!`, "success");
+  renderPyqUploadStudio();
+}
+
+async function copyPyqJsonTemplate() {
+  const sample = JSON.stringify(
+    [
+      {
+        text: "Bharat ke samvidhan ka kaun sa anuchhed Rashtrapati se sambandhit hai?",
+        options: { A: "Article 52", B: "Article 61", C: "Article 72", D: "Article 123" },
+        correct: "A",
+        section: pyqStudio && pyqStudio.type === "full" ? pyqStudio.activeSection : undefined,
+        examTag: "RRB NTPC 2022",
+        explanation: "Article 52: Bharat ka ek Rashtrapati hoga."
+      }
+    ],
+    null,
+    2
+  );
+  try {
+    await navigator.clipboard.writeText(sample);
+    showToast("Sample JSON format copy ho gaya!", "success");
+  } catch (_) {
+    const box = document.getElementById("ps-json-paste");
+    if (box) box.value = sample;
+  }
+}
+
+function importPyqFromBulkText() {
+  syncPyqStudioFormFields();
+  const raw = (document.getElementById("ps-bulk-paste").value || "").trim();
+  if (!raw) return showToast("Pehle questions paste karo!", "warn");
+  const parsed = parseBulkText(raw, "");
+  if (!parsed.valid.length) return showToast("Format check karo (A-D + Ans: X).", "warn");
+  const normalized = normalizeImportedPyqList(parsed.valid);
+  pyqStudio.questions.push(...normalized);
+  haptic(16);
+  showToast(`✓ ${normalized.length} questions add ho gaye!`, "success");
+  renderPyqUploadStudio();
+}
+
+function handlePyqStudioAiFiles(inputEl) {
+  const picked = Array.from(inputEl.files || []);
+  picked.forEach((f) => {
+    if (pyqStudioFiles.length < 4) pyqStudioFiles.push(f);
+  });
+  inputEl.value = "";
+  renderPyqStudioAiThumbs();
+}
+
+function renderPyqStudioAiThumbs() {
+  const grid = document.getElementById("ps-ai-thumbs");
+  if (!grid) return;
+  grid.innerHTML = pyqStudioFiles
+    .map((f, idx) => {
+      const url = URL.createObjectURL(f);
+      return `<div class="ai-thumb-item">
+        <img src="${url}" alt="P${idx + 1}" />
+        <span class="ai-thumb-num">P${idx + 1}</span>
+        <button type="button" class="ai-thumb-del" onclick="pyqStudioFiles.splice(${idx},1); renderPyqStudioAiThumbs();">&times;</button>
+      </div>`;
+    })
+    .join("");
+}
+
+async function runPyqStudioAiImport() {
+  syncPyqStudioFormFields();
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) return showToast("Pehle AI API Key setup karo!", "warn");
+  if (!pyqStudioFiles.length) return showToast("Kam se kam 1 photo chuno!", "warn");
+
+  const mode = document.getElementById("ps-ai-mode").value;
+  const lang = document.getElementById("ps-ai-lang").value;
+  const noteEl = document.getElementById("ps-ai-status");
+  const btn = document.getElementById("btn-ps-ai-run");
+  btn.disabled = true;
+  noteEl.classList.remove("hidden");
+  noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⏳ Photo se PYQs nikaale ja rahe hain...</div>`;
+
+  try {
+    const imageParts = await Promise.all(pyqStudioFiles.map((f) => compressImageForAi(f)));
+    let sysPrompt, usrPrompt;
+    if (mode === "extract") {
+      sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${buildLanguageDirective(lang)} Return ONLY a valid JSON array.`;
+      usrPrompt = `Extract EVERY printed objective MCQ from these PYQ book image(s). Keep exact 4 options (A,B,C,D), give 100% correct answer in "correct", exam year if printed in "examTag", and 1-line "explanation".
+Return ONLY JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"..."}]`;
+    } else {
+      const built = buildGenerationPrompts(25, lang, "ssc", "");
+      sysPrompt = built.systemPrompt;
+      usrPrompt = built.userPrompt;
+    }
+
+    const res = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, "smart", (model, tag) => {
+      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🧠 ${model} (${tag}) processing...</div>`;
+    });
+
+    const normalized = normalizeImportedPyqList(res.questions);
+    if (!normalized.length) throw new Error("Koi valid question extract nahi hua.");
+    pyqStudio.questions.push(...normalized);
+    pyqStudioFiles = [];
+    haptic(20);
+    showToast(`🔥 ${normalized.length} PYQs add ho gaye!`, "success");
+    renderPyqUploadStudio();
+  } catch (err) {
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function addPyqManualQuestion() {
+  syncPyqStudioFormFields();
+  const text = (document.getElementById("ps-m-text").value || "").trim();
+  const A = (document.getElementById("ps-m-a").value || "").trim();
+  const B = (document.getElementById("ps-m-b").value || "").trim();
+  const C = (document.getElementById("ps-m-c").value || "").trim();
+  const D = (document.getElementById("ps-m-d").value || "").trim();
+  const correct = document.getElementById("ps-m-ans").value;
+  const examTag = (document.getElementById("ps-m-tag").value || "").trim();
+  const explanation = (document.getElementById("ps-m-exp").value || "").trim();
+
+  if (!text || !A || !B || !C || !D) {
+    return showToast("Question aur chaaro options (A-D) bharo!", "warn");
+  }
+  const normalized = normalizeImportedPyqList([{ text, options: { A, B, C, D }, correct, examTag, explanation }]);
+  pyqStudio.questions.push(...normalized);
+  haptic(12);
+  showToast(`Question #${pyqStudio.questions.length} added!`, "success");
+  renderPyqUploadStudio();
+}
+
+function removePyqStudioQ(idx) {
+  syncPyqStudioFormFields();
+  pyqStudio.questions.splice(idx, 1);
+  renderPyqUploadStudio();
+}
+
+async function publishPyqStudio() {
+  syncPyqStudioFormFields();
+  if (!pyqStudio.title) return showToast("Chapter ya Set ka naam likho!", "warn");
+  if (!pyqStudio.questions.length) return showToast("Kam se kam 1 question add karo!", "warn");
+
+  const isFull = pyqStudio.type === "full";
+  const sectionsMeta = isFull
+    ? pyqStudio.sections
+        .map((name) => ({
+          name,
+          count: pyqStudio.questions.filter((q) => (q.section || pyqStudio.sections[0]) === name).length
+        }))
+        .filter((s) => s.count > 0)
+    : [];
+
+  const metaObj = {
+    id: pyqStudio.id,
+    type: pyqStudio.type,
+    subject: isFull ? "" : pyqStudio.subject,
+    examType: isFull ? pyqStudio.examType : "",
+    title: pyqStudio.title,
+    examTag: pyqStudio.examTag || "",
+    timeMin: pyqStudio.timeMin,
+    marksPerQ: pyqStudio.marksPerQ,
+    negMark: pyqStudio.negMark,
+    totalQ: pyqStudio.questions.length,
+    sectionsMeta,
+    updatedAt: Date.now(),
+    createdAt: pyqStudio.isEdit
+      ? (pyqIndexCache.metas.find((m) => m.id === pyqStudio.id) || {}).createdAt || Date.now()
+      : Date.now()
+  };
+
+  setLoading(true, `Publishing ${pyqStudio.questions.length} PYQs...`);
+  try {
+    await savePyqToCloud(metaObj, pyqStudio.questions);
+    const savedType = metaObj.type;
+    const savedSub = metaObj.subject;
+    const savedExam = metaObj.examType;
+    pyqStudio = null;
+    haptic(25);
+    showToast(`🚀 "${metaObj.title}" (${metaObj.totalQ} Qs) live ho gaya!`, "success");
+    if (savedType === "full") openPyqFullMocksView(savedExam || "all");
+    else openPyqSubjectView(savedSub || "Polity");
+  } catch (err) {
+    console.error(err);
+    showToast("Publish fail ho gaya! Firestore Rules check karo.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+/* =========================================================
+   8. MY STATS WIDGET (DAILY STREAK + PYQ READINESS)
+========================================================= */
+function renderPyqStatsWidget(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el || !currentUser) return;
+
+  loadPyqIndex(false).then(() => {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    const daily = getDailyPracticeStats();
+    const attList = Object.values(pyqIndexCache.attempts || {});
+    const fullAtts = attList.filter((a) => a.type === "full");
+    const chapAtts = attList.filter((a) => a.type === "chapter");
+
+    const goalPct = Math.min(100, Math.round((daily.todaySolved / 50) * 100));
+
+    // Exam-wise full mock readiness
+    const examReadiness = {};
+    fullAtts.forEach((a) => {
+      const k = a.examType || "Other";
+      if (!examReadiness[k]) examReadiness[k] = { count: 0, bestSum: 0 };
+      examReadiness[k].count++;
+      examReadiness[k].bestSum += Number(a.bestPercent) || 0;
+    });
+
+    const readinessPills = Object.entries(examReadiness)
+      .map(([k, v]) => {
+        const avg = Math.round(v.bestSum / v.count);
+        return `<span class="chip ready" style="cursor:pointer;" onclick="openPyqFullMocksView('${escJs(k)}')">${esc(k)}: ${avg}% Avg (${v.count})</span>`;
+      })
+      .join("");
+
+    box.innerHTML = `
+      <div class="card anim-in" style="background:linear-gradient(135deg,#fffbeb,#fff);border-color:#fde68a;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+          <div>
+            <strong style="font-size:14px;color:#92400e;">🔥 Daily PYQ & Practice Goal</strong>
+            <div class="muted" style="font-size:12px;">Aaj Solved: <b>${daily.todaySolved} / 50 Qs</b> • Streak: <b>${daily.streak} ${daily.streak === 1 ? "Day" : "Days"}</b></div>
+          </div>
+          <button class="btn btn-sm btn-warn" onclick="openPyqFullMocksView('all')">Practice &rarr;</button>
+        </div>
+        <div class="mastery-bar-track" style="height:8px;background:#fef3c7;">
+          <div class="mastery-bar-fill" style="width:${Math.max(4, goalPct)}%;background:linear-gradient(90deg,#f59e0b,#ea580c);"></div>
+        </div>
+        <div class="meta-row" style="margin:9px 0 0;">
+          <span>📚 PYQ Chapters Done: <b>${chapAtts.length}</b></span>
+          <span>🎯 Full Mocks Done: <b>${fullAtts.length}</b></span>
+        </div>
+        ${readinessPills ? `<div class="status-chips" style="margin:8px 0 0;">${readinessPills}</div>` : ""}
+      </div>`;
+  });
+}
