@@ -430,7 +430,7 @@ function renderPyqFullMocksList() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
       <div style="display:flex;gap:6px;">
         <button class="btn btn-sm btn-outline" onclick="openPyqFullMocksView(pyqCurrentFullFilter, true)">Sync</button>
         ${isAdmin ? `<button class="btn btn-sm btn-primary" onclick="openPyqUploadStudio('full')">+ Add Set</button>` : ""}
@@ -551,7 +551,7 @@ function renderPyqSubjectChapterList() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; All Tests</button>
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
       <div style="display:flex;gap:6px;">
         <button class="btn btn-sm btn-outline" onclick="openPyqSubjectView('${escJs(pyqCurrentSubject)}', true)">Sync</button>
         ${isAdmin ? `<button class="btn btn-sm btn-warn" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ Add Chapter</button>` : ""}
