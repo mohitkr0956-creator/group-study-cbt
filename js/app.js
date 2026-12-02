@@ -3724,3 +3724,153 @@ if (document.readyState === "loading") {
   initRealBackHistoryRouter();
 }
 window.addEventListener("load", cbtBindAllNavWrappers);
+/* =========================================================
+   REAL-TIME AUTO-SYNC (BINA REFRESH KE LIVE DATA UPDATE)
+========================================================= */
+let cbtLiveUnsubs = [];
+let cbtLiveUid = "";
+let cbtLiveReady = false;
+let cbtLiveRenderTimer = null;
+let cbtLastFocusSyncMs = 0;
+
+function stopRealtimeCoreSync() {
+  cbtLiveUnsubs.forEach((fn) => {
+    try { fn(); } catch (_) {}
+  });
+  cbtLiveUnsubs = [];
+  cbtLiveUid = "";
+  cbtLiveReady = false;
+  if (cbtLiveRenderTimer) {
+    clearTimeout(cbtLiveRenderTimer);
+    cbtLiveRenderTimer = null;
+  }
+}
+
+function cbtCanAutoRefreshView() {
+  if (!currentUser) return false;
+  if (builderSubjectId || examSubjectId || historySubjectId) return false;
+  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz) return false;
+  if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return false;
+  if (typeof pyqViewActive !== "undefined" && pyqViewActive) return false;
+  if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
+
+  const mod = document.getElementById("modal-overlay");
+  if (mod && !mod.classList.contains("hidden")) return false;
+  const pal = document.getElementById("palette-overlay");
+  if (pal && !pal.classList.contains("hidden")) return false;
+
+  const tag = document.activeElement ? document.activeElement.tagName : "";
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return false;
+
+  // Agar Admin Create form me title type kar chuka hai to form reset mat karo
+  const titleEl = document.getElementById("sub-title");
+  if (activeTab === "create" && titleEl && titleEl.value.trim()) return false;
+
+  return true;
+}
+
+function scheduleRealtimeViewRefresh() {
+  if (cbtLiveRenderTimer) clearTimeout(cbtLiveRenderTimer);
+  cbtLiveRenderTimer = setTimeout(() => {
+    cbtLiveRenderTimer = null;
+    updateLiveNavDot();
+    if (!cbtCanAutoRefreshView()) return;
+    if (activeTab === "create") renderCreateTab();
+    else if (activeTab === "live") renderLiveTab();
+    else if (activeTab === "history") renderHistoryTab();
+  }, 180);
+}
+
+function startRealtimeCoreSync() {
+  if (!fs || !currentUser) return;
+  if (cbtLiveUid === currentUser.id && cbtLiveUnsubs.length) return;
+  stopRealtimeCoreSync();
+  cbtLiveUid = currentUser.id;
+
+  // 1. Subjects (Naya test create, Live, Draft, Complete — sab 1s me sabko dikhega)
+  const unsubSub = fs.collection("subjects").orderBy("createdAt", "asc").onSnapshot(
+    (snap) => {
+      const prevSig = getCoreSig();
+      const prevLiveIds = new Set(db.subjects.filter((s) => s.status === "live").map((s) => s.id));
+      db.subjects = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+      if (cbtLiveReady) {
+        const newlyLive = db.subjects.find((s) => s.status === "live" && !prevLiveIds.has(s.id));
+        if (newlyLive && activeTab !== "live" && !examSubjectId) {
+          haptic(18);
+          showToast(`⚡ "${newlyLive.title}" abhi Live ho gaya!`, "success");
+        }
+      }
+
+      if (getCoreSig() !== prevSig) {
+        saveCoreCache();
+        scheduleRealtimeViewRefresh();
+      } else {
+        updateLiveNavDot();
+      }
+      cbtLiveReady = true;
+    },
+    (err) => console.warn("Live subjects sync:", err)
+  );
+
+  // 2. Set Statuses (Dost ka set Final Ready hote hi chip turant green hogi)
+  const unsubSetSt = fs.collection("setStatus").onSnapshot(
+    (snap) => {
+      const prevSig = getCoreSig();
+      const nextMap = {};
+      snap.forEach((d) => { nextMap[d.id] = d.data(); });
+      db.setStatuses = nextMap;
+      if (getCoreSig() !== prevSig) {
+        saveCoreCache();
+        scheduleRealtimeViewRefresh();
+      }
+    },
+    (err) => console.warn("Live setStatus sync:", err)
+  );
+
+  // 3. Attempt Statuses (Kisne test submit kar diya — live count update)
+  const unsubAttSt = fs.collection("attemptStatus").onSnapshot(
+    (snap) => {
+      const prevSig = getCoreSig();
+      const nextMap = {};
+      snap.forEach((d) => { nextMap[d.id] = d.data(); });
+      db.attemptStatuses = nextMap;
+      if (getCoreSig() !== prevSig) {
+        saveCoreCache();
+        scheduleRealtimeViewRefresh();
+      }
+    },
+    (err) => console.warn("Live attemptStatus sync:", err)
+  );
+
+  cbtLiveUnsubs = [unsubSub, unsubSetSt, unsubAttSt];
+}
+
+// Login par auto-start & Logout par auto-stop
+if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtLiveWrapped) {
+  const origEnter = window.enterAppScreen;
+  const wrappedEnter = async function (...args) {
+    const res = await origEnter.apply(this, args);
+    startRealtimeCoreSync();
+    return res;
+  };
+  wrappedEnter.__cbtLiveWrapped = true;
+  window.enterAppScreen = wrappedEnter;
+}
+
+if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "function") {
+  auth.onAuthStateChanged((fbUser) => {
+    if (!fbUser) stopRealtimeCoreSync();
+  });
+}
+
+// Jab user WhatsApp / doosre app se wapas aaye (30s baad) to PYQ list bhi silently fresh rahe
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !currentUser) return;
+  const now = Date.now();
+  if (now - cbtLastFocusSyncMs < 30000) return;
+  cbtLastFocusSyncMs = now;
+  if (typeof pyqIndexCache !== "undefined" && !pyqViewActive) {
+    pyqIndexCache.uid = "";
+  }
+});
