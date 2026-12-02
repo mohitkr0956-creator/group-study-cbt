@@ -3006,3 +3006,205 @@ function renderHistoryReview() {
 
 // Start App
 bootApp();
+/* =========================================================
+   MOBILE HARDWARE / GESTURE BACK BUTTON MANAGER (1-STEP BACK)
+========================================================= */
+let cbtBackExitTs = 0;
+let cbtExitingApp = false;
+
+function armMobileBackGuard() {
+  try {
+    if (!window.history.state || !window.history.state.cbtGuard) {
+      window.history.pushState({ cbtGuard: true }, "");
+    }
+  } catch (_) {}
+}
+
+function initMobileBackNavigation() {
+  try {
+    if (!window.history.state || !window.history.state.cbtRoot) {
+      window.history.replaceState({ cbtRoot: true }, "");
+    }
+  } catch (_) {}
+
+  // User ke pehle tap/click par Chrome-safe guard arm ho jayega
+  document.addEventListener("pointerdown", armMobileBackGuard, { passive: true, capture: true });
+  document.addEventListener("click", armMobileBackGuard, { passive: true, capture: true });
+
+  window.addEventListener("popstate", () => {
+    if (cbtExitingApp) return;
+
+    // 0. Agar cloud sync / AI loader chal raha hai to back ignore karo
+    const loader = document.getElementById("loader-overlay");
+    if (loader && !loader.classList.contains("hidden")) {
+      armMobileBackGuard();
+      return;
+    }
+
+    // 1. Login screen par double-back to exit
+    const loginScr = document.getElementById("login-screen");
+    if (loginScr && loginScr.classList.contains("active")) {
+      handleDoubleBackExit();
+      return;
+    }
+
+    // 2. Sabse pehle open Palette Drawer ya Modal band karo
+    const paletteOv = document.getElementById("palette-overlay");
+    if (paletteOv && !paletteOv.classList.contains("hidden")) {
+      armMobileBackGuard();
+      closePaletteDrawer();
+      return;
+    }
+
+    const modalOv = document.getElementById("modal-overlay");
+    if (modalOv && !modalOv.classList.contains("hidden")) {
+      armMobileBackGuard();
+      closeModal();
+      return;
+    }
+
+    // 3. ACTIVE EXAMS PROTECTION (Galti se back dabne par kabhi bahar nahi hoga)
+    if (examSubjectId) {
+      armMobileBackGuard();
+      if (examScreenMode !== "runner") {
+        examScreenMode = "runner";
+        renderExamScreen();
+      } else {
+        openModal(
+          "Exam Chal Raha Hai!",
+          `<p class="muted" style="margin-bottom:14px;">Kya tum exam screen se bahar nikalna chahte ho? (Timer server par chalta rahega, tum wapas aa sakte ho.)</p>
+           <div class="btn-row">
+             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
+             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); switchTab('live');">Exit Screen</button>
+           </div>`
+        );
+      }
+      return;
+    }
+
+    if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && pqRun) {
+      armMobileBackGuard();
+      if (pqRun.screenMode !== "runner") {
+        pqRun.screenMode = "runner";
+        renderPersonalExamScreen();
+      } else {
+        openModal(
+          "Private Exam Chal Raha Hai!",
+          `<p class="muted" style="margin-bottom:14px;">Bina submit kiye exam se bahar nikalna hai? Tumhara quiz <b>All Tests → My Self Quiz</b> me saved rahega.</p>
+           <div class="btn-row">
+             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
+             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); stopPersonalQuizMode(); setExamChrome(false); openPersonalHistoryView();">Exit Exam</button>
+           </div>`
+        );
+      }
+      return;
+    }
+
+    if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && pyqRun) {
+      armMobileBackGuard();
+      if (pyqRun.screenMode !== "runner") {
+        pyqRun.screenMode = "runner";
+        renderPyqExamScreen();
+      } else {
+        openModal(
+          "PYQ Exam Chal Raha Hai!",
+          `<p class="muted" style="margin-bottom:14px;">Bina submit kiye is PYQ exam se bahar nikalna hai?</p>
+           <div class="btn-row">
+             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
+             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); safeExitPyqExamFromBack();">Exit Exam</button>
+           </div>`
+        );
+      }
+      return;
+    }
+
+    if (typeof revQuizActive !== "undefined" && revQuizActive) {
+      armMobileBackGuard();
+      exitRevisionQuiz();
+      return;
+    }
+
+    // 4. NESTED PAGES (1-STEP BACK)
+    if (builderSubjectId) {
+      armMobileBackGuard();
+      switchTab("create");
+      return;
+    }
+
+    if (typeof pyqStudio !== "undefined" && pyqStudio) {
+      armMobileBackGuard();
+      exitPyqUploadStudio();
+      return;
+    }
+
+    if (historySubjectId && historyInspectUserId) {
+      armMobileBackGuard();
+      openHistorySubject(historySubjectId);
+      return;
+    }
+
+    if (historySubjectId) {
+      armMobileBackGuard();
+      openHistoryFolder(historyFolder || "Group Test");
+      return;
+    }
+
+    if (historyFolder) {
+      armMobileBackGuard();
+      closeHistoryFolder();
+      return;
+    }
+
+    // Personal History / Review, PYQ Lists / Read Mode / Review: screen ka exact "←" back button trigger karo
+    const mainEl = document.getElementById("main-view");
+    if (mainEl) {
+      const backBtn = Array.from(mainEl.querySelectorAll("button")).find((b) =>
+        b.textContent.trim().startsWith("←")
+      );
+      if (backBtn && !backBtn.disabled) {
+        armMobileBackGuard();
+        backBtn.click();
+        return;
+      }
+    }
+
+    // 5. Agar kisi doosre bottom tab (Live / All Tests / My Stats) par ho to Home (Create) tab par aao
+    if (activeTab && activeTab !== "create") {
+      armMobileBackGuard();
+      switchTab("create");
+      return;
+    }
+
+    // 6. Home screen par: Double-back press to exit
+    handleDoubleBackExit();
+  });
+}
+
+function safeExitPyqExamFromBack() {
+  if (typeof pyqActiveMeta === "undefined") return;
+  const meta = pyqActiveMeta;
+  if (typeof stopPyqMode === "function") stopPyqMode();
+  setExamChrome(false);
+  if (meta && meta.type === "full" && typeof openPyqFullMocksView === "function") {
+    openPyqFullMocksView(meta.examType || "all");
+  } else if (meta && meta.subject && typeof openPyqSubjectView === "function") {
+    openPyqSubjectView(meta.subject);
+  } else {
+    switchTab("history");
+  }
+}
+
+function handleDoubleBackExit() {
+  const now = Date.now();
+  if (now - cbtBackExitTs < 2500) {
+    cbtExitingApp = true;
+    window.history.back();
+  } else {
+    cbtBackExitTs = now;
+    armMobileBackGuard();
+    haptic(12);
+    showToast("App band karne ke liye dobara Back dabao");
+  }
+}
+
+initMobileBackNavigation();
