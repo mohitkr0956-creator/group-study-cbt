@@ -146,7 +146,7 @@ async function loadPyqIndex(force = false) {
 
   try {
     const [metaSnap, attSnap] = await Promise.all([
-      fs.collection("pyqMeta").orderBy("createdAt", "desc").get(),
+      fs.collection("pyqMeta").orderBy("createdAt", "asc").get(),
       fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").get()
     ]);
 
@@ -185,7 +185,7 @@ async function savePyqToCloud(metaObj, questionsArr) {
   if (pyqIndexCache.uid === currentUser.id) {
     const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
     if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
-    else pyqIndexCache.metas.unshift(metaObj);
+    else pyqIndexCache.metas.push(metaObj);
   }
 }
 
@@ -1713,6 +1713,13 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
         sections,
         activeSection: sections[0] || "General",
         inputTab: "json",
+        aiMode: "extract",
+        aiCount: 25,
+        aiLang: "Hindi",
+        aiLevel: "ssc",
+        aiModelPref: "smart",
+        expLang: "Hindi",
+        expModelPref: "smart",
         questions: qs.map((q) => ({ ...q }))
       };
     } finally {
@@ -1736,6 +1743,13 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       sections: defSecs,
       activeSection: defSecs[0],
       inputTab: "json", // 'json' | 'bulk' | 'ai' | 'manual'
+      aiMode: "extract",
+      aiCount: 25,
+      aiLang: "Hindi",
+      aiLevel: "ssc",
+      aiModelPref: "smart",
+      expLang: "Hindi",
+      expModelPref: "smart",
       questions: []
     };
   }
@@ -1754,6 +1768,12 @@ function syncPyqStudioFormFields() {
   if (g("ps-time")) pyqStudio.timeMin = Math.max(1, parseInt(g("ps-time").value, 10) || 20);
   if (g("ps-marks")) pyqStudio.marksPerQ = parseFloat(g("ps-marks").value) || 1;
   if (g("ps-neg")) pyqStudio.negMark = parseFloat(g("ps-neg").value) || 0;
+  if (g("ps-ai-count")) pyqStudio.aiCount = parseInt(g("ps-ai-count").value, 10) || 25;
+  if (g("ps-ai-lang")) pyqStudio.aiLang = g("ps-ai-lang").value;
+  if (g("ps-ai-level")) pyqStudio.aiLevel = g("ps-ai-level").value;
+  if (g("ps-ai-model-pref")) pyqStudio.aiModelPref = g("ps-ai-model-pref").value || "smart";
+  if (g("ps-exp-lang")) pyqStudio.expLang = g("ps-exp-lang").value;
+  if (g("ps-exp-model-pref")) pyqStudio.expModelPref = g("ps-exp-model-pref").value || "smart";
 }
 
 function switchPyqStudioType(newType) {
@@ -1852,33 +1872,112 @@ function renderPyqUploadStudio() {
       <textarea id="ps-bulk-paste" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B"></textarea>
       <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Bulk Paste Se Add Karo</button>`;
   } else if (pyqStudio.inputTab === "ai") {
+    const isExt = pyqStudio.aiMode !== "generate";
+    const cachedRawKey = (typeof aiCachedKeyRaw !== "undefined" && aiCachedKeyRaw) || "";
+    const cachedKeyCnt = typeof parseAiKeysList === "function" ? parseAiKeysList(cachedRawKey).length : 0;
+
     uploaderBody = `
+      <div class="ai-header-bar">
+        <span id="ps-ai-key-pill" class="ai-status-pill ${cachedKeyCnt ? "ai-ready" : "ai-missing"}">
+          ${cachedKeyCnt ? `🧠 3.8 / 2.5 Flash Ready (${cachedKeyCnt} ${cachedKeyCnt > 1 ? "Keys" : "Key"})` : "⏳ AI Keys checking..."}
+        </span>
+        <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('ps-ai-key-box').classList.toggle('hidden')">⚙️ API Key</button>
+      </div>
+
+      <div id="ps-ai-key-box" class="ai-key-box hidden">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Keys (Multi-Key Supported)</div>
+        <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
+          2–3 doston ki free keys <b>comma (,)</b> laga kar save karo — fast rotation se zero limit lag aayega.
+        </p>
+        <div style="display:flex;gap:6px;">
+          <input type="password" id="ps-ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(cachedRawKey)}" />
+          <button type="button" class="btn btn-sm btn-success" onclick="handlePyqStudioSaveAiKey()">Save</button>
+        </div>
+      </div>
+
+      <div class="ai-mode-grid">
+        <button type="button" id="ps-mode-ext" class="ai-mode-btn ${isExt ? "active" : ""}" onclick="setPyqStudioAiMode('extract')">
+          <div class="ai-mode-title">🎯 PYQ Extractor</div>
+          <div class="ai-mode-sub">Printed MCQs photo se copy karo</div>
+        </button>
+        <button type="button" id="ps-mode-gen" class="ai-mode-btn ${!isExt ? "active" : ""}" onclick="setPyqStudioAiMode('generate')">
+          <div class="ai-mode-title">📖 Book / Notes</div>
+          <div class="ai-mode-sub">Lucent/Notes se naye MCQs banao</div>
+        </button>
+      </div>
+
       <label class="ai-upload-zone" for="ps-ai-files">
-        <div style="font-size:20px;">📷</div>
+        <div style="font-size:21px;margin-bottom:2px;">📷</div>
         <div style="font-weight:800;font-size:13px;color:var(--navy);">PYQ Book / Notes ke 1–4 Pages Chuno</div>
-        <div class="muted" style="font-size:11.5px;">AI photo se saare printed MCQs seedha nikaal dega</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera se khincho ya Gallery se select karo</div>
         <input type="file" id="ps-ai-files" accept="image/*" multiple class="hidden" onchange="handlePyqStudioAiFiles(this)" />
       </label>
       <div id="ps-ai-thumbs" class="ai-thumb-grid"></div>
+
       <div class="grid-2">
-        <div class="form-group">
-          <label>AI Mode</label>
-          <select id="ps-ai-mode">
-            <option value="extract" selected>🎯 PYQ Extractor (Printed MCQs)</option>
-            <option value="generate">📖 Book Notes Se 25 MCQs Banao</option>
+        <div class="form-group ${isExt ? "hidden" : ""}" id="ps-ai-count-wrap">
+          <label>Kitne Questions Banane Hain?</label>
+          <select id="ps-ai-count">
+            <option value="10" ${pyqStudio.aiCount == 10 ? "selected" : ""}>10 Best Questions</option>
+            <option value="15" ${pyqStudio.aiCount == 15 ? "selected" : ""}>15 Best Questions</option>
+            <option value="25" ${pyqStudio.aiCount == 25 ? "selected" : ""}>25 Exam-Level Qs (1 Shot)</option>
+            <option value="35" ${pyqStudio.aiCount == 35 ? "selected" : ""}>35 Questions (25 + 10)</option>
+            <option value="50" ${pyqStudio.aiCount == 50 ? "selected" : ""}>50 Full Practice Qs (25 + 25)</option>
           </select>
         </div>
         <div class="form-group">
-          <label>Language</label>
+          <label>Output Language</label>
           <select id="ps-ai-lang">
-            <option value="Hindi">Hindi (Devanagari)</option>
-            <option value="English">English (Pure)</option>
-            <option value="Same as photo">Same as Photo</option>
+            <option value="Hindi" ${pyqStudio.aiLang === "Hindi" ? "selected" : ""}>Hindi (Devanagari Only)</option>
+            <option value="English" ${pyqStudio.aiLang === "English" ? "selected" : ""}>English (100% Pure English)</option>
+            <option value="Same as photo" ${pyqStudio.aiLang === "Same as photo" ? "selected" : ""}>Same as Book Page</option>
           </select>
         </div>
       </div>
-      <div id="ps-ai-status" class="hidden" style="margin-bottom:8px;"></div>
-      <button type="button" id="btn-ps-ai-run" class="btn btn-ai-magic btn-sm btn-full" onclick="runPyqStudioAiImport()">✨ Photo Se PYQs Add Karo</button>`;
+
+      <div class="grid-2">
+        <div class="form-group ${isExt ? "hidden" : ""}" id="ps-ai-level-wrap">
+          <label>Exam Level / Pattern</label>
+          <select id="ps-ai-level">
+            <option value="ssc" ${pyqStudio.aiLevel === "ssc" ? "selected" : ""}>SSC / Railway Exam-Level (Mixed)</option>
+            <option value="hard" ${pyqStudio.aiLevel === "hard" ? "selected" : ""}>Hard Tier-2 (Statement & Matching)</option>
+            <option value="fast" ${pyqStudio.aiLevel === "fast" ? "selected" : ""}>Fast Revision (Crisp One-Liners)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>AI Quality Engine</label>
+          <select id="ps-ai-model-pref">
+            <option value="smart" ${pyqStudio.aiModelPref !== "strict" ? "selected" : ""}>Auto: 3.8 / 2.5 First (Lite Backup)</option>
+            <option value="strict" ${pyqStudio.aiModelPref === "strict" ? "selected" : ""}>Strict: Sirf 3.8 / 2.5 (No Lite)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="ps-ai-status" class="hidden" style="margin-bottom:10px;"></div>
+
+      <button type="button" id="btn-ps-ai-run" class="btn btn-ai-magic btn-full" onclick="runPyqStudioAiImport()">
+        ${isExt ? "🎯 Photo Se Saare MCQs Extract Karo" : "✨ Photo Se Questions Banao"}
+      </button>
+
+      <div style="margin-top:9px;">
+        <button type="button" class="btn btn-sm btn-outline btn-full" onclick="document.getElementById('ps-pro-fallback').classList.toggle('hidden')">
+          ⚡ Free API Busy Ho? Gemini App (Pro) Se 1-Click Import Karo
+        </button>
+      </div>
+
+      <div id="ps-pro-fallback" class="ai-key-box hidden" style="margin-top:9px;margin-bottom:0;">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">⚡ Zero-Fail Pro Plan B (Gemini App → Studio Import)</div>
+        <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
+          1) Prompt Copy karo → 2) Gemini App me photo + prompt bhejo → 3) Answer copy karke neeche paste karo.
+        </p>
+        <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" onclick="copyPyqStudioProPrompt()">
+          📋 Copy Super Prompt (Selected Mode & Language)
+        </button>
+        <textarea id="ps-pro-paste-in" style="min-height:90px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON ya MCQs yahan paste karo..."></textarea>
+        <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importPyqStudioFromProApp()">
+          ✓ Import Questions To Studio
+        </button>
+      </div>`;
   } else {
     uploaderBody = `
       <div class="form-group">
@@ -2022,18 +2121,25 @@ function renderPyqUploadStudio() {
     ${
       missingExpCount > 0
         ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
-             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-               <div>
-                 <strong style="font-size:13.5px;color:#312e81;">✨ ${missingExpCount} Questions Me Explanation / Definition Nahi Hai</strong>
-                 <div class="muted" style="font-size:11.5px;">1 click me AI har question ke liye crisp definition + extra exam fact jod dega.</div>
-               </div>
-               <select id="ps-exp-lang" style="width:auto;padding:6px 10px;font-size:12px;">
-                 <option value="Hindi">Hindi (Devanagari)</option>
-                 <option value="English">English</option>
-                 <option value="Same as question">Same as Q</option>
+             <div class="ai-header-bar" style="margin-bottom:8px;">
+               <strong style="font-size:13.5px;color:#312e81;">✨ ${missingExpCount} Qs Me Definition / Explanation Nahi Hai</strong>
+               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">🧠 3.8 / 2.5 Fast Engine</span>
+             </div>
+             <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
+               Photo AI jaisa hi multi-key fast engine har question ke liye crisp concept + extra exam fact automatic jod dega.
+             </div>
+             <div class="grid-2" style="margin-bottom:9px;">
+               <select id="ps-exp-lang" style="padding:7px 10px;font-size:12.5px;">
+                 <option value="Hindi" ${pyqStudio.expLang === "Hindi" ? "selected" : ""}>Hindi (Devanagari)</option>
+                 <option value="English" ${pyqStudio.expLang === "English" ? "selected" : ""}>English (Pure)</option>
+                 <option value="Same as question" ${pyqStudio.expLang === "Same as question" ? "selected" : ""}>Same as Question</option>
+               </select>
+               <select id="ps-exp-model-pref" style="padding:7px 10px;font-size:12.5px;">
+                 <option value="smart" ${pyqStudio.expModelPref !== "strict" ? "selected" : ""}>Auto: 3.8/2.5 (Lite Backup)</option>
+                 <option value="strict" ${pyqStudio.expModelPref === "strict" ? "selected" : ""}>Strict: Sirf 3.8/2.5</option>
                </select>
              </div>
-             <div id="ps-exp-status" class="hidden" style="margin-bottom:8px;"></div>
+             <div id="ps-exp-status" class="hidden" style="margin-bottom:9px;"></div>
              <button type="button" id="btn-ps-fill-exp" class="btn btn-ai-magic btn-sm btn-full" onclick="generateMissingPyqExplanations()">
                ✨ AI Se Sabhi ${missingExpCount} Questions Me Explanation Jodo
              </button>
@@ -2049,6 +2155,7 @@ function renderPyqUploadStudio() {
   `;
 
   if (pyqStudio.inputTab === "ai") renderPyqStudioAiThumbs();
+  hydratePyqStudioAiKeyBadges();
 }
 
 function exitPyqUploadStudio() {
@@ -2206,49 +2313,198 @@ function renderPyqStudioAiThumbs() {
     .join("");
 }
 
+function hydratePyqStudioAiKeyBadges() {
+  if (typeof getSharedAiKeyRaw !== "function") return;
+  getSharedAiKeyRaw().then((rawKey) => {
+    const keys = parseAiKeysList(rawKey);
+    const cnt = keys.length;
+    const pill = document.getElementById("ps-ai-key-pill");
+    if (pill) {
+      pill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
+      pill.textContent = cnt
+        ? `🧠 3.8 / 2.5 Flash Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        : "⚠️ AI Key Set Nahi Hai";
+    }
+    const keyBox = document.getElementById("ps-ai-key-box");
+    const keyInp = document.getElementById("ps-ai-key-input");
+    if (keyInp && !keyInp.value && rawKey) keyInp.value = rawKey;
+    if (keyBox && !cnt) keyBox.classList.remove("hidden");
+
+    const expPill = document.getElementById("ps-exp-key-pill");
+    if (expPill) {
+      expPill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
+      expPill.textContent = cnt
+        ? `🧠 3.8/2.5 Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        : "⚠️ Key Missing";
+    }
+  });
+}
+
+async function handlePyqStudioSaveAiKey() {
+  const val = ((document.getElementById("ps-ai-key-input") && document.getElementById("ps-ai-key-input").value) || "").trim();
+  const ok = await saveSharedAiKey(val);
+  if (ok) renderPyqUploadStudio();
+}
+
+function setPyqStudioAiMode(mode) {
+  haptic(8);
+  syncPyqStudioFormFields();
+  pyqStudio.aiMode = mode === "generate" ? "generate" : "extract";
+  renderPyqUploadStudio();
+}
+
+async function copyPyqStudioProPrompt() {
+  syncPyqStudioFormFields();
+  const isExt = pyqStudio.aiMode !== "generate";
+  const count = pyqStudio.aiCount || 25;
+  const lang = pyqStudio.aiLang || "Hindi";
+  const levelKey = pyqStudio.aiLevel || "ssc";
+
+  let promptText = "";
+  if (isExt) {
+    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these PYQ book page photos with accurate answers, exam year tag (if printed), and crisp 2-line concept explanation + extra fact. Return ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"2-line clear definition + extra fact"}]`;
+  } else {
+    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
+    promptText = `${systemPrompt}\n\n${userPrompt}`;
+  }
+
+  try {
+    await navigator.clipboard.writeText(promptText);
+    haptic(15);
+    showToast("Super Prompt copy ho gaya! Ab Gemini App me photo ke saath paste karo.", "success");
+  } catch (_) {
+    const box = document.getElementById("ps-pro-paste-in");
+    if (box) {
+      box.value = promptText;
+      box.select();
+      showToast("Text box se copy kar lo.");
+    }
+  }
+}
+
+function importPyqStudioFromProApp() {
+  syncPyqStudioFormFields();
+  const raw = ((document.getElementById("ps-pro-paste-in") && document.getElementById("ps-pro-paste-in").value) || "").trim();
+  if (!raw) return showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
+
+  let list = parseFlexibleJsonPayload(raw);
+  if (!list.length && typeof parseBulkText === "function") {
+    const bulk = parseBulkText(raw, "");
+    list = normalizeImportedPyqList(bulk.valid);
+  }
+  if (!list.length) {
+    return showToast("Format samajh nahi aaya — Gemini App ka JSON ya MCQ output paste karo.", "warn");
+  }
+
+  pyqStudio.questions.push(...list);
+  haptic(20);
+  showToast(`🔥 ${list.length} Pro Questions Studio me add ho gaye!`, "success");
+  renderPyqUploadStudio();
+}
+
 async function runPyqStudioAiImport() {
   syncPyqStudioFormFields();
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
-  if (!apiKeys.length) return showToast("Pehle AI API Key setup karo!", "warn");
-  if (!pyqStudioFiles.length) return showToast("Kam se kam 1 photo chuno!", "warn");
+  if (!apiKeys.length) {
+    const kb = document.getElementById("ps-ai-key-box");
+    if (kb) kb.classList.remove("hidden");
+    return showToast("Pehle apni free Gemini API Key save karo!", "warn");
+  }
+  if (!pyqStudioFiles.length) return showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
 
-  const mode = document.getElementById("ps-ai-mode").value;
-  const lang = document.getElementById("ps-ai-lang").value;
+  const isExt = pyqStudio.aiMode !== "generate";
+  const targetCount = pyqStudio.aiCount || 25;
+  const lang = pyqStudio.aiLang || "Hindi";
+  const levelKey = pyqStudio.aiLevel || "ssc";
+  const modelPref = pyqStudio.aiModelPref || "smart";
+
   const noteEl = document.getElementById("ps-ai-status");
   const btn = document.getElementById("btn-ps-ai-run");
   btn.disabled = true;
   noteEl.classList.remove("hidden");
-  noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">⏳ Photo se PYQs nikaale ja rahe hain...</div>`;
 
+  const startedMs = Date.now();
+  let statusText = "⏳ Photo ready ho rahi hai...";
+  let lastUsedModel = "";
+
+  const updateLiveBanner = () => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    if (noteEl) {
+      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    }
+  };
+  updateLiveBanner();
+  const liveClock = setInterval(updateLiveBanner, 1000);
+
+  const collected = [];
   try {
     const imageParts = await Promise.all(pyqStudioFiles.map((f) => compressImageForAi(f)));
-    let sysPrompt, usrPrompt;
-    if (mode === "extract") {
-      sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${buildLanguageDirective(lang)} Return ONLY a valid JSON array.`;
-      usrPrompt = `Extract EVERY printed objective MCQ from these PYQ book image(s). Keep exact 4 options (A,B,C,D), give 100% correct answer in "correct", exam year if printed in "examTag", and 1-line "explanation".
-Return ONLY JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"..."}]`;
+
+    if (isExt) {
+      const langRule = buildLanguageDirective(lang);
+      const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
+      const usrPrompt = `Extract EVERY printed objective MCQ from these PYQ book/test page image(s).
+Keep exact 4 options (A, B, C, D), provide the 100% factually correct option in "correct", include exam year if printed in "examTag", and write a crisp 2-line student-friendly "explanation" (clear definition + 1 high-yield extra fact).
+${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"2-line clear definition + extra fact"}]`;
+
+      const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
+        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        updateLiveBanner();
+      });
+      lastUsedModel = resObj.usedModel;
+      collected.push(...resObj.questions);
     } else {
-      const built = buildGenerationPrompts(25, lang, "ssc", "");
-      sysPrompt = built.systemPrompt;
-      usrPrompt = built.userPrompt;
+      const batches = buildSmartBatches(targetCount);
+      const seenTexts = new Set(pyqStudio.questions.map((q) => q.text.toLowerCase().replace(/\s+/g, " ").trim()));
+
+      for (let b = 0; b < batches.length; b++) {
+        const batchSize = batches[b];
+        const avoidLines = collected.length
+          ? `\n\nALREADY GENERATED — DO NOT REPEAT ANY OF THESE FACTS OR QUESTIONS:\n${collected.map((q, i) => `${i + 1}. ${q.text.slice(0, 85)}`).join("\n")}`
+          : "";
+        const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
+
+        try {
+          const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
+            const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
+            statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
+            updateLiveBanner();
+          });
+          lastUsedModel = resObj.usedModel;
+          resObj.questions.forEach((q) => {
+            const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();
+            if (!seenTexts.has(sig)) {
+              seenTexts.add(sig);
+              collected.push(q);
+            }
+          });
+        } catch (batchErr) {
+          if (collected.length > 0) break;
+          throw batchErr;
+        }
+      }
     }
 
-    const res = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, "smart", (model, tag) => {
-      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🧠 ${model} (${tag}) processing...</div>`;
-    });
+    const normalized = normalizeImportedPyqList(collected);
+    if (!normalized.length) throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
 
-    const normalized = normalizeImportedPyqList(res.questions);
-    if (!normalized.length) throw new Error("Koi valid question extract nahi hua.");
     pyqStudio.questions.push(...normalized);
     pyqStudioFiles = [];
-    haptic(20);
-    showToast(`🔥 ${normalized.length} PYQs add ho gaye!`, "success");
+    const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+    haptic(22);
+    showToast(`🚀 ${normalized.length} PYQs Ready via ${lastUsedModel || "Gemini"} (${totalSec}s)!`, "success");
     renderPyqUploadStudio();
   } catch (err) {
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
+    console.error(err);
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    const fb = document.getElementById("ps-pro-fallback");
+    if (fb) fb.classList.remove("hidden");
+    showToast(err.message || "AI fail ho gaya.", "warn");
   } finally {
-    btn.disabled = false;
+    clearInterval(liveClock);
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2386,11 +2642,27 @@ function renderPyqStatsWidget(containerId) {
 }
 
 /* =========================================================
-   9. 1-CLICK AI EXPLANATION / DEFINITION GENERATOR FOR JSON
+   9. 1-CLICK AI EXPLANATION ENGINE (SAME 3-KEY + LIVE TIMER)
 ========================================================= */
-async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, onProgress) {
+async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0) {
   const { tier1, tier2 } = await getLiveGeminiModels(apiKeys[0]);
-  const modelOrder = [...tier1, ...tier2];
+  const now = Date.now();
+
+  const mainOrdered = [];
+  if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel && tier1.includes(aiLastGoodMainModel)) {
+    mainOrdered.push(aiLastGoodMainModel);
+  }
+  tier1.forEach((m) => {
+    if (!mainOrdered.includes(m)) mainOrdered.push(m);
+  });
+
+  const cooldownMap = typeof aiModelCooldown !== "undefined" ? aiModelCooldown : {};
+  const healthyMain = mainOrdered.filter((m) => !(cooldownMap[m] && cooldownMap[m] > now));
+  const cooledMain = mainOrdered.filter((m) => cooldownMap[m] && cooldownMap[m] > now);
+  const mainTryOrder = [...healthyMain, ...cooledMain];
+
+  // Rotate starting key across batches (Batch 1 -> Key 1, Batch 2 -> Key 2, Batch 3 -> Key 3) for maximum speed!
+  const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
 
   const parseExpArray = (rawText) => {
     const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
@@ -2410,56 +2682,134 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, onProg
     return Array.isArray(parsed) ? parsed : [];
   };
 
-  let lastErr = "AI response nahi mila.";
-
-  for (let mIdx = 0; mIdx < modelOrder.length; mIdx++) {
-    const model = modelOrder[mIdx];
-    for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
-      const apiKey = apiKeys[kIdx];
-      if (typeof onProgress === "function") {
-        onProgress(model, apiKeys.length > 1 ? `Key ${kIdx + 1}` : "AI");
+  const waitWithCountdown = async (totalSec, reasonLabel, nextModel) => {
+    const secs = Math.max(2, Math.round(totalSec));
+    for (let left = secs; left > 0; left--) {
+      if (typeof onModelSwitch === "function") {
+        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me auto-retry`);
       }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  };
 
-      const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 90000);
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const res = await fetch(url, {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            system_instruction: { parts: [{ text: systemPrompt }] },
-            contents: [{ parts: [{ text: userPrompt }] }],
-            generationConfig: {
-              temperature: 0.4,
-              maxOutputTokens: 8192,
-              responseMimeType: "application/json"
-            }
-          })
-        });
-        clearTimeout(tId);
+  let saw429 = false;
+  let saw503 = false;
+  let suggestedWaitSec = 0;
 
-        if (res.ok) {
-          const json = await res.json();
-          const parts = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
-          const outText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n");
-          const arr = parseExpArray(outText);
-          if (arr.length > 0) return arr;
-          break;
+  const tryModelsPass = async (modelList, passTag) => {
+    for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
+      const model = modelList[mIdx];
+      const isLite = model.includes("lite");
+
+      for (let pos = 0; pos < keyOrder.length; pos++) {
+        const kIdx = keyOrder[pos];
+        const apiKey = apiKeys[kIdx];
+        if (typeof onModelSwitch === "function") {
+          const keyNote = apiKeys.length > 1 ? ` Key ${kIdx + 1}` : "";
+          onModelSwitch(model, `${isLite ? "Backup Lite" : passTag}${keyNote}`);
         }
 
-        if (res.status === 429 && kIdx < apiKeys.length - 1) continue;
-        lastErr = res.status === 429 ? "Free API 1-min limit aayi — 15s baad bache hue questions par dobara click karo." : `Server error (${res.status})`;
-        if (res.status === 429 || res.status === 503) break;
-      } catch (err) {
-        clearTimeout(tId);
-        lastErr = err.message || "Network timeout";
-        break;
+        const controller = new AbortController();
+        const tId = setTimeout(() => controller.abort(), 90000);
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const res = await fetch(url, {
+            method: "POST",
+            signal: controller.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemPrompt }] },
+              contents: [{ parts: [{ text: userPrompt }] }],
+              generationConfig: {
+                temperature: 0.4,
+                maxOutputTokens: 8192,
+                responseMimeType: "application/json"
+              }
+            })
+          });
+          clearTimeout(tId);
+
+          if (res.ok) {
+            const json = await res.json();
+            const parts = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
+            const outText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n");
+            const arr = parseExpArray(outText);
+            if (arr.length > 0) {
+              if (!isLite && typeof aiLastGoodMainModel !== "undefined") {
+                aiLastGoodMainModel = model;
+                delete cooldownMap[model];
+              }
+              return { items: arr, usedModel: model };
+            }
+            break;
+          }
+
+          const errData = await res.json().catch(() => ({}));
+          const rawMsg = (errData.error && errData.error.message) || "";
+
+          if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
+            if (pos < keyOrder.length - 1) continue;
+            throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
+          }
+
+          if (res.status === 429) {
+            saw429 = true;
+            const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
+            if (mWait) {
+              const secVal = Math.ceil(parseFloat(mWait[1]));
+              if (secVal > 0 && (suggestedWaitSec === 0 || secVal < suggestedWaitSec)) {
+                suggestedWaitSec = secVal;
+              }
+            }
+            if (pos < keyOrder.length - 1) continue; // Agli key turant try karo
+            cooldownMap[model] = Date.now() + 25000;
+            break;
+          }
+
+          if (res.status === 503 || res.status === 500 || res.status === 404) {
+            if (res.status === 503) saw503 = true;
+            cooldownMap[model] = Date.now() + 25000;
+            if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel === model) {
+              aiLastGoodMainModel = "";
+            }
+            break;
+          }
+        } catch (err) {
+          clearTimeout(tId);
+          if (err && err.message && err.message.includes("API Key")) throw err;
+          break;
+        }
       }
     }
+    return null;
+  };
+
+  // Round 1: Sabhi Tier-1 models (3.8 / 2.5 Flash) + Multi-Key turant try karo
+  let result = await tryModelsPass(mainTryOrder, "Main AI");
+  if (result) return result;
+
+  // Round 2: Smart cool-down wait phir auto-retry
+  const wait1 = saw429
+    ? Math.min(25, Math.max(8, (suggestedWaitSec || 10) + 1))
+    : 6;
+  await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic spike cool-down", mainTryOrder[0]);
+  result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Retry");
+  if (result) return result;
+
+  // Round 3: Strict me ek aakhiri retry; Auto me Lite backup
+  if (modelPref === "strict") {
+    await waitWithCountdown(10, "⏳ Final 3.8/2.5 retry", mainTryOrder[0]);
+    result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
+    if (result) return result;
+  } else if (tier2.length) {
+    result = await tryModelsPass(tier2, "Backup Lite");
+    if (result) return result;
   }
-  throw new Error(lastErr);
+
+  if (saw429 && !saw503) {
+    throw new Error("1-minute Free API limit poori ho gayi thi. 15s baad bache hue questions par phir click karo.");
+  }
+  throw new Error("AI abhi busy hai. 15s baad dobara try karo.");
 }
 
 async function generateMissingPyqExplanations() {
@@ -2469,7 +2819,7 @@ async function generateMissingPyqExplanations() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle AI API Key setup karo!", "warn");
+    showToast("Pehle Photo → AI tab me ⚙️ API Key setup karo!", "warn");
     return;
   }
 
@@ -2482,11 +2832,25 @@ async function generateMissingPyqExplanations() {
     return;
   }
 
-  const lang = (document.getElementById("ps-exp-lang") && document.getElementById("ps-exp-lang").value) || "Hindi";
+  const lang = pyqStudio.expLang || "Hindi";
+  const modelPref = pyqStudio.expModelPref || "smart";
   const statusEl = document.getElementById("ps-exp-status");
   const btn = document.getElementById("btn-ps-fill-exp");
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.classList.remove("hidden");
+
+  const startedMs = Date.now();
+  let statusText = "⏳ Questions prepare ho rahe hain...";
+  let lastUsedModel = "";
+
+  const updateLiveBanner = () => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    if (statusEl) {
+      statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    }
+  };
+  updateLiveBanner();
+  const liveClock = setInterval(updateLiveBanner, 1000);
 
   const langRule =
     lang === "English"
@@ -2499,7 +2863,7 @@ async function generateMissingPyqExplanations() {
 ${langRule}
 Return ONLY a valid JSON array.`;
 
-  const batchSize = 20;
+  const batchSize = 25;
   const totalBatches = Math.ceil(missingIndices.length / batchSize);
   let filledTotal = 0;
 
@@ -2527,13 +2891,21 @@ ${payloadText}
 Return ONLY a JSON array with exact keys:
 [{"idx": 0, "explanation": "..."}]`;
 
-      const arr = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, (model, tag) => {
-        if (statusEl) {
-          statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🧠 ${model} (${tag}) • Batch ${b + 1}/${totalBatches} (${filledTotal}/${missingIndices.length} done)...</div>`;
-        }
-      });
+      const resObj = await callGeminiTextJsonBatch(
+        apiKeys,
+        sysPrompt,
+        usrPrompt,
+        modelPref,
+        (model, tag) => {
+          const bTag = totalBatches > 1 ? ` [Batch ${b + 1}/${totalBatches}]` : "";
+          statusText = `🧠 ${model} (${tag})${bTag} • ${filledTotal}/${missingIndices.length} done...`;
+          updateLiveBanner();
+        },
+        b // Round-robin across available keys (Key 1 -> Key 2 -> Key 3)
+      );
 
-      arr.forEach((item, pos) => {
+      lastUsedModel = resObj.usedModel || lastUsedModel;
+      resObj.items.forEach((item, pos) => {
         let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
         if (isNaN(idxNum) && pos < chunkIndices.length) idxNum = chunkIndices[pos];
         const expText = String(item.explanation || item.trick || item.exp || "").trim();
@@ -2544,22 +2916,26 @@ Return ONLY a JSON array with exact keys:
       });
 
       if (b < totalBatches - 1) {
-        await new Promise((r) => setTimeout(r, 1200));
+        const gapMs = apiKeys.length > 1 ? 300 : 900;
+        await new Promise((r) => setTimeout(r, gapMs));
       }
     }
 
+    const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(22);
-    showToast(`🔥 ${filledTotal} questions me clear Explanation & Definition add ho gayi! Ab Save & Publish dabao.`, "success");
+    showToast(`🚀 ${filledTotal} Qs me Definition & Fact add via ${lastUsedModel || "Gemini"} (${totalSec}s)! Ab Save & Publish dabao.`, "success");
     renderPyqUploadStudio();
   } catch (err) {
     console.error(err);
     if (filledTotal > 0) {
-      showToast(`✓ ${filledTotal} questions me add ho gayi! Bache hue par 15s baad phir click karo.`, "warn");
+      showToast(`✓ ${filledTotal} Qs me add ho gayi! Bache hue par 15s baad phir click karo.`, "warn");
       renderPyqUploadStudio();
     } else {
       if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
       if (btn) btn.disabled = false;
       showToast(err.message || "Explanation generate nahi ho payi.", "warn");
     }
+  } finally {
+    clearInterval(liveClock);
   }
 }
