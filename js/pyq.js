@@ -1908,6 +1908,8 @@ function renderPyqUploadStudio() {
       <button type="button" class="btn btn-primary btn-sm btn-full" onclick="addPyqManualQuestion()">+ Add Question</button>`;
   }
 
+  const missingExpCount = pyqStudio.questions.filter((q) => !q.explanation || !q.explanation.trim()).length;
+
   const visibleQs = isFull
     ? pyqStudio.questions
         .map((q, idx) => ({ q, idx }))
@@ -1928,6 +1930,7 @@ function renderPyqUploadStudio() {
             <div class="muted" style="font-size:11.5px;margin-top:4px;">
               A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
             </div>
+            ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
           </div>`
         )
         .join("")
@@ -2016,6 +2019,28 @@ function renderPyqUploadStudio() {
       ${uploaderBody}
     </div>
 
+    ${
+      missingExpCount > 0
+        ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
+             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+               <div>
+                 <strong style="font-size:13.5px;color:#312e81;">✨ ${missingExpCount} Questions Me Explanation / Definition Nahi Hai</strong>
+                 <div class="muted" style="font-size:11.5px;">1 click me AI har question ke liye crisp definition + extra exam fact jod dega.</div>
+               </div>
+               <select id="ps-exp-lang" style="width:auto;padding:6px 10px;font-size:12px;">
+                 <option value="Hindi">Hindi (Devanagari)</option>
+                 <option value="English">English</option>
+                 <option value="Same as question">Same as Q</option>
+               </select>
+             </div>
+             <div id="ps-exp-status" class="hidden" style="margin-bottom:8px;"></div>
+             <button type="button" id="btn-ps-fill-exp" class="btn btn-ai-magic btn-sm btn-full" onclick="generateMissingPyqExplanations()">
+               ✨ AI Se Sabhi ${missingExpCount} Questions Me Explanation Jodo
+             </button>
+           </div>`
+        : ""
+    }
+
     <div class="section-title">
       <span>Added Questions (${visibleQs.length}${isFull ? ` in ${esc(pyqStudio.activeSection)}` : ""} • Total ${pyqStudio.questions.length})</span>
       ${pyqStudio.questions.length ? `<button type="button" class="btn btn-sm btn-success" onclick="publishPyqStudio()">☁️ Save & Publish</button>` : ""}
@@ -2064,7 +2089,8 @@ function normalizeImportedPyqList(rawItems) {
         options: { A, B, C, D },
         correct
       };
-      if (item.explanation || item.trick) obj.explanation = String(item.explanation || item.trick).trim();
+      const expRaw = item.explanation || item.trick || item.exp || item.solution || item.sol || item.description || item.desc || item.definition || item.detail || item.details || item.note || "";
+      if (String(expRaw).trim()) obj.explanation = String(expRaw).trim();
       if (item.examTag) obj.examTag = String(item.examTag).trim();
       if (isFull) {
         const secName = String(item.section || pyqStudio.activeSection || pyqStudio.sections[0]).trim();
@@ -2357,4 +2383,183 @@ function renderPyqStatsWidget(containerId) {
         ${readinessPills ? `<div class="status-chips" style="margin:8px 0 0;">${readinessPills}</div>` : ""}
       </div>`;
   });
+}
+
+/* =========================================================
+   9. 1-CLICK AI EXPLANATION / DEFINITION GENERATOR FOR JSON
+========================================================= */
+async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, onProgress) {
+  const { tier1, tier2 } = await getLiveGeminiModels(apiKeys[0]);
+  const modelOrder = [...tier1, ...tier2];
+
+  const parseExpArray = (rawText) => {
+    const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (_) {
+      const s = cleaned.indexOf("[");
+      const e = cleaned.lastIndexOf("]");
+      if (s !== -1 && e > s) {
+        try { parsed = JSON.parse(cleaned.slice(s, e + 1)); } catch (__) {}
+      }
+      if (!parsed && typeof recoverPartialJsonObjects === "function") {
+        parsed = recoverPartialJsonObjects(cleaned);
+      }
+    }
+    return Array.isArray(parsed) ? parsed : [];
+  };
+
+  let lastErr = "AI response nahi mila.";
+
+  for (let mIdx = 0; mIdx < modelOrder.length; mIdx++) {
+    const model = modelOrder[mIdx];
+    for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
+      const apiKey = apiKeys[kIdx];
+      if (typeof onProgress === "function") {
+        onProgress(model, apiKeys.length > 1 ? `Key ${kIdx + 1}` : "AI");
+      }
+
+      const controller = new AbortController();
+      const tId = setTimeout(() => controller.abort(), 90000);
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: "POST",
+          signal: controller.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ parts: [{ text: userPrompt }] }],
+            generationConfig: {
+              temperature: 0.4,
+              maxOutputTokens: 8192,
+              responseMimeType: "application/json"
+            }
+          })
+        });
+        clearTimeout(tId);
+
+        if (res.ok) {
+          const json = await res.json();
+          const parts = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
+          const outText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n");
+          const arr = parseExpArray(outText);
+          if (arr.length > 0) return arr;
+          break;
+        }
+
+        if (res.status === 429 && kIdx < apiKeys.length - 1) continue;
+        lastErr = res.status === 429 ? "Free API 1-min limit aayi — 15s baad bache hue questions par dobara click karo." : `Server error (${res.status})`;
+        if (res.status === 429 || res.status === 503) break;
+      } catch (err) {
+        clearTimeout(tId);
+        lastErr = err.message || "Network timeout";
+        break;
+      }
+    }
+  }
+  throw new Error(lastErr);
+}
+
+async function generateMissingPyqExplanations() {
+  if (!pyqStudio || !pyqStudio.questions.length) return;
+  syncPyqStudioFormFields();
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("Pehle AI API Key setup karo!", "warn");
+    return;
+  }
+
+  const missingIndices = [];
+  pyqStudio.questions.forEach((q, idx) => {
+    if (!q.explanation || !q.explanation.trim()) missingIndices.push(idx);
+  });
+  if (!missingIndices.length) {
+    showToast("Sabhi questions me explanation pehle se hai!", "success");
+    return;
+  }
+
+  const lang = (document.getElementById("ps-exp-lang") && document.getElementById("ps-exp-lang").value) || "Hindi";
+  const statusEl = document.getElementById("ps-exp-status");
+  const btn = document.getElementById("btn-ps-fill-exp");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.classList.remove("hidden");
+
+  const langRule =
+    lang === "English"
+      ? "Write all explanations in crisp, clear Indian competitive-exam English only."
+      : lang === "Hindi"
+      ? "Write all explanations in pure, clear, easy-to-understand Hindi (Devanagari script) only."
+      : "Match the language of each question.";
+
+  const sysPrompt = `You are an expert Indian competitive exam (SSC, RRB NTPC, Group D, BPSC) teacher.
+${langRule}
+Return ONLY a valid JSON array.`;
+
+  const batchSize = 20;
+  const totalBatches = Math.ceil(missingIndices.length / batchSize);
+  let filledTotal = 0;
+
+  try {
+    for (let b = 0; b < totalBatches; b++) {
+      if (!pyqStudio) return;
+      const chunkIndices = missingIndices.slice(b * batchSize, (b + 1) * batchSize);
+
+      const payloadText = chunkIndices
+        .map((qIdx) => {
+          const q = pyqStudio.questions[qIdx];
+          const rightText = (q.options && q.options[q.correct]) || "";
+          return `idx:${qIdx} | Q: ${q.text} | Correct(${q.correct}): ${rightText}`;
+        })
+        .join("\n");
+
+      const usrPrompt = `For each MCQ below, write a crisp 2-line student-friendly "explanation" covering:
+1) Clear concept/definition of why the answer is correct, and
+2) 1 high-yield extra related exam fact (like article, year, founder, formula, or trick) to clear doubts.
+Keep each explanation concise (25–45 words).
+
+Questions:
+${payloadText}
+
+Return ONLY a JSON array with exact keys:
+[{"idx": 0, "explanation": "..."}]`;
+
+      const arr = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, (model, tag) => {
+        if (statusEl) {
+          statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">🧠 ${model} (${tag}) • Batch ${b + 1}/${totalBatches} (${filledTotal}/${missingIndices.length} done)...</div>`;
+        }
+      });
+
+      arr.forEach((item, pos) => {
+        let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
+        if (isNaN(idxNum) && pos < chunkIndices.length) idxNum = chunkIndices[pos];
+        const expText = String(item.explanation || item.trick || item.exp || "").trim();
+        if (!isNaN(idxNum) && expText && pyqStudio && pyqStudio.questions[idxNum]) {
+          pyqStudio.questions[idxNum].explanation = expText;
+          filledTotal++;
+        }
+      });
+
+      if (b < totalBatches - 1) {
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+
+    haptic(22);
+    showToast(`🔥 ${filledTotal} questions me clear Explanation & Definition add ho gayi! Ab Save & Publish dabao.`, "success");
+    renderPyqUploadStudio();
+  } catch (err) {
+    console.error(err);
+    if (filledTotal > 0) {
+      showToast(`✓ ${filledTotal} questions me add ho gayi! Bache hue par 15s baad phir click karo.`, "warn");
+      renderPyqUploadStudio();
+    } else {
+      if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
+      if (btn) btn.disabled = false;
+      showToast(err.message || "Explanation generate nahi ho payi.", "warn");
+    }
+  }
 }
