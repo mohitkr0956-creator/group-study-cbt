@@ -1916,7 +1916,7 @@ function renderPyqUploadStudio() {
 
   const qListHtml = visibleQs.length
     ? visibleQs
-        .slice(-30)
+        .slice(-150)
         .reverse()
         .map(
           ({ q, idx }) => `
