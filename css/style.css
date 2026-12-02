@@ -2005,7 +2005,6 @@ textarea { resize: vertical; min-height: 78px; }
 ========================================================= */
 html {
   scroll-behavior: auto !important;
-  overscroll-behavior-y: contain;
 }
 
 body.modal-open {
