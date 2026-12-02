@@ -732,6 +732,7 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
     db.attempts = {};
     if (typeof resetPersonalQuizzesCache === "function") resetPersonalQuizzesCache();
     if (typeof resetPyqCache === "function") resetPyqCache();
+    if (typeof cbtResetNavRoot === "function") cbtResetNavRoot({ type: "tab", tab: "create" });
     await loadMembersOnly().catch(() => {});
     populateLoginDropdown();
     document.getElementById("app-screen").classList.remove("active");
@@ -2716,7 +2717,7 @@ function openFriendReview(userId) {
   historyInspectUserId = userId;
   historyAuthorFilter = "all";
   historyStatusFilter = "all";
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  cbtScrollTopInstant();
   renderHistoryReview();
 }
 
@@ -3007,20 +3008,59 @@ function renderHistoryReview() {
 // Start App
 bootApp();
 /* =========================================================
-   REAL MULTI-STEP BACK HISTORY ROUTER (NATIVE APP SMOOTHNESS)
+   REAL MULTI-STEP BACK HISTORY ROUTER (NATIVE APP FEEL)
+   - Create / Live / All Test / My Stats front page = Root [0]
+     -> Pressing Back from any root tab exits app directly
+   - Inside any tab -> Step-by-step Back until tab front page
+   - Every forward & back page lands cleanly at top (start point)
+   - Exam Back Protection + Safe Modal/Palette Close
 ========================================================= */
-let cbtNavWrapped = false;
+let cbtNavInitDone = false;
 let cbtNavStack = [{ type: "tab", tab: "create" }];
 let cbtNavIdx = 0;
 let cbtIsRestoring = false;
 let cbtIgnoreNextPop = 0;
 let cbtPendingOverlayPop = false;
 let cbtPendingOverlayTimer = null;
+let cbtPendingRootReplace = null;
+let cbtPendingForwardAfterRoot = null;
 let cbtExamBackConfirmOpen = false;
 let cbtExamNeedsRearm = false;
 let cbtOrigOpenModal = null;
 let cbtOrigCloseModal = null;
 let cbtOrigClosePalette = null;
+
+if ("scrollRestoration" in window.history) {
+  try { window.history.scrollRestoration = "manual"; } catch (_) {}
+}
+
+function cbtBaseUrl() {
+  return window.location.pathname + window.location.search;
+}
+
+function cbtScrollTopInstant() {
+  try {
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  } catch (_) {
+    window.scrollTo(0, 0);
+  }
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+  requestAnimationFrame(() => {
+    try { window.scrollTo(0, 0); } catch (_) {}
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  });
+}
+
+function cbtSyncBodyModalLock() {
+  const m = document.getElementById("modal-overlay");
+  const p = document.getElementById("palette-overlay");
+  const anyOpen =
+    (m && !m.classList.contains("hidden")) ||
+    (p && !p.classList.contains("hidden"));
+  document.body.classList.toggle("modal-open", Boolean(anyOpen));
+}
 
 function cbtRouteKey(r) {
   if (!r) return "";
@@ -3084,19 +3124,42 @@ function cbtGetCurrentRenderedRoute() {
 
 function cbtResetNavRoot(route) {
   const rootRoute = route || { type: "tab", tab: "create" };
+  const oldIdx = cbtNavIdx;
   cbtNavStack = [rootRoute];
   cbtNavIdx = 0;
   cbtPendingOverlayPop = false;
+  cbtPendingForwardAfterRoot = null;
   cbtExamBackConfirmOpen = false;
   cbtExamNeedsRearm = false;
   if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
-  try {
-    window.history.replaceState({ cbtNav: true, idx: 0, route: rootRoute }, "", window.location.pathname + window.location.search);
-  } catch (_) {}
+
+  if (oldIdx > 0) {
+    cbtPendingRootReplace = rootRoute;
+    try { window.history.go(-oldIdx); } catch (_) { cbtPendingRootReplace = null; }
+  } else {
+    cbtPendingRootReplace = null;
+    try {
+      window.history.replaceState({ cbtNav: true, idx: 0, route: rootRoute }, "", cbtBaseUrl());
+    } catch (_) {}
+  }
+}
+
+/* Switch to any of the 4 root home tabs (Create / Live / All Test / My Stats)
+   Always keeps stack at idx = 0 so Back from front page closes the app directly */
+function cbtNavToRootTab(tab) {
+  if (cbtIsRestoring || !currentUser) return;
+  const rootRoute = { type: "tab", tab: tab || "create" };
+  cbtResetNavRoot(rootRoute);
 }
 
 function cbtNavRecord(route) {
   if (cbtIsRestoring || !route || !currentUser) return;
+
+  // Agar root tab switch abhi history unwind kar raha hai aur user turant andar tap kar de
+  if (cbtPendingRootReplace) {
+    cbtPendingForwardAfterRoot = route;
+    return;
+  }
 
   // Agar same click me modal/palette band hokar naya page khula hai -> usi slot ko replace karo
   if (cbtPendingOverlayPop) {
@@ -3104,7 +3167,7 @@ function cbtNavRecord(route) {
     if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
     cbtNavStack[cbtNavIdx] = route;
     try {
-      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : window.location.pathname + window.location.search);
+      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : cbtBaseUrl());
     } catch (_) {}
     return;
   }
@@ -3115,7 +3178,7 @@ function cbtNavRecord(route) {
   // Same screen par dobara sync/re-render hua -> duplicate push mat karo
   if (cur && cbtRouteKey(cur) === nextKey) return;
 
-  // Agar user ne screen ka "← Back" button dabaya jo exact pichhli screen par jata hai -> history sync me rakho
+  // Agar on-screen "← Back" button dabaya jo exact pichhli screen par jata hai -> history sync me rakho
   if (cbtNavIdx > 0 && cbtRouteKey(cbtNavStack[cbtNavIdx - 1]) === nextKey) {
     cbtNavIdx--;
     cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
@@ -3128,12 +3191,12 @@ function cbtNavRecord(route) {
   if (cbtIsExamRoute(cur) && route.type !== "overlay") {
     cbtNavStack[cbtNavIdx] = route;
     try {
-      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : window.location.pathname + window.location.search);
+      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : cbtBaseUrl());
     } catch (_) {}
     return;
   }
 
-  // Normal forward navigation -> real user-gesture history entry push karo
+  // Normal forward navigation -> real history entry push karo
   cbtNavIdx++;
   cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
   cbtNavStack.push(route);
@@ -3168,6 +3231,7 @@ function cbtHideOverlaysSilent() {
   const p = document.getElementById("palette-overlay");
   if (p) p.classList.add("hidden");
   cbtExamBackConfirmOpen = false;
+  cbtSyncBodyModalLock();
 }
 
 function cbtCleanAllModesForRestore() {
@@ -3206,7 +3270,6 @@ function cbtRestoreRouteFast(route) {
         const t = route.tab || "create";
         cbtSetNavActiveTab(t);
         saveRoute({ view: "tab", tab: t });
-        window.scrollTo({ top: 0, behavior: "instant" });
         if (t === "live") renderLiveTab();
         else if (t === "history") renderHistoryTab();
         else if (t === "stats" && typeof renderStatsTab === "function") renderStatsTab(false);
@@ -3232,7 +3295,6 @@ function cbtRestoreRouteFast(route) {
         cbtSetNavActiveTab("history");
         historyFolder = route.folder || "Group Test";
         saveRoute({ view: "historyFolder", tab: "history", folder: historyFolder });
-        window.scrollTo({ top: 0, behavior: "instant" });
         renderHistoryTab();
         break;
       }
@@ -3248,7 +3310,6 @@ function cbtRestoreRouteFast(route) {
         const hasLoadedAttempt = Object.keys(db.attempts).some((k) => k.startsWith(`${route.subId}_`));
         const canViewFast = sub.status === "completed" || hasSubmittedStatus(route.subId, currentUser.id);
         if (canViewFast && hasLoadedAttempt) {
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderHistoryLeaderboard(true);
         } else {
           openHistorySubject(route.subId);
@@ -3264,7 +3325,6 @@ function cbtRestoreRouteFast(route) {
         historySubjectId = route.subId;
         historyInspectUserId = route.userId;
         if (getAttempt(route.subId, route.userId)) {
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderHistoryReview();
         } else {
           openHistorySubject(route.subId);
@@ -3275,7 +3335,6 @@ function cbtRestoreRouteFast(route) {
       case "personalHistory": {
         cbtSetNavActiveTab("history");
         if (typeof pqCache !== "undefined" && pqCache.uid === currentUser.id && typeof renderPersonalHistoryList === "function") {
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPersonalHistoryList();
         } else if (typeof openPersonalHistoryView === "function") {
           openPersonalHistoryView(false);
@@ -3287,7 +3346,6 @@ function cbtRestoreRouteFast(route) {
         cbtSetNavActiveTab("history");
         if (typeof pqCache !== "undefined" && pqCache.list.some((x) => x.id === route.quizId) && typeof renderPersonalQuizReview === "function") {
           pqReviewQuizId = route.quizId;
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPersonalQuizReview();
         } else if (typeof openPersonalHistoryView === "function") {
           openPersonalHistoryView(false);
@@ -3300,7 +3358,6 @@ function cbtRestoreRouteFast(route) {
         if (typeof pyqIndexCache !== "undefined" && pyqIndexCache.uid === currentUser.id && typeof renderPyqFullMocksList === "function") {
           pyqViewActive = true;
           pyqCurrentFullFilter = route.examFilter || "all";
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPyqFullMocksList();
         } else if (typeof openPyqFullMocksView === "function") {
           openPyqFullMocksView(route.examFilter || "all", false);
@@ -3313,7 +3370,6 @@ function cbtRestoreRouteFast(route) {
         if (typeof pyqIndexCache !== "undefined" && pyqIndexCache.uid === currentUser.id && typeof renderPyqSubjectChapterList === "function") {
           pyqViewActive = true;
           pyqCurrentSubject = route.subject;
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPyqSubjectChapterList();
         } else if (typeof openPyqSubjectView === "function") {
           openPyqSubjectView(route.subject, false);
@@ -3326,7 +3382,6 @@ function cbtRestoreRouteFast(route) {
         if (typeof pyqBankCache !== "undefined" && pyqBankCache[route.pyqId] && typeof renderPyqReviewScreen === "function") {
           pyqViewActive = true;
           pyqReviewId = route.pyqId;
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPyqReviewScreen();
         } else if (typeof openPyqReview === "function") {
           openPyqReview(route.pyqId);
@@ -3340,7 +3395,6 @@ function cbtRestoreRouteFast(route) {
         if (meta && typeof pyqBankCache !== "undefined" && pyqBankCache[route.pyqId] && typeof renderPyqReadMode === "function") {
           pyqViewActive = true;
           pyqReadState = { meta, questions: pyqBankCache[route.pyqId], showAnswers: true, secFilter: "all" };
-          window.scrollTo({ top: 0, behavior: "instant" });
           renderPyqReadMode();
         } else if (typeof openPyqReadMode === "function") {
           openPyqReadMode(route.pyqId);
@@ -3354,6 +3408,9 @@ function cbtRestoreRouteFast(route) {
         break;
       }
     }
+
+    // Har page ke start point (top 0) par cleanly land karo
+    cbtScrollTopInstant();
   } finally {
     cbtIsRestoring = false;
   }
@@ -3361,6 +3418,7 @@ function cbtRestoreRouteFast(route) {
 
 function cbtResumeExamFromBackConfirm() {
   if (cbtOrigCloseModal) cbtOrigCloseModal();
+  cbtSyncBodyModalLock();
   cbtExamBackConfirmOpen = false;
   cbtExamNeedsRearm = false;
   const examRoute = cbtGetActiveExamRoute();
@@ -3376,6 +3434,7 @@ function cbtResumeExamFromBackConfirm() {
 
 function cbtConfirmExitExamFromBack() {
   if (cbtOrigCloseModal) cbtOrigCloseModal();
+  cbtSyncBodyModalLock();
   cbtExamBackConfirmOpen = false;
   cbtExamNeedsRearm = false;
   const targetRoute = cbtNavStack[cbtNavIdx] || { type: "tab", tab: "live" };
@@ -3393,94 +3452,133 @@ function cbtShowExamBackConfirmModal(msgHtml) {
        <button type="button" class="btn btn-danger-outline" onclick="cbtConfirmExitExamFromBack()">Exit Exam</button>
      </div>`
   );
+  cbtSyncBodyModalLock();
 }
 
-function cbtWrapNavFn(fnName, routeBuilder) {
+function cbtWrapNavFn(fnName, routeBuilder, scrollTopOnEnter = true) {
   const orig = window[fnName];
-  if (typeof orig !== "function") return;
-  window[fnName] = function (...args) {
+  if (typeof orig !== "function" || orig.__cbtWrapped) return;
+  const wrapped = function (...args) {
     if (!cbtIsRestoring) {
       const r = routeBuilder(...args);
       if (r) cbtNavRecord(r);
     }
-    return orig.apply(this, args);
+    const res = orig.apply(this, args);
+    if (scrollTopOnEnter) {
+      cbtScrollTopInstant();
+      if (res && typeof res.then === "function") {
+        res.then(() => cbtScrollTopInstant()).catch(() => {});
+      }
+    }
+    return res;
   };
+  wrapped.__cbtWrapped = true;
+  window[fnName] = wrapped;
 }
 
-function initRealBackHistoryRouter() {
-  if (cbtNavWrapped) return;
-  cbtNavWrapped = true;
-
-  // 1. Wrap Modal & Palette Drawer cleanly
-  cbtOrigOpenModal = window.openModal;
-  cbtOrigCloseModal = window.closeModal;
-  const origOpenPalette = window.openPaletteDrawer;
-  cbtOrigClosePalette = window.closePaletteDrawer;
-  const origOpenPqPalette = window.openPqPaletteDrawer;
-  const origOpenPyqPalette = window.openPyqPaletteDrawer;
-
-  window.openModal = function (...args) {
-    const ov = document.getElementById("modal-overlay");
+function cbtWrapPaletteOpener(fnName) {
+  const orig = window[fnName];
+  if (typeof orig !== "function" || orig.__cbtWrapped) return;
+  const wrapped = function (...args) {
+    const ov = document.getElementById("palette-overlay");
     const wasHidden = !ov || ov.classList.contains("hidden");
-    const res = cbtOrigOpenModal.apply(this, args);
-    if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "modal" });
+    const res = orig.apply(this, args);
+    if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "palette" });
+    cbtSyncBodyModalLock();
     return res;
   };
+  wrapped.__cbtWrapped = true;
+  window[fnName] = wrapped;
+}
 
-  window.closeModal = function (...args) {
-    const res = cbtOrigCloseModal.apply(this, args);
-    if (cbtExamBackConfirmOpen) {
-      cbtResumeExamFromBackConfirm();
-      return res;
-    }
-    cbtScheduleOverlayPop("modal");
-    return res;
-  };
-
-  const modalCloseBtn = document.getElementById("modal-close");
-  if (modalCloseBtn && cbtOrigCloseModal) {
-    modalCloseBtn.removeEventListener("click", cbtOrigCloseModal);
-    modalCloseBtn.addEventListener("click", () => window.closeModal());
-  }
-
-  const wrapPaletteOpener = (name, fn) => {
-    if (typeof fn !== "function") return;
-    window[name] = function (...args) {
-      const ov = document.getElementById("palette-overlay");
+function cbtBindAllNavWrappers() {
+  // 1. Modal & Palette Wrappers (Idempotent)
+  if (typeof window.openModal === "function" && !window.openModal.__cbtWrapped) {
+    cbtOrigOpenModal = window.openModal;
+    const wrappedOpen = function (...args) {
+      const ov = document.getElementById("modal-overlay");
       const wasHidden = !ov || ov.classList.contains("hidden");
-      const res = fn.apply(this, args);
-      if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "palette" });
+      const res = cbtOrigOpenModal.apply(this, args);
+      if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "modal" });
+      cbtSyncBodyModalLock();
       return res;
     };
-  };
-  wrapPaletteOpener("openPaletteDrawer", origOpenPalette);
-  wrapPaletteOpener("openPqPaletteDrawer", origOpenPqPalette);
-  wrapPaletteOpener("openPyqPaletteDrawer", origOpenPyqPalette);
+    wrappedOpen.__cbtWrapped = true;
+    window.openModal = wrappedOpen;
+  }
 
-  if (typeof cbtOrigClosePalette === "function") {
-    window.closePaletteDrawer = function (...args) {
+  if (typeof window.closeModal === "function" && !window.closeModal.__cbtWrapped) {
+    cbtOrigCloseModal = window.closeModal;
+    const wrappedClose = function (...args) {
+      const res = cbtOrigCloseModal.apply(this, args);
+      cbtSyncBodyModalLock();
+      if (cbtExamBackConfirmOpen) {
+        cbtResumeExamFromBackConfirm();
+        return res;
+      }
+      cbtScheduleOverlayPop("modal");
+      return res;
+    };
+    wrappedClose.__cbtWrapped = true;
+    window.closeModal = wrappedClose;
+
+    const modalCloseBtn = document.getElementById("modal-close");
+    if (modalCloseBtn) {
+      modalCloseBtn.removeEventListener("click", cbtOrigCloseModal);
+      modalCloseBtn.addEventListener("click", () => window.closeModal());
+    }
+  }
+
+  cbtWrapPaletteOpener("openPaletteDrawer");
+  cbtWrapPaletteOpener("openPqPaletteDrawer");
+  cbtWrapPaletteOpener("openPyqPaletteDrawer");
+
+  if (typeof window.closePaletteDrawer === "function" && !window.closePaletteDrawer.__cbtWrapped) {
+    cbtOrigClosePalette = window.closePaletteDrawer;
+    const wrappedClosePal = function (...args) {
       const res = cbtOrigClosePalette.apply(this, args);
+      cbtSyncBodyModalLock();
       cbtScheduleOverlayPop("palette");
       return res;
     };
+    wrappedClosePal.__cbtWrapped = true;
+    window.closePaletteDrawer = wrappedClosePal;
   }
 
-  // 2. Wrap initial route restoration so boot screen becomes clean Root [0]
-  const origRestore = window.restoreSavedRoute;
-  if (typeof origRestore === "function") {
-    window.restoreSavedRoute = async function (...args) {
+  // 2. Root Tab Switcher (Create / Live / All Test / My Stats) -> ALWAYS resets to idx = 0
+  if (typeof window.switchTab === "function" && !window.switchTab.__cbtWrapped) {
+    const origSwitch = window.switchTab;
+    const wrappedSwitch = function (tab, ...rest) {
+      if (!cbtIsRestoring) {
+        cbtNavToRootTab(tab);
+      }
+      const res = origSwitch.apply(this, [tab, ...rest]);
+      cbtScrollTopInstant();
+      return res;
+    };
+    wrappedSwitch.__cbtWrapped = true;
+    window.switchTab = wrappedSwitch;
+  }
+
+  // 3. Initial Route Restoration -> Boot Screen becomes clean Root [0]
+  if (typeof window.restoreSavedRoute === "function" && !window.restoreSavedRoute.__cbtWrapped) {
+    const origRestore = window.restoreSavedRoute;
+    const wrappedRestore = async function (...args) {
+      cbtBindAllNavWrappers(); // Ensure premium.js & pyq.js are wrapped before route restore
       cbtIsRestoring = true;
       try {
         await origRestore.apply(this, args);
       } finally {
         cbtIsRestoring = false;
         cbtResetNavRoot(cbtGetCurrentRenderedRoute());
+        cbtScrollTopInstant();
       }
     };
+    wrappedRestore.__cbtWrapped = true;
+    window.restoreSavedRoute = wrappedRestore;
   }
 
-  // 3. Wrap all forward navigation functions across app.js, premium.js & pyq.js
-  cbtWrapNavFn("switchTab", (tab) => ({ type: "tab", tab }));
+  // 4. All Forward Sub-Pages across app.js, premium.js & pyq.js
   cbtWrapNavFn("openBuilder", (subId) => ({ type: "builder", subId }));
   cbtWrapNavFn("startOrResumeExam", (subId) => ({ type: "exam", subId }));
   cbtWrapNavFn("openHistoryFolder", (folderKey) => ({ type: "historyFolder", folder: folderKey }));
@@ -3501,8 +3599,14 @@ function initRealBackHistoryRouter() {
   cbtWrapNavFn("openPyqReadMode", (pyqId) => ({ type: "pyqRead", pyqId }));
   cbtWrapNavFn("openPyqUploadStudio", (type, editId, presetSubject) => ({ type: "pyqStudio", studioType: type || "chapter", editId: editId || null, presetSubject: presetSubject || null }));
   cbtWrapNavFn("startPyqExam", (pyqId) => ({ type: "pyqExam", pyqId }));
+}
 
-  // Agar exam me Summary/Skip screen se Back dab kar Question par aaye the, next tap par exam guard re-arm kar do
+function initRealBackHistoryRouter() {
+  cbtBindAllNavWrappers();
+  if (cbtNavInitDone) return;
+  cbtNavInitDone = true;
+
+  // Exam me Summary/Skip se Back kar ke Question par aane ke baad next tap par guard re-arm karo
   document.addEventListener("pointerdown", () => {
     if (cbtExamNeedsRearm && !cbtExamBackConfirmOpen) {
       const examRoute = cbtGetActiveExamRoute();
@@ -3518,8 +3622,21 @@ function initRealBackHistoryRouter() {
     }
   }, { passive: true, capture: true });
 
-  // 4. Real popstate listener — har phone < Back press par exact previous screen restore karega
+  // Main Phone Back Button Handler
   window.addEventListener("popstate", (ev) => {
+    // 0. Root tab unwind complete (when user tapped another bottom tab from a nested page)
+    if (cbtPendingRootReplace) {
+      const targetRoot = cbtPendingRootReplace;
+      const queuedFwd = cbtPendingForwardAfterRoot;
+      cbtPendingRootReplace = null;
+      cbtPendingForwardAfterRoot = null;
+      try {
+        window.history.replaceState({ cbtNav: true, idx: 0, route: targetRoot }, "", cbtBaseUrl());
+      } catch (_) {}
+      if (queuedFwd) cbtNavRecord(queuedFwd);
+      return;
+    }
+
     if (cbtIgnoreNextPop > 0) {
       cbtIgnoreNextPop--;
       return;
@@ -3537,20 +3654,21 @@ function initRealBackHistoryRouter() {
       cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
     }
 
-    // Case 1: Sirf Palette ya Modal khula tha -> usko 0ms me band karo, neeche ki screen untouched rahegi
+    // Case 1: Sirf Palette ya Modal khula tha -> 0ms me band karo, page scroll wahi rahega
     const palOv = document.getElementById("palette-overlay");
     if (palOv && !palOv.classList.contains("hidden")) {
       if (cbtOrigClosePalette) cbtOrigClosePalette();
+      cbtSyncBodyModalLock();
       return;
     }
     const modOv = document.getElementById("modal-overlay");
     if (modOv && !modOv.classList.contains("hidden")) {
       if (cbtExamBackConfirmOpen) {
-        // Confirm modal khula hone par user ne dobara Back dabaya -> cleanly exit exam
         cbtConfirmExitExamFromBack();
         return;
       }
       if (cbtOrigCloseModal) cbtOrigCloseModal();
+      cbtSyncBodyModalLock();
       return;
     }
 
@@ -3560,6 +3678,7 @@ function initRealBackHistoryRouter() {
         examScreenMode = "runner";
         cbtExamNeedsRearm = true;
         renderExamScreen();
+        cbtScrollTopInstant();
       } else {
         cbtShowExamBackConfirmModal("Kya tum exam screen se bahar nikalna chahte ho? (Timer server par chalta rahega, tum wapas aa sakte ho.)");
       }
@@ -3571,6 +3690,7 @@ function initRealBackHistoryRouter() {
         pqRun.screenMode = "runner";
         cbtExamNeedsRearm = true;
         renderPersonalExamScreen();
+        cbtScrollTopInstant();
       } else {
         cbtShowExamBackConfirmModal("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz <b>All Tests → My Self Quiz</b> me saved rahega.");
       }
@@ -3582,13 +3702,14 @@ function initRealBackHistoryRouter() {
         pyqRun.screenMode = "runner";
         cbtExamNeedsRearm = true;
         renderPyqExamScreen();
+        cbtScrollTopInstant();
       } else {
         cbtShowExamBackConfirmModal("Bina submit kiye is PYQ exam se bahar nikalna hai?");
       }
       return;
     }
 
-    // Case 3: Exact pichhli screen ko 0ms me restore karo!
+    // Case 3: Exact pichhli screen ko 0ms me top (start point) par restore karo!
     const targetRoute = (st && st.cbtNav && st.route) ? st.route : cbtNavStack[cbtNavIdx];
     if (targetRoute && targetRoute.type !== "overlay") {
       if (prevTop && prevTop.type === "overlay") return;
@@ -3602,3 +3723,4 @@ if (document.readyState === "loading") {
 } else {
   initRealBackHistoryRouter();
 }
+window.addEventListener("load", cbtBindAllNavWrappers);
