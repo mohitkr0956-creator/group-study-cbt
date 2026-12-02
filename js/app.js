@@ -3007,204 +3007,598 @@ function renderHistoryReview() {
 // Start App
 bootApp();
 /* =========================================================
-   MOBILE HARDWARE / GESTURE BACK BUTTON MANAGER (1-STEP BACK)
+   REAL MULTI-STEP BACK HISTORY ROUTER (NATIVE APP SMOOTHNESS)
 ========================================================= */
-let cbtBackExitTs = 0;
-let cbtExitingApp = false;
+let cbtNavWrapped = false;
+let cbtNavStack = [{ type: "tab", tab: "create" }];
+let cbtNavIdx = 0;
+let cbtIsRestoring = false;
+let cbtIgnoreNextPop = 0;
+let cbtPendingOverlayPop = false;
+let cbtPendingOverlayTimer = null;
+let cbtExamBackConfirmOpen = false;
+let cbtExamNeedsRearm = false;
+let cbtOrigOpenModal = null;
+let cbtOrigCloseModal = null;
+let cbtOrigClosePalette = null;
 
-function armMobileBackGuard() {
+function cbtRouteKey(r) {
+  if (!r) return "";
+  switch (r.type) {
+    case "tab": return `tab:${r.tab}`;
+    case "builder": return `builder:${r.subId}`;
+    case "historyFolder": return `historyFolder:${r.folder || "Group Test"}`;
+    case "historySubject": return `historySubject:${r.subId}`;
+    case "historyReview": return `historyReview:${r.subId}:${r.userId}`;
+    case "personalHistory": return "personalHistory";
+    case "personalReview": return `personalReview:${r.quizId}`;
+    case "pyqFull": return `pyqFull:${r.examFilter || "all"}`;
+    case "pyqSubject": return `pyqSubject:${r.subject}`;
+    case "pyqReview": return `pyqReview:${r.pyqId}`;
+    case "pyqRead": return `pyqRead:${r.pyqId}`;
+    case "pyqStudio": return `pyqStudio:${r.studioType}:${r.editId || "new"}`;
+    case "exam": return `exam:${r.subId}`;
+    case "pqExam": return `pqExam:${r.quizId}`;
+    case "pyqExam": return `pyqExam:${r.pyqId}`;
+    case "revQuiz": return "revQuiz";
+    case "overlay": return `overlay:${r.name}`;
+    default: return JSON.stringify(r);
+  }
+}
+
+function cbtIsExamRoute(r) {
+  return Boolean(r && ["exam", "pqExam", "pyqExam", "revQuiz"].includes(r.type));
+}
+
+function cbtGetActiveExamRoute() {
+  if (examSubjectId) return { type: "exam", subId: examSubjectId };
+  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && pqRun) return { type: "pqExam", quizId: pqActiveQuiz.id };
+  if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && pyqRun) return { type: "pyqExam", pyqId: pyqActiveMeta.id };
+  if (typeof revQuizActive !== "undefined" && revQuizActive) return { type: "revQuiz" };
+  return null;
+}
+
+function cbtGetCurrentRenderedRoute() {
+  const activeExam = cbtGetActiveExamRoute();
+  if (activeExam) return activeExam;
+  if (builderSubjectId) return { type: "builder", subId: builderSubjectId };
+  if (typeof pyqStudio !== "undefined" && pyqStudio) {
+    return { type: "pyqStudio", studioType: pyqStudio.type, editId: pyqStudio.isEdit ? pyqStudio.id : null };
+  }
+  if (typeof pyqReadState !== "undefined" && pyqReadState && pyqReadState.meta) {
+    return { type: "pyqRead", pyqId: pyqReadState.meta.id };
+  }
+  if (typeof pyqViewActive !== "undefined" && pyqViewActive) {
+    if (typeof pyqReviewId !== "undefined" && pyqReviewId) return { type: "pyqReview", pyqId: pyqReviewId };
+    if (typeof pyqCurrentSubject !== "undefined" && pyqCurrentSubject) return { type: "pyqSubject", subject: pyqCurrentSubject };
+    return { type: "pyqFull", examFilter: typeof pyqCurrentFullFilter !== "undefined" ? pyqCurrentFullFilter : "all" };
+  }
+  if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return { type: "personalReview", quizId: pqReviewQuizId };
+  if (historySubjectId && historyInspectUserId) {
+    return { type: "historyReview", subId: historySubjectId, userId: historyInspectUserId };
+  }
+  if (historySubjectId) return { type: "historySubject", subId: historySubjectId };
+  if (historyFolder) return { type: "historyFolder", folder: historyFolder };
+  return { type: "tab", tab: activeTab || "create" };
+}
+
+function cbtResetNavRoot(route) {
+  const rootRoute = route || { type: "tab", tab: "create" };
+  cbtNavStack = [rootRoute];
+  cbtNavIdx = 0;
+  cbtPendingOverlayPop = false;
+  cbtExamBackConfirmOpen = false;
+  cbtExamNeedsRearm = false;
+  if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
   try {
-    if (!window.history.state || !window.history.state.cbtGuard) {
-      window.history.pushState({ cbtGuard: true }, "");
-    }
+    window.history.replaceState({ cbtNav: true, idx: 0, route: rootRoute }, "", window.location.pathname + window.location.search);
   } catch (_) {}
 }
 
-function initMobileBackNavigation() {
+function cbtNavRecord(route) {
+  if (cbtIsRestoring || !route || !currentUser) return;
+
+  // Agar same click me modal/palette band hokar naya page khula hai -> usi slot ko replace karo
+  if (cbtPendingOverlayPop) {
+    cbtPendingOverlayPop = false;
+    if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
+    cbtNavStack[cbtNavIdx] = route;
+    try {
+      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : window.location.pathname + window.location.search);
+    } catch (_) {}
+    return;
+  }
+
+  const cur = cbtNavStack[cbtNavIdx];
+  const nextKey = cbtRouteKey(route);
+
+  // Same screen par dobara sync/re-render hua -> duplicate push mat karo
+  if (cur && cbtRouteKey(cur) === nextKey) return;
+
+  // Agar user ne screen ka "← Back" button dabaya jo exact pichhli screen par jata hai -> history sync me rakho
+  if (cbtNavIdx > 0 && cbtRouteKey(cbtNavStack[cbtNavIdx - 1]) === nextKey) {
+    cbtNavIdx--;
+    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+    cbtIgnoreNextPop++;
+    try { window.history.back(); } catch (_) {}
+    return;
+  }
+
+  // Agar active exam khatam/exit hokar result ya lobby par ja rahe hain -> exam slot ko replace karo
+  if (cbtIsExamRoute(cur) && route.type !== "overlay") {
+    cbtNavStack[cbtNavIdx] = route;
+    try {
+      window.history.replaceState({ cbtNav: true, idx: cbtNavIdx, route }, "", cbtNavIdx > 0 ? `#s${cbtNavIdx}` : window.location.pathname + window.location.search);
+    } catch (_) {}
+    return;
+  }
+
+  // Normal forward navigation -> real user-gesture history entry push karo
+  cbtNavIdx++;
+  cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
+  cbtNavStack.push(route);
   try {
-    if (!window.history.state || !window.history.state.cbtRoot) {
-      window.history.replaceState({ cbtRoot: true }, "");
-    }
+    window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route }, "", `#s${cbtNavIdx}`);
   } catch (_) {}
+}
 
-  // User ke pehle tap/click par Chrome-safe guard arm ho jayega
-  document.addEventListener("pointerdown", armMobileBackGuard, { passive: true, capture: true });
-  document.addEventListener("click", armMobileBackGuard, { passive: true, capture: true });
+function cbtScheduleOverlayPop(overlayName) {
+  if (cbtIsRestoring) return;
+  const cur = cbtNavStack[cbtNavIdx];
+  if (!cur || cur.type !== "overlay" || cur.name !== overlayName) return;
 
-  window.addEventListener("popstate", () => {
-    if (cbtExitingApp) return;
+  cbtPendingOverlayPop = true;
+  if (cbtPendingOverlayTimer) clearTimeout(cbtPendingOverlayTimer);
+  cbtPendingOverlayTimer = setTimeout(() => {
+    cbtPendingOverlayTimer = null;
+    if (!cbtPendingOverlayPop) return;
+    cbtPendingOverlayPop = false;
+    if (cbtNavIdx > 0) {
+      cbtNavIdx--;
+      cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+      cbtIgnoreNextPop++;
+      try { window.history.back(); } catch (_) {}
+    }
+  }, 0);
+}
 
-    // 0. Agar cloud sync / AI loader chal raha hai to back ignore karo
-    const loader = document.getElementById("loader-overlay");
-    if (loader && !loader.classList.contains("hidden")) {
-      armMobileBackGuard();
+function cbtHideOverlaysSilent() {
+  const m = document.getElementById("modal-overlay");
+  if (m) m.classList.add("hidden");
+  const p = document.getElementById("palette-overlay");
+  if (p) p.classList.add("hidden");
+  cbtExamBackConfirmOpen = false;
+}
+
+function cbtCleanAllModesForRestore() {
+  stopAllTimers();
+  if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+  if (typeof stopPyqMode === "function") stopPyqMode();
+  if (typeof revQuizActive !== "undefined") revQuizActive = false;
+  activeQuestionId = null;
+  builderSubjectId = null;
+  examSubjectId = null;
+  historyFolder = null;
+  historySubjectId = null;
+  historyInspectUserId = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
+  setExamChrome(false);
+  cbtHideOverlaysSilent();
+}
+
+function cbtSetNavActiveTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll(".nav-item").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tab);
+  });
+  updateLiveNavDot();
+}
+
+function cbtRestoreRouteFast(route) {
+  if (!route || !currentUser) return;
+  cbtIsRestoring = true;
+  try {
+    cbtCleanAllModesForRestore();
+
+    switch (route.type) {
+      case "tab": {
+        const t = route.tab || "create";
+        cbtSetNavActiveTab(t);
+        saveRoute({ view: "tab", tab: t });
+        window.scrollTo({ top: 0, behavior: "instant" });
+        if (t === "live") renderLiveTab();
+        else if (t === "history") renderHistoryTab();
+        else if (t === "stats" && typeof renderStatsTab === "function") renderStatsTab(false);
+        else renderCreateTab();
+        break;
+      }
+
+      case "builder": {
+        cbtSetNavActiveTab("create");
+        const sub = db.subjects.find((s) => s.id === route.subId && s.status === "draft");
+        if (!sub) { renderCreateTab(); break; }
+        builderSubjectId = route.subId;
+        editingQuestionId = null;
+        if (db.sets[`${route.subId}_${currentUser.id}`]) {
+          renderBuilderView();
+        } else {
+          openBuilder(route.subId);
+        }
+        break;
+      }
+
+      case "historyFolder": {
+        cbtSetNavActiveTab("history");
+        historyFolder = route.folder || "Group Test";
+        saveRoute({ view: "historyFolder", tab: "history", folder: historyFolder });
+        window.scrollTo({ top: 0, behavior: "instant" });
+        renderHistoryTab();
+        break;
+      }
+
+      case "historySubject": {
+        cbtSetNavActiveTab("history");
+        const sub = db.subjects.find((s) => s.id === route.subId);
+        if (!sub) { renderHistoryTab(); break; }
+        historyFolder = getTestFolderKey(sub);
+        historySubjectId = route.subId;
+        historyInspectUserId = null;
+        saveRoute({ view: "historySubject", tab: "history", subId: route.subId });
+        const hasLoadedAttempt = Object.keys(db.attempts).some((k) => k.startsWith(`${route.subId}_`));
+        const canViewFast = sub.status === "completed" || hasSubmittedStatus(route.subId, currentUser.id);
+        if (canViewFast && hasLoadedAttempt) {
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderHistoryLeaderboard(true);
+        } else {
+          openHistorySubject(route.subId);
+        }
+        break;
+      }
+
+      case "historyReview": {
+        cbtSetNavActiveTab("history");
+        const sub = db.subjects.find((s) => s.id === route.subId);
+        if (!sub) { renderHistoryTab(); break; }
+        historyFolder = getTestFolderKey(sub);
+        historySubjectId = route.subId;
+        historyInspectUserId = route.userId;
+        if (getAttempt(route.subId, route.userId)) {
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderHistoryReview();
+        } else {
+          openHistorySubject(route.subId);
+        }
+        break;
+      }
+
+      case "personalHistory": {
+        cbtSetNavActiveTab("history");
+        if (typeof pqCache !== "undefined" && pqCache.uid === currentUser.id && typeof renderPersonalHistoryList === "function") {
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPersonalHistoryList();
+        } else if (typeof openPersonalHistoryView === "function") {
+          openPersonalHistoryView(false);
+        }
+        break;
+      }
+
+      case "personalReview": {
+        cbtSetNavActiveTab("history");
+        if (typeof pqCache !== "undefined" && pqCache.list.some((x) => x.id === route.quizId) && typeof renderPersonalQuizReview === "function") {
+          pqReviewQuizId = route.quizId;
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPersonalQuizReview();
+        } else if (typeof openPersonalHistoryView === "function") {
+          openPersonalHistoryView(false);
+        }
+        break;
+      }
+
+      case "pyqFull": {
+        cbtSetNavActiveTab("history");
+        if (typeof pyqIndexCache !== "undefined" && pyqIndexCache.uid === currentUser.id && typeof renderPyqFullMocksList === "function") {
+          pyqViewActive = true;
+          pyqCurrentFullFilter = route.examFilter || "all";
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPyqFullMocksList();
+        } else if (typeof openPyqFullMocksView === "function") {
+          openPyqFullMocksView(route.examFilter || "all", false);
+        }
+        break;
+      }
+
+      case "pyqSubject": {
+        cbtSetNavActiveTab("history");
+        if (typeof pyqIndexCache !== "undefined" && pyqIndexCache.uid === currentUser.id && typeof renderPyqSubjectChapterList === "function") {
+          pyqViewActive = true;
+          pyqCurrentSubject = route.subject;
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPyqSubjectChapterList();
+        } else if (typeof openPyqSubjectView === "function") {
+          openPyqSubjectView(route.subject, false);
+        }
+        break;
+      }
+
+      case "pyqReview": {
+        cbtSetNavActiveTab("history");
+        if (typeof pyqBankCache !== "undefined" && pyqBankCache[route.pyqId] && typeof renderPyqReviewScreen === "function") {
+          pyqViewActive = true;
+          pyqReviewId = route.pyqId;
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPyqReviewScreen();
+        } else if (typeof openPyqReview === "function") {
+          openPyqReview(route.pyqId);
+        }
+        break;
+      }
+
+      case "pyqRead": {
+        cbtSetNavActiveTab("history");
+        const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === route.pyqId);
+        if (meta && typeof pyqBankCache !== "undefined" && pyqBankCache[route.pyqId] && typeof renderPyqReadMode === "function") {
+          pyqViewActive = true;
+          pyqReadState = { meta, questions: pyqBankCache[route.pyqId], showAnswers: true, secFilter: "all" };
+          window.scrollTo({ top: 0, behavior: "instant" });
+          renderPyqReadMode();
+        } else if (typeof openPyqReadMode === "function") {
+          openPyqReadMode(route.pyqId);
+        }
+        break;
+      }
+
+      default: {
+        cbtSetNavActiveTab("create");
+        renderCreateTab();
+        break;
+      }
+    }
+  } finally {
+    cbtIsRestoring = false;
+  }
+}
+
+function cbtResumeExamFromBackConfirm() {
+  if (cbtOrigCloseModal) cbtOrigCloseModal();
+  cbtExamBackConfirmOpen = false;
+  cbtExamNeedsRearm = false;
+  const examRoute = cbtGetActiveExamRoute();
+  if (examRoute) {
+    cbtNavIdx++;
+    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
+    cbtNavStack.push(examRoute);
+    try {
+      window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: examRoute }, "", `#s${cbtNavIdx}`);
+    } catch (_) {}
+  }
+}
+
+function cbtConfirmExitExamFromBack() {
+  if (cbtOrigCloseModal) cbtOrigCloseModal();
+  cbtExamBackConfirmOpen = false;
+  cbtExamNeedsRearm = false;
+  const targetRoute = cbtNavStack[cbtNavIdx] || { type: "tab", tab: "live" };
+  cbtRestoreRouteFast(targetRoute);
+}
+
+function cbtShowExamBackConfirmModal(msgHtml) {
+  cbtExamBackConfirmOpen = true;
+  if (!cbtOrigOpenModal) return;
+  cbtOrigOpenModal(
+    "Exam Chal Raha Hai!",
+    `<p class="muted" style="margin-bottom:14px;">${msgHtml}</p>
+     <div class="btn-row">
+       <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtResumeExamFromBackConfirm()">Exam Jari Rakho</button>
+       <button type="button" class="btn btn-danger-outline" onclick="cbtConfirmExitExamFromBack()">Exit Exam</button>
+     </div>`
+  );
+}
+
+function cbtWrapNavFn(fnName, routeBuilder) {
+  const orig = window[fnName];
+  if (typeof orig !== "function") return;
+  window[fnName] = function (...args) {
+    if (!cbtIsRestoring) {
+      const r = routeBuilder(...args);
+      if (r) cbtNavRecord(r);
+    }
+    return orig.apply(this, args);
+  };
+}
+
+function initRealBackHistoryRouter() {
+  if (cbtNavWrapped) return;
+  cbtNavWrapped = true;
+
+  // 1. Wrap Modal & Palette Drawer cleanly
+  cbtOrigOpenModal = window.openModal;
+  cbtOrigCloseModal = window.closeModal;
+  const origOpenPalette = window.openPaletteDrawer;
+  cbtOrigClosePalette = window.closePaletteDrawer;
+  const origOpenPqPalette = window.openPqPaletteDrawer;
+  const origOpenPyqPalette = window.openPyqPaletteDrawer;
+
+  window.openModal = function (...args) {
+    const ov = document.getElementById("modal-overlay");
+    const wasHidden = !ov || ov.classList.contains("hidden");
+    const res = cbtOrigOpenModal.apply(this, args);
+    if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "modal" });
+    return res;
+  };
+
+  window.closeModal = function (...args) {
+    const res = cbtOrigCloseModal.apply(this, args);
+    if (cbtExamBackConfirmOpen) {
+      cbtResumeExamFromBackConfirm();
+      return res;
+    }
+    cbtScheduleOverlayPop("modal");
+    return res;
+  };
+
+  const modalCloseBtn = document.getElementById("modal-close");
+  if (modalCloseBtn && cbtOrigCloseModal) {
+    modalCloseBtn.removeEventListener("click", cbtOrigCloseModal);
+    modalCloseBtn.addEventListener("click", () => window.closeModal());
+  }
+
+  const wrapPaletteOpener = (name, fn) => {
+    if (typeof fn !== "function") return;
+    window[name] = function (...args) {
+      const ov = document.getElementById("palette-overlay");
+      const wasHidden = !ov || ov.classList.contains("hidden");
+      const res = fn.apply(this, args);
+      if (wasHidden && !cbtIsRestoring) cbtNavRecord({ type: "overlay", name: "palette" });
+      return res;
+    };
+  };
+  wrapPaletteOpener("openPaletteDrawer", origOpenPalette);
+  wrapPaletteOpener("openPqPaletteDrawer", origOpenPqPalette);
+  wrapPaletteOpener("openPyqPaletteDrawer", origOpenPyqPalette);
+
+  if (typeof cbtOrigClosePalette === "function") {
+    window.closePaletteDrawer = function (...args) {
+      const res = cbtOrigClosePalette.apply(this, args);
+      cbtScheduleOverlayPop("palette");
+      return res;
+    };
+  }
+
+  // 2. Wrap initial route restoration so boot screen becomes clean Root [0]
+  const origRestore = window.restoreSavedRoute;
+  if (typeof origRestore === "function") {
+    window.restoreSavedRoute = async function (...args) {
+      cbtIsRestoring = true;
+      try {
+        await origRestore.apply(this, args);
+      } finally {
+        cbtIsRestoring = false;
+        cbtResetNavRoot(cbtGetCurrentRenderedRoute());
+      }
+    };
+  }
+
+  // 3. Wrap all forward navigation functions across app.js, premium.js & pyq.js
+  cbtWrapNavFn("switchTab", (tab) => ({ type: "tab", tab }));
+  cbtWrapNavFn("openBuilder", (subId) => ({ type: "builder", subId }));
+  cbtWrapNavFn("startOrResumeExam", (subId) => ({ type: "exam", subId }));
+  cbtWrapNavFn("openHistoryFolder", (folderKey) => ({ type: "historyFolder", folder: folderKey }));
+  cbtWrapNavFn("closeHistoryFolder", () => ({ type: "tab", tab: "history" }));
+  cbtWrapNavFn("openHistorySubject", (subId) => ({ type: "historySubject", subId }));
+  cbtWrapNavFn("openFriendReview", (userId) => ({ type: "historyReview", subId: historySubjectId, userId }));
+  cbtWrapNavFn("jumpToMyResult", (subId) => ({ type: "historyReview", subId, userId: currentUser ? currentUser.id : "" }));
+
+  cbtWrapNavFn("openPersonalHistoryView", () => ({ type: "personalHistory" }));
+  cbtWrapNavFn("openPersonalQuizReview", (quizId) => ({ type: "personalReview", quizId }));
+  cbtWrapNavFn("startPersonalExam", (quizId) => ({ type: "pqExam", quizId }));
+  cbtWrapNavFn("startRevisionQuiz", () => ({ type: "revQuiz" }));
+  cbtWrapNavFn("startTestReattemptPractice", () => ({ type: "revQuiz" }));
+
+  cbtWrapNavFn("openPyqFullMocksView", (examFilter) => ({ type: "pyqFull", examFilter: examFilter || "all" }));
+  cbtWrapNavFn("openPyqSubjectView", (subjectKey) => ({ type: "pyqSubject", subject: subjectKey }));
+  cbtWrapNavFn("openPyqReview", (pyqId) => ({ type: "pyqReview", pyqId }));
+  cbtWrapNavFn("openPyqReadMode", (pyqId) => ({ type: "pyqRead", pyqId }));
+  cbtWrapNavFn("openPyqUploadStudio", (type, editId, presetSubject) => ({ type: "pyqStudio", studioType: type || "chapter", editId: editId || null, presetSubject: presetSubject || null }));
+  cbtWrapNavFn("startPyqExam", (pyqId) => ({ type: "pyqExam", pyqId }));
+
+  // Agar exam me Summary/Skip screen se Back dab kar Question par aaye the, next tap par exam guard re-arm kar do
+  document.addEventListener("pointerdown", () => {
+    if (cbtExamNeedsRearm && !cbtExamBackConfirmOpen) {
+      const examRoute = cbtGetActiveExamRoute();
+      if (examRoute) {
+        cbtExamNeedsRearm = false;
+        cbtNavIdx++;
+        cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
+        cbtNavStack.push(examRoute);
+        try {
+          window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: examRoute }, "", `#s${cbtNavIdx}`);
+        } catch (_) {}
+      }
+    }
+  }, { passive: true, capture: true });
+
+  // 4. Real popstate listener — har phone < Back press par exact previous screen restore karega
+  window.addEventListener("popstate", (ev) => {
+    if (cbtIgnoreNextPop > 0) {
+      cbtIgnoreNextPop--;
       return;
     }
 
-    // 1. Login screen par double-back to exit
-    const loginScr = document.getElementById("login-screen");
-    if (loginScr && loginScr.classList.contains("active")) {
-      handleDoubleBackExit();
+    const st = ev.state;
+    const prevTop = cbtNavStack[cbtNavIdx];
+
+    if (st && st.cbtNav && typeof st.idx === "number") {
+      cbtNavIdx = st.idx;
+      cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+      if (st.route) cbtNavStack[cbtNavIdx] = st.route;
+    } else if (cbtNavIdx > 0) {
+      cbtNavIdx--;
+      cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+    }
+
+    // Case 1: Sirf Palette ya Modal khula tha -> usko 0ms me band karo, neeche ki screen untouched rahegi
+    const palOv = document.getElementById("palette-overlay");
+    if (palOv && !palOv.classList.contains("hidden")) {
+      if (cbtOrigClosePalette) cbtOrigClosePalette();
+      return;
+    }
+    const modOv = document.getElementById("modal-overlay");
+    if (modOv && !modOv.classList.contains("hidden")) {
+      if (cbtExamBackConfirmOpen) {
+        // Confirm modal khula hone par user ne dobara Back dabaya -> cleanly exit exam
+        cbtConfirmExitExamFromBack();
+        return;
+      }
+      if (cbtOrigCloseModal) cbtOrigCloseModal();
       return;
     }
 
-    // 2. Sabse pehle open Palette Drawer ya Modal band karo
-    const paletteOv = document.getElementById("palette-overlay");
-    if (paletteOv && !paletteOv.classList.contains("hidden")) {
-      armMobileBackGuard();
-      closePaletteDrawer();
-      return;
-    }
-
-    const modalOv = document.getElementById("modal-overlay");
-    if (modalOv && !modalOv.classList.contains("hidden")) {
-      armMobileBackGuard();
-      closeModal();
-      return;
-    }
-
-    // 3. ACTIVE EXAMS PROTECTION (Galti se back dabne par kabhi bahar nahi hoga)
+    // Case 2: Active Exam Protection
     if (examSubjectId) {
-      armMobileBackGuard();
       if (examScreenMode !== "runner") {
         examScreenMode = "runner";
+        cbtExamNeedsRearm = true;
         renderExamScreen();
       } else {
-        openModal(
-          "Exam Chal Raha Hai!",
-          `<p class="muted" style="margin-bottom:14px;">Kya tum exam screen se bahar nikalna chahte ho? (Timer server par chalta rahega, tum wapas aa sakte ho.)</p>
-           <div class="btn-row">
-             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
-             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); switchTab('live');">Exit Screen</button>
-           </div>`
-        );
+        cbtShowExamBackConfirmModal("Kya tum exam screen se bahar nikalna chahte ho? (Timer server par chalta rahega, tum wapas aa sakte ho.)");
       }
       return;
     }
 
     if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && pqRun) {
-      armMobileBackGuard();
       if (pqRun.screenMode !== "runner") {
         pqRun.screenMode = "runner";
+        cbtExamNeedsRearm = true;
         renderPersonalExamScreen();
       } else {
-        openModal(
-          "Private Exam Chal Raha Hai!",
-          `<p class="muted" style="margin-bottom:14px;">Bina submit kiye exam se bahar nikalna hai? Tumhara quiz <b>All Tests → My Self Quiz</b> me saved rahega.</p>
-           <div class="btn-row">
-             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
-             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); stopPersonalQuizMode(); setExamChrome(false); openPersonalHistoryView();">Exit Exam</button>
-           </div>`
-        );
+        cbtShowExamBackConfirmModal("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz <b>All Tests → My Self Quiz</b> me saved rahega.");
       }
       return;
     }
 
     if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && pyqRun) {
-      armMobileBackGuard();
       if (pyqRun.screenMode !== "runner") {
         pyqRun.screenMode = "runner";
+        cbtExamNeedsRearm = true;
         renderPyqExamScreen();
       } else {
-        openModal(
-          "PYQ Exam Chal Raha Hai!",
-          `<p class="muted" style="margin-bottom:14px;">Bina submit kiye is PYQ exam se bahar nikalna hai?</p>
-           <div class="btn-row">
-             <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal()">Exam Jari Rakho</button>
-             <button type="button" class="btn btn-danger-outline" onclick="closeModal(); safeExitPyqExamFromBack();">Exit Exam</button>
-           </div>`
-        );
+        cbtShowExamBackConfirmModal("Bina submit kiye is PYQ exam se bahar nikalna hai?");
       }
       return;
     }
 
-    if (typeof revQuizActive !== "undefined" && revQuizActive) {
-      armMobileBackGuard();
-      exitRevisionQuiz();
-      return;
+    // Case 3: Exact pichhli screen ko 0ms me restore karo!
+    const targetRoute = (st && st.cbtNav && st.route) ? st.route : cbtNavStack[cbtNavIdx];
+    if (targetRoute && targetRoute.type !== "overlay") {
+      if (prevTop && prevTop.type === "overlay") return;
+      cbtRestoreRouteFast(targetRoute);
     }
-
-    // 4. NESTED PAGES (1-STEP BACK)
-    if (builderSubjectId) {
-      armMobileBackGuard();
-      switchTab("create");
-      return;
-    }
-
-    if (typeof pyqStudio !== "undefined" && pyqStudio) {
-      armMobileBackGuard();
-      exitPyqUploadStudio();
-      return;
-    }
-
-    if (historySubjectId && historyInspectUserId) {
-      armMobileBackGuard();
-      openHistorySubject(historySubjectId);
-      return;
-    }
-
-    if (historySubjectId) {
-      armMobileBackGuard();
-      openHistoryFolder(historyFolder || "Group Test");
-      return;
-    }
-
-    if (historyFolder) {
-      armMobileBackGuard();
-      closeHistoryFolder();
-      return;
-    }
-
-    // Personal History / Review, PYQ Lists / Read Mode / Review: screen ka exact "←" back button trigger karo
-    const mainEl = document.getElementById("main-view");
-    if (mainEl) {
-      const backBtn = Array.from(mainEl.querySelectorAll("button")).find((b) =>
-        b.textContent.trim().startsWith("←")
-      );
-      if (backBtn && !backBtn.disabled) {
-        armMobileBackGuard();
-        backBtn.click();
-        return;
-      }
-    }
-
-    // 5. Agar kisi doosre bottom tab (Live / All Tests / My Stats) par ho to Home (Create) tab par aao
-    if (activeTab && activeTab !== "create") {
-      armMobileBackGuard();
-      switchTab("create");
-      return;
-    }
-
-    // 6. Home screen par: Double-back press to exit
-    handleDoubleBackExit();
   });
 }
 
-function safeExitPyqExamFromBack() {
-  if (typeof pyqActiveMeta === "undefined") return;
-  const meta = pyqActiveMeta;
-  if (typeof stopPyqMode === "function") stopPyqMode();
-  setExamChrome(false);
-  if (meta && meta.type === "full" && typeof openPyqFullMocksView === "function") {
-    openPyqFullMocksView(meta.examType || "all");
-  } else if (meta && meta.subject && typeof openPyqSubjectView === "function") {
-    openPyqSubjectView(meta.subject);
-  } else {
-    switchTab("history");
-  }
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initRealBackHistoryRouter);
+} else {
+  initRealBackHistoryRouter();
 }
-
-function handleDoubleBackExit() {
-  const now = Date.now();
-  if (now - cbtBackExitTs < 2500) {
-    cbtExitingApp = true;
-    window.history.back();
-  } else {
-    cbtBackExitTs = now;
-    armMobileBackGuard();
-    haptic(12);
-    showToast("App band karne ke liye dobara Back dabao");
-  }
-}
-
-initMobileBackNavigation();
