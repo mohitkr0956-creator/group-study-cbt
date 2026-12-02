@@ -3874,3 +3874,383 @@ document.addEventListener("visibilitychange", () => {
     pyqIndexCache.uid = "";
   }
 });
+/* =========================================================
+   SAME-PAGE REFRESH MEMORY & MID-EXAM RESUME (ALL SCREENS)
+   - Physics / Subject PYQ / Full Mocks / Review / Read Mode /
+     Upload Studio / My Self Quiz / Active Exam -> Refresh par
+     exact wahi page fresh data ke saath reload hoga!
+========================================================= */
+const CBT_REFRESH_ROUTE_KEY = "cbt_refresh_route_v1";
+const CBT_PYQ_EXAM_SNAP_KEY = "cbt_pyq_exam_snap_v1";
+const CBT_PQ_EXAM_SNAP_KEY = "cbt_pq_exam_snap_v1";
+
+function cbtSaveRefreshRoute(route) {
+  if (!currentUser || !route || route.type === "overlay") return;
+  try {
+    const extra = {};
+    if (route.type === "pyqFull" && typeof pyqCurrentFullFilter !== "undefined") {
+      extra.examFilter = pyqCurrentFullFilter;
+    }
+    if (route.type === "pyqSubject" && typeof pyqChapterExamTagFilter !== "undefined") {
+      extra.examTagFilter = pyqChapterExamTagFilter;
+    }
+    if (route.type === "historyFolder" && typeof historyGroupTypeFilter !== "undefined") {
+      extra.groupTypeFilter = historyGroupTypeFilter;
+    }
+    sessionStorage.setItem(
+      CBT_REFRESH_ROUTE_KEY,
+      JSON.stringify({ uid: currentUser.id, route, extra, savedAt: Date.now() })
+    );
+  } catch (_) {}
+}
+
+function cbtReadRefreshRoute() {
+  try {
+    const raw = sessionStorage.getItem(CBT_REFRESH_ROUTE_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !currentUser || obj.uid !== currentUser.id || !obj.route) return null;
+    return obj;
+  } catch (_) {
+    return null;
+  }
+}
+
+function cbtClearRefreshState() {
+  try {
+    sessionStorage.removeItem(CBT_REFRESH_ROUTE_KEY);
+    sessionStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
+    sessionStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+  } catch (_) {}
+}
+
+function cbtSnapshotActivePrivateExams() {
+  if (!currentUser) return;
+  try {
+    if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun) {
+      const wrongIds =
+        pyqRun.isWrongRetry && pyqRun.sections && pyqRun.sections[0]
+          ? pyqRun.sections[0].questions.map((q) => q.id)
+          : [];
+      sessionStorage.setItem(
+        CBT_PYQ_EXAM_SNAP_KEY,
+        JSON.stringify({
+          uid: currentUser.id,
+          pyqId: pyqActiveMeta.id,
+          activeSecIdx: pyqRun.activeSecIdx || 0,
+          qIdx: pyqRun.qIdx || 0,
+          secIndices: pyqRun.secIndices || {},
+          answers: pyqRun.answers || {},
+          visited: pyqRun.visited || {},
+          marked: pyqRun.marked || {},
+          qTimes: pyqRun.qTimes || {},
+          startedAt: pyqRun.startedAt,
+          durationMin: pyqRun.durationMin,
+          screenMode: pyqRun.screenMode === "summary" ? "summary" : "runner",
+          isWrongRetry: Boolean(pyqRun.isWrongRetry),
+          wrongOnlyIds: wrongIds
+        })
+      );
+    } else {
+      sessionStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
+    }
+
+    if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun) {
+      sessionStorage.setItem(
+        CBT_PQ_EXAM_SNAP_KEY,
+        JSON.stringify({
+          uid: currentUser.id,
+          quizId: pqActiveQuiz.id,
+          qIdx: pqRun.qIdx || 0,
+          answers: pqRun.answers || {},
+          visited: pqRun.visited || {},
+          marked: pqRun.marked || {},
+          qTimes: pqRun.qTimes || {},
+          startedAt: pqRun.startedAt,
+          screenMode: pqRun.screenMode === "summary" ? "summary" : "runner",
+          isReattempt: Boolean(pqRun.isReattempt)
+        })
+      );
+    } else {
+      sessionStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+    }
+  } catch (_) {}
+}
+
+function cbtSyncRefreshSnapshotNow() {
+  if (!currentUser || cbtIsRestoring) return;
+  cbtSnapshotActivePrivateExams();
+  let cur = cbtNavStack && cbtNavStack[cbtNavIdx];
+  if (!cur || cur.type === "overlay") {
+    for (let i = cbtNavIdx - 1; i >= 0; i--) {
+      if (cbtNavStack[i] && cbtNavStack[i].type !== "overlay") {
+        cur = cbtNavStack[i];
+        break;
+      }
+    }
+  }
+  if (cur && cur.type !== "overlay") {
+    const r = { ...cur };
+    if (r.type === "pyqFull" && typeof pyqCurrentFullFilter !== "undefined") {
+      r.examFilter = pyqCurrentFullFilter;
+    }
+    cbtSaveRefreshRoute(r);
+  }
+}
+
+// 1. Har screen change par current page turant save karo
+if (typeof window.cbtNavToRootTab === "function" && !window.cbtNavToRootTab.__cbtRefWrapped) {
+  const origRootTab = window.cbtNavToRootTab;
+  window.cbtNavToRootTab = function (tab, ...rest) {
+    const res = origRootTab.apply(this, [tab, ...rest]);
+    cbtSaveRefreshRoute({ type: "tab", tab: tab || "create" });
+    cbtSnapshotActivePrivateExams();
+    return res;
+  };
+  window.cbtNavToRootTab.__cbtRefWrapped = true;
+}
+
+if (typeof window.cbtNavRecord === "function" && !window.cbtNavRecord.__cbtRefWrapped) {
+  const origRecord = window.cbtNavRecord;
+  window.cbtNavRecord = function (route, ...rest) {
+    const res = origRecord.apply(this, [route, ...rest]);
+    if (route && route.type !== "overlay") {
+      cbtSaveRefreshRoute(route);
+      cbtSnapshotActivePrivateExams();
+    }
+    return res;
+  };
+  window.cbtNavRecord.__cbtRefWrapped = true;
+}
+
+if (typeof window.cbtRestoreRouteFast === "function" && !window.cbtRestoreRouteFast.__cbtRefWrapped) {
+  const origFast = window.cbtRestoreRouteFast;
+  window.cbtRestoreRouteFast = function (route, ...rest) {
+    const res = origFast.apply(this, [route, ...rest]);
+    if (route && route.type !== "overlay") {
+      cbtSaveRefreshRoute(route);
+      cbtSnapshotActivePrivateExams();
+    }
+    return res;
+  };
+  window.cbtRestoreRouteFast.__cbtRefWrapped = true;
+}
+
+// My Self Quiz & PYQ screens ko background auto-sync se protect rakho
+if (typeof window.cbtCanAutoRefreshView === "function" && !window.cbtCanAutoRefreshView.__cbtRefWrapped) {
+  const origCanRefresh = window.cbtCanAutoRefreshView;
+  window.cbtCanAutoRefreshView = function (...args) {
+    const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
+    if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqExam"].includes(cur.type)) {
+      return false;
+    }
+    return origCanRefresh.apply(this, args);
+  };
+  window.cbtCanAutoRefreshView.__cbtRefWrapped = true;
+}
+
+// 2. Refresh hone par exact wahi page (+ active exam answers & timer) restore karo
+async function cbtRestoreCustomRefreshRoute(savedObj) {
+  if (!savedObj || !savedObj.route) return null;
+  const r = savedObj.route;
+  const extra = savedObj.extra || {};
+
+  switch (r.type) {
+    case "pyqSubject": {
+      if (typeof openPyqSubjectView === "function" && r.subject) {
+        await openPyqSubjectView(r.subject, true);
+        if (extra.examTagFilter && typeof pyqChapterExamTagFilter !== "undefined") {
+          pyqChapterExamTagFilter = extra.examTagFilter;
+          if (typeof renderPyqSubjectChapterList === "function") renderPyqSubjectChapterList();
+        }
+        return r;
+      }
+      return null;
+    }
+
+    case "pyqFull": {
+      if (typeof openPyqFullMocksView === "function") {
+        const ef = extra.examFilter || r.examFilter || "all";
+        await openPyqFullMocksView(ef, true);
+        return { type: "pyqFull", examFilter: ef };
+      }
+      return null;
+    }
+
+    case "pyqReview": {
+      if (typeof openPyqReview === "function" && r.pyqId) {
+        await openPyqReview(r.pyqId);
+        return r;
+      }
+      return null;
+    }
+
+    case "pyqRead": {
+      if (typeof openPyqReadMode === "function" && r.pyqId) {
+        await openPyqReadMode(r.pyqId);
+        return r;
+      }
+      return null;
+    }
+
+    case "pyqStudio": {
+      if (currentUser.role === "admin" && typeof openPyqUploadStudio === "function") {
+        await openPyqUploadStudio(r.studioType || "chapter", r.editId || null, r.presetSubject || null);
+        return r;
+      }
+      return null;
+    }
+
+    case "pyqExam": {
+      if (typeof startPyqExam === "function" && r.pyqId) {
+        let snap = null;
+        try { snap = JSON.parse(sessionStorage.getItem(CBT_PYQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
+        const validSnap = snap && snap.uid === currentUser.id && snap.pyqId === r.pyqId;
+        const leftSec = validSnap
+          ? (snap.durationMin || 20) * 60 - Math.floor((Date.now() - snap.startedAt) / 1000)
+          : 1;
+        if (validSnap && leftSec > 5) {
+          const opts = snap.isWrongRetry && Array.isArray(snap.wrongOnlyIds) && snap.wrongOnlyIds.length
+            ? { wrongOnlyIds: snap.wrongOnlyIds }
+            : {};
+          await startPyqExam(r.pyqId, opts);
+          if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && pyqActiveMeta.id === r.pyqId) {
+            const maxSec = Math.max(0, pyqRun.sections.length - 1);
+            pyqRun.activeSecIdx = Math.max(0, Math.min(snap.activeSecIdx || 0, maxSec));
+            const maxQ = Math.max(0, (pyqRun.sections[pyqRun.activeSecIdx].questions.length || 1) - 1);
+            pyqRun.qIdx = Math.max(0, Math.min(snap.qIdx || 0, maxQ));
+            pyqRun.secIndices = snap.secIndices || {};
+            pyqRun.answers = snap.answers || {};
+            pyqRun.visited = snap.visited || {};
+            pyqRun.marked = snap.marked || {};
+            pyqRun.qTimes = snap.qTimes || {};
+            pyqRun.startedAt = snap.startedAt || pyqRun.startedAt;
+            pyqRun.durationMin = snap.durationMin || pyqRun.durationMin;
+            pyqRun.screenMode = snap.screenMode === "summary" ? "summary" : "runner";
+            if (typeof renderPyqExamScreen === "function") renderPyqExamScreen();
+            return r;
+          }
+        }
+        await startPyqExam(r.pyqId);
+        return r;
+      }
+      return null;
+    }
+
+    case "personalHistory": {
+      if (typeof openPersonalHistoryView === "function") {
+        await openPersonalHistoryView(true);
+        return r;
+      }
+      return null;
+    }
+
+    case "personalReview": {
+      if (typeof loadPersonalQuizzes === "function" && typeof openPersonalQuizReview === "function" && r.quizId) {
+        activeTab = "history";
+        document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+        await loadPersonalQuizzes(false);
+        openPersonalQuizReview(r.quizId);
+        return r;
+      }
+      return null;
+    }
+
+    case "pqExam": {
+      if (typeof startPersonalExam === "function" && r.quizId) {
+        let snap = null;
+        try { snap = JSON.parse(sessionStorage.getItem(CBT_PQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
+        const validSnap = snap && snap.uid === currentUser.id && snap.quizId === r.quizId;
+        await startPersonalExam(r.quizId, Boolean(validSnap && snap.isReattempt));
+        if (validSnap && typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && pqActiveQuiz.id === r.quizId) {
+          const leftSec = (pqActiveQuiz.timeMin || 15) * 60 - Math.floor((Date.now() - snap.startedAt) / 1000);
+          if (leftSec > 5) {
+            const maxQ = Math.max(0, (pqActiveQuiz.questions.length || 1) - 1);
+            pqRun.qIdx = Math.max(0, Math.min(snap.qIdx || 0, maxQ));
+            pqRun.answers = snap.answers || {};
+            pqRun.visited = snap.visited || {};
+            pqRun.marked = snap.marked || {};
+            pqRun.qTimes = snap.qTimes || {};
+            pqRun.startedAt = snap.startedAt || pqRun.startedAt;
+            pqRun.screenMode = snap.screenMode === "summary" ? "summary" : "runner";
+            if (typeof renderPersonalExamScreen === "function") renderPersonalExamScreen();
+          }
+        }
+        return r;
+      }
+      return null;
+    }
+
+    default:
+      return null;
+  }
+}
+
+function cbtInstallRefreshRestoreHook() {
+  if (typeof window.restoreSavedRoute !== "function" || window.restoreSavedRoute.__cbtRefRestoreWrapped) return;
+  const baseRestore = window.restoreSavedRoute;
+  const enhancedRestore = async function (...args) {
+    if (typeof cbtBindAllNavWrappers === "function") cbtBindAllNavWrappers();
+    const savedObj = cbtReadRefreshRoute();
+    const customTypes = [
+      "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqExam",
+      "personalHistory", "personalReview", "pqExam"
+    ];
+
+    if (savedObj && savedObj.route && customTypes.includes(savedObj.route.type)) {
+      cbtIsRestoring = true;
+      let restoredRoute = null;
+      try {
+        restoredRoute = await cbtRestoreCustomRefreshRoute(savedObj);
+      } catch (err) {
+        console.warn("Refresh restore fallback:", err);
+      } finally {
+        cbtIsRestoring = false;
+      }
+      if (restoredRoute) {
+        cbtResetNavRoot(restoredRoute);
+        cbtSaveRefreshRoute(restoredRoute);
+        if (typeof cbtScrollTopInstant === "function") cbtScrollTopInstant();
+        return;
+      }
+    }
+
+    if (savedObj && savedObj.route && savedObj.route.type === "historyFolder" && savedObj.extra && savedObj.extra.groupTypeFilter) {
+      historyGroupTypeFilter = savedObj.extra.groupTypeFilter;
+    }
+
+    await baseRestore.apply(this, args);
+    const landed = cbtGetCurrentRenderedRoute();
+    cbtSaveRefreshRoute(landed);
+  };
+  enhancedRestore.__cbtWrapped = true;
+  enhancedRestore.__cbtRefRestoreWrapped = true;
+  window.restoreSavedRoute = enhancedRestore;
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", cbtInstallRefreshRestoreHook);
+} else {
+  cbtInstallRefreshRestoreHook();
+}
+
+// Refresh se theek pehle aur active exam ke dauran auto-snapshot save karo
+window.addEventListener("pagehide", cbtSyncRefreshSnapshotNow);
+window.addEventListener("beforeunload", cbtSyncRefreshSnapshotNow);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) cbtSyncRefreshSnapshotNow();
+});
+document.addEventListener("click", () => {
+  setTimeout(cbtSyncRefreshSnapshotNow, 60);
+}, { passive: true });
+setInterval(() => {
+  if ((typeof pyqRun !== "undefined" && pyqRun) || (typeof pqRun !== "undefined" && pqRun)) {
+    cbtSnapshotActivePrivateExams();
+  }
+}, 3000);
+
+if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "function") {
+  auth.onAuthStateChanged((fbUser) => {
+    if (!fbUser) cbtClearRefreshState();
+  });
+}
