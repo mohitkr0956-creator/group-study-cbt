@@ -50,6 +50,7 @@ let pyqReadState = null;
 // Admin Upload Studio State
 let pyqStudio = null;
 let pyqStudioFiles = [];
+let pyqWrongRetryMap = {};
 
 /* =========================================================
    HELPERS & DAILY STREAK
@@ -970,7 +971,7 @@ function switchPyqSection(secIdx) {
   pyqRun.activeSecIdx = secIdx;
   const savedIdx = pyqRun.secIndices[secIdx] || 0;
   pyqRun.qIdx = Math.max(0, Math.min(savedIdx, pyqRun.sections[secIdx].questions.length - 1));
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo(0, 0);
   renderPyqExamScreen();
 }
 
@@ -1005,7 +1006,7 @@ function pyqPrevQ() {
     pyqRun.activeSecIdx--;
     pyqRun.qIdx = pyqRun.sections[pyqRun.activeSecIdx].questions.length - 1;
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo(0, 0);
   renderPyqExamScreen();
 }
 
@@ -1024,7 +1025,7 @@ function pyqNextQ() {
       pyqRun.screenMode = "summary";
     }
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo(0, 0);
   renderPyqExamScreen();
 }
 
@@ -1123,7 +1124,7 @@ function jumpPyqQ(secIdx, qIdx) {
   pyqRun.secIndices[secIdx] = qIdx;
   pyqRun.screenMode = "runner";
   closePaletteDrawer();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo(0, 0);
   renderPyqExamScreen();
 }
 
@@ -1275,7 +1276,17 @@ async function finalizePyqExam(isAuto) {
   }
 }
 
+function startPyqWrongRetry(pyqId) {
+  const ids = pyqWrongRetryMap[pyqId] || [];
+  if (!ids.length) {
+    showToast("Retry ke liye koi galat question nahi bacha!", "success");
+    return;
+  }
+  startPyqExam(pyqId, { wrongOnlyIds: ids });
+}
+
 function renderPyqWrongRetrySummary(snap) {
+  pyqWrongRetryMap[snap.meta.id] = snap.wrongIds || [];
   document.getElementById("main-view").innerHTML = `
     <div class="card hero-result-card anim-in">
       <h3>🔁 Wrong Questions Retry Complete!</h3>
@@ -1288,7 +1299,7 @@ function renderPyqWrongRetrySummary(snap) {
       <div class="btn-row" style="margin-top:14px;">
         ${
           snap.wrongIds.length
-            ? `<button class="btn btn-warn btn-full" onclick="startPyqExam('${snap.meta.id}', { wrongOnlyIds: ${JSON.stringify(snap.wrongIds)} })">🔁 Baaki ${snap.wrongIds.length} Galat Phir Se Try Karo</button>`
+            ? `<button class="btn btn-warn btn-full" onclick="startPyqWrongRetry('${snap.meta.id}')">🔁 Baaki ${snap.wrongIds.length} Galat Phir Se Try Karo</button>`
             : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Sabhi purani galtiyan 100% clear ho gayin!</div>`
         }
         <button class="btn btn-outline btn-full" onclick="openPyqReview('${snap.meta.id}')">&larr; Back to Full Analysis</button>
@@ -1309,7 +1320,7 @@ async function openPyqReview(pyqId) {
     pyqReviewId = pyqId;
     pyqReviewSectionFilter = "all";
     pyqReviewStatusFilter = "all";
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo(0, 0);
     renderPyqReviewScreen();
   } finally {
     setLoading(false);
@@ -1340,6 +1351,7 @@ function renderPyqReviewScreen() {
   const wrongIds = questions
     .filter((q) => answers[q.id] && answers[q.id] !== q.correct)
     .map((q) => q.id);
+  pyqWrongRetryMap[meta.id] = wrongIds;
 
   // Time-Killer Questions (Slowest Wrong or Skipped with >= 15s)
   const timeKillers = questions
@@ -1550,7 +1562,7 @@ function renderPyqReviewScreen() {
 
       ${
         wrongIds.length
-          ? `<button class="btn btn-warn btn-full" style="margin-top:12px;" onclick='startPyqExam("${meta.id}", { wrongOnlyIds: ${JSON.stringify(wrongIds)} })'>
+          ? `<button class="btn btn-warn btn-full" style="margin-top:12px;" onclick="startPyqWrongRetry('${meta.id}')">
                🔁 Sirf ${wrongIds.length} Galat Sawal Dobara Do (Smart Retry)
              </button>`
           : ""
@@ -1582,7 +1594,7 @@ async function openPyqReadMode(pyqId) {
     }
     pyqViewActive = true;
     pyqReadState = { meta, questions: qs, showAnswers: true, secFilter: "all" };
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo(0, 0);
     renderPyqReadMode();
   } finally {
     setLoading(false);
