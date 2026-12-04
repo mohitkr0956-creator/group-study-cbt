@@ -477,19 +477,6 @@ async function openPyqSubjectView(subjectKey, force = false) {
   }
 }
 
-function filterPyqChapterCards(val) {
-  const q = String(val || "").trim().toLowerCase();
-  const cards = document.querySelectorAll("#pyq-ch-list .pyq-ch-card");
-  let shown = 0;
-  cards.forEach((el) => {
-    const match = !q || (el.dataset.search || "").includes(q);
-    el.classList.toggle("hidden", !match);
-    if (match) shown++;
-  });
-  const emptyEl = document.getElementById("pyq-ch-search-empty");
-  if (emptyEl) emptyEl.classList.toggle("hidden", shown > 0 || !cards.length);
-}
-
 function renderPyqSubjectChapterList() {
   const isAdmin = currentUser && currentUser.role === "admin";
   const meta = getPyqSubjectMeta(pyqCurrentSubject);
@@ -505,7 +492,7 @@ function renderPyqSubjectChapterList() {
   );
 
   const tagPills = uniqueTags.length
-    ? `<div class="filter-bar" style="margin:6px 0 8px;">
+    ? `<div class="filter-bar">
          <button class="filter-pill ${pyqChapterExamTagFilter === "all" ? "active" : ""}" onclick="pyqChapterExamTagFilter='all'; renderPyqSubjectChapterList();">All (${allChapters.length})</button>
          ${uniqueTags
            .map((t) => `<button class="filter-pill ${pyqChapterExamTagFilter === t ? "active" : ""}" onclick="pyqChapterExamTagFilter='${escJs(t)}'; renderPyqSubjectChapterList();">${esc(t)}</button>`)
@@ -513,84 +500,81 @@ function renderPyqSubjectChapterList() {
        </div>`
     : "";
 
-  const searchBarHtml = allChapters.length >= 6
-    ? `<div style="margin:6px 0 8px;">
-         <input type="search" id="pyq-ch-search" class="pyq-ch-search" placeholder="🔍 Chapter naam dhoondho (${filtered.length})..." oninput="filterPyqChapterCards(this.value)" />
-       </div>`
-    : "";
-
   const listHtml = filtered.length
-    ? `<div id="pyq-ch-list">` +
-      filtered
-        .map((m, idx) => {
+    ? filtered
+        .map((m) => {
           const att = pyqIndexCache.attempts[m.id];
-          const searchKey = `${m.title || ""} ${m.examTag || ""}`.toLowerCase();
-          const growthInline = att
-            ? ` • <span style="color:var(--success);font-weight:800;">Best ${att.bestPercent}%</span> (${att.attemptCount || 1}x)`
+          const growthHtml = att
+            ? `<div class="pyq-growth-strip">
+                 <span>✓ Attempts: <b>${att.attemptCount || 1}</b></span>
+                 <span>1st: <b>${att.firstPercent}%</b></span>
+                 <span>Best: <b style="color:var(--success);">${att.bestPercent}%</b>${
+                   att.attemptCount > 1 && att.bestPercent > att.firstPercent
+                     ? ` (+${round2(att.bestPercent - att.firstPercent)}%)`
+                     : ""
+                 }</span>
+               </div>`
             : "";
 
           return `
-            <div class="card pyq-ch-card anim-in" data-search="${esc(searchKey)}">
-              <div class="pyq-ch-top">
-                <span class="pyq-ch-num">${idx + 1}</span>
-                <div class="pyq-ch-info">
-                  <div class="pyq-ch-title">${esc(m.title)}</div>
-                  <div class="pyq-ch-meta">
-                    <span>${m.totalQ || 0} Qs • ${m.timeMin}m</span>
-                    ${m.examTag ? `<span class="pyq-ch-tag">${esc(m.examTag)}</span>` : ""}
-                    ${growthInline}
+            <div class="card anim-in">
+              <div class="card-header" style="margin-bottom:5px;">
+                <div style="min-width:0;">
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;">
+                    ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
+                    <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${m.totalQ || 0} Qs • ${m.timeMin}m</span>
                   </div>
+                  <h3>${esc(m.title)}</h3>
                 </div>
-                ${att ? `<span class="badge badge-live pyq-ch-score">${att.bestPercent}%</span>` : ""}
+                <span class="badge ${att ? "badge-live" : "badge-locked"}">${att ? `${att.bestPercent}%` : "🔒 Private"}</span>
               </div>
 
-              <div class="pyq-ch-actions">
-                <button class="btn btn-success pyq-ch-btn" style="flex:1;" onclick="startPyqExam('${m.id}')">
-                  ${att ? "🔄 Re-Exam" : "▶ Exam"}
+              ${growthHtml}
+
+              <div class="btn-row">
+                <button class="btn btn-success btn-sm" style="flex:1;" onclick="startPyqExam('${m.id}')">
+                  ${att ? "🔄 Exam Again" : "▶ Exam Mode"}
                 </button>
-                <button class="btn btn-outline pyq-ch-btn" onclick="openPyqReadMode('${m.id}')">📖 Read</button>
-                ${att ? `<button class="btn btn-primary pyq-ch-btn" onclick="openPyqReview('${m.id}')">📊 Analysis</button>` : ""}
+                <button class="btn btn-outline btn-sm" onclick="openPyqReadMode('${m.id}')">📖 Read</button>
+                ${att ? `<button class="btn btn-primary btn-sm" onclick="openPyqReview('${m.id}')">📊 Analysis</button>` : ""}
                 ${
                   isAdmin
-                    ? `<button class="btn btn-outline pyq-ch-btn pyq-ch-icon" onclick="openPyqUploadStudio('chapter', '${m.id}')" title="Edit">✏️</button>
-                       <button class="btn btn-danger-outline pyq-ch-btn pyq-ch-icon" onclick="confirmDeletePyq('${m.id}', 'chapter')" title="Delete">Del</button>`
+                    ? `<button class="btn btn-outline btn-sm" onclick="openPyqUploadStudio('chapter', '${m.id}')">✏️</button>
+                       <button class="btn btn-danger-outline btn-sm" onclick="confirmDeletePyq('${m.id}', 'chapter')">Del</button>`
                     : ""
                 }
               </div>
             </div>`;
         })
-        .join("") +
-      `<div id="pyq-ch-search-empty" class="card muted hidden" style="text-align:center;padding:18px;">Koi matching chapter nahi mila.</div></div>`
+        .join("")
     : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
          <b>${esc(pyqCurrentSubject)}</b> me abhi koi PYQ chapter upload nahi hai.<br/>
          ${isAdmin ? `<button class="btn btn-warn btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ ${esc(pyqCurrentSubject)} Chapter Upload Karo</button>` : `<span style="font-size:12px;">Admin jaise hi chapters upload karenge, tum unlimited private practice kar paoge.</span>`}
        </div>`;
 
   document.getElementById("main-view").innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
       <div style="display:flex;gap:6px;">
         <button class="btn btn-sm btn-outline" onclick="openPyqSubjectView('${escJs(pyqCurrentSubject)}', true)">Sync</button>
         ${isAdmin ? `<button class="btn btn-sm btn-warn" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ Add Chapter</button>` : ""}
       </div>
     </div>
 
-    <div class="card anim-in" style="padding:11px 13px;margin-bottom:8px;">
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="folder-icon" style="background:${meta.bg};color:${meta.color};width:34px;height:34px;font-size:17px;">${meta.icon}</span>
-        <div style="min-width:0;">
-          <h3 style="font-size:15.5px;">${esc(pyqCurrentSubject)} — PYQ Bank</h3>
-          <div class="muted" style="font-size:11.5px;">🔒 Private • Unlimited • ${allChapters.length} Chapters</div>
+    <div class="card anim-in" style="padding:14px;">
+      <div style="display:flex;align-items:center;gap:11px;">
+        <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
+        <div>
+          <h3 style="font-size:16.5px;">${esc(pyqCurrentSubject)} — PYQ Bank</h3>
+          <div class="muted" style="font-size:12px;">🔒 100% Private • Unlimited Attempts • Exam & Read Mode</div>
         </div>
       </div>
     </div>
 
-    ${searchBarHtml}
     ${tagPills}
     ${listHtml}
   `;
 }
-
 async function confirmDeletePyq(pyqId, type) {
   if (!currentUser || currentUser.role !== "admin") return;
   if (!confirm("Ye PYQ chapter/set permanently delete karna hai?")) return;
