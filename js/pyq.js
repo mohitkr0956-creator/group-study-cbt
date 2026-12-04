@@ -52,6 +52,8 @@ let pyqStudio = null;
 let pyqStudioFiles = [];
 let pyqBulkQueue = [];
 let pyqWrongRetryMap = {};
+let pyqStudioVisibleLimit = 25;
+let pyqDraftSaveTimer = null;
 const CBT_PYQ_STUDIO_DRAFT_KEY = "cbt_pyq_studio_draft_v1";
 
 /* =========================================================
@@ -390,7 +392,7 @@ function renderPyqFullMocksList() {
             : "";
 
           return `
-            <div class="card anim-in">
+            <div class="card perf-card">
               <div class="card-header" style="margin-bottom:6px;">
                 <div style="min-width:0;">
                   <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px;">
@@ -517,7 +519,7 @@ function renderPyqSubjectChapterList() {
             : "";
 
           return `
-            <div class="card anim-in">
+            <div class="card perf-card">
               <div class="card-header" style="margin-bottom:5px;">
                 <div style="min-width:0;">
                   <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;">
@@ -1524,7 +1526,7 @@ function renderPyqReviewScreen() {
       .join("");
 
     qCards.push(`
-      <div class="card anim-in">
+      <div class="card perf-card-lg">
         <div class="card-header" style="margin-bottom:8px;">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
             <span class="q-num-badge">Q${idx + 1}</span>
@@ -1651,7 +1653,7 @@ function renderPyqReadMode() {
   const cards = filtered
     .map(
       (q, i) => `
-      <div class="card anim-in" style="padding:14px;">
+      <div class="card perf-card" style="padding:14px;">
         <div class="card-header" style="margin-bottom:6px;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <span class="q-num-badge">Q${i + 1}</span>
@@ -1701,20 +1703,36 @@ function renderPyqReadMode() {
 /* =========================================================
    7. ADMIN PYQ UPLOAD STUDIO (JSON FILE + BULK + AI + MANUAL)
 ========================================================= */
-function savePyqStudioDraft() {
+function savePyqStudioDraft(immediate = false) {
   if (!currentUser || !pyqStudio || pyqStudio.isEdit) return;
-  try {
-    localStorage.setItem(
-      CBT_PYQ_STUDIO_DRAFT_KEY,
-      JSON.stringify({
-        uid: currentUser.id,
-        savedAt: Date.now(),
-        studio: pyqStudio,
-        bulkQueue: pyqBulkQueue
-      })
-    );
-  } catch (_) {}
+  const writeNow = () => {
+    if (pyqDraftSaveTimer) {
+      clearTimeout(pyqDraftSaveTimer);
+      pyqDraftSaveTimer = null;
+    }
+    if (!currentUser || !pyqStudio || pyqStudio.isEdit) return;
+    try {
+      localStorage.setItem(
+        CBT_PYQ_STUDIO_DRAFT_KEY,
+        JSON.stringify({
+          uid: currentUser.id,
+          savedAt: Date.now(),
+          studio: pyqStudio,
+          bulkQueue: pyqBulkQueue
+        })
+      );
+    } catch (_) {}
+  };
+  if (immediate) {
+    writeNow();
+  } else {
+    if (pyqDraftSaveTimer) clearTimeout(pyqDraftSaveTimer);
+    pyqDraftSaveTimer = setTimeout(writeNow, 650);
+  }
 }
+
+window.addEventListener("pagehide", () => { if (pyqDraftSaveTimer) savePyqStudioDraft(true); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && pyqDraftSaveTimer) savePyqStudioDraft(true); });
 
 function loadPyqStudioDraft() {
   if (!currentUser) return null;
@@ -1734,6 +1752,7 @@ function loadPyqStudioDraft() {
 }
 
 function clearPyqStudioDraft() {
+  if (pyqDraftSaveTimer) { clearTimeout(pyqDraftSaveTimer); pyqDraftSaveTimer = null; }
   try { localStorage.removeItem(CBT_PYQ_STUDIO_DRAFT_KEY); } catch (_) {}
 }
 
@@ -1772,6 +1791,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
   pyqViewActive = true;
   pyqStudioFiles = [];
   pyqBulkQueue = [];
+  pyqStudioVisibleLimit = 25;
 
   if (editId) {
     setLoading(true, "Loading PYQ for editing...");
@@ -2179,13 +2199,24 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         .filter((x) => (x.q.section || pyqStudio.sections[0]) === pyqStudio.activeSection)
     : pyqStudio.questions.map((q, idx) => ({ q, idx }));
 
+  const shownQs = visibleQs.slice(-pyqStudioVisibleLimit).reverse();
+  const remainingQsCount = Math.max(0, visibleQs.length - shownQs.length);
+  const loadMoreQsHtml = remainingQsCount > 0
+    ? `<div class="btn-row" style="margin-top:4px;margin-bottom:10px;">
+         <button type="button" class="btn btn-outline btn-sm" style="flex:1;" onclick="pyqStudioVisibleLimit += 30; renderPyqUploadStudio();">
+           👇 Aur 30 Questions Dekho (${remainingQsCount} aur hain)
+         </button>
+         <button type="button" class="btn btn-sm btn-outline" onclick="pyqStudioVisibleLimit = ${visibleQs.length}; renderPyqUploadStudio();">
+           Sabhi (${visibleQs.length})
+         </button>
+       </div>`
+    : "";
+
   const qListHtml = visibleQs.length
-    ? visibleQs
-        .slice(-150)
-        .reverse()
+    ? shownQs
         .map(
           ({ q, idx }) => `
-          <div class="card" style="padding:11px;margin-bottom:8px;">
+          <div class="card perf-card" style="padding:11px;margin-bottom:8px;">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
               <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
@@ -2196,7 +2227,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
           </div>`
         )
-        .join("")
+        .join("") + loadMoreQsHtml
     : `<div class="card muted" style="font-size:12.5px;">Abhi ${isFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : "is chapter"} me koi question add nahi hua hai.</div>`;
 
   const splitPartsPreview = getAutoSplitPartCount(pyqStudio.questions.length, pyqStudio.autoSplit, isFull);
@@ -2755,14 +2786,25 @@ function handlePyqStudioAiFiles(inputEl) {
   renderPyqStudioAiThumbs();
 }
 
-function renderPyqStudioAiThumbs() {
+async function renderPyqStudioAiThumbs() {
   const grid = document.getElementById("ps-ai-thumbs");
   if (!grid) return;
-  grid.innerHTML = pyqStudioFiles
+  if (!pyqStudioFiles.length) {
+    grid.innerHTML = "";
+    return;
+  }
+  const filesSnap = pyqStudioFiles.slice();
+  const urls = await Promise.all(
+    filesSnap.map((f) =>
+      typeof createSmallThumbDataUrl === "function" ? createSmallThumbDataUrl(f) : Promise.resolve("")
+    )
+  );
+  if (grid !== document.getElementById("ps-ai-thumbs")) return;
+  grid.innerHTML = filesSnap
     .map((f, idx) => {
-      const url = URL.createObjectURL(f);
+      const src = urls[idx];
       return `<div class="ai-thumb-item">
-        <img src="${url}" alt="P${idx + 1}" />
+        ${src ? `<img src="${src}" alt="P${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">P${idx + 1}</div>`}
         <span class="ai-thumb-num">P${idx + 1}</span>
         <button type="button" class="ai-thumb-del" onclick="pyqStudioFiles.splice(${idx},1); renderPyqStudioAiThumbs();">&times;</button>
       </div>`;
@@ -2885,10 +2927,14 @@ async function runPyqStudioAiImport() {
   let statusText = "⏳ Photo ready ho rahi hai...";
   let lastUsedModel = "";
 
+  noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ps-ai-live-msg"></span> (<span id="ps-ai-live-sec">0</span>s)</div>`;
   const updateLiveBanner = () => {
     const sec = Math.floor((Date.now() - startedMs) / 1000);
-    if (noteEl) {
-      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    const mEl = document.getElementById("ps-ai-live-msg");
+    const sEl = document.getElementById("ps-ai-live-sec");
+    if (mEl && sEl) {
+      mEl.textContent = statusText;
+      sEl.textContent = String(sec);
     }
   };
   updateLiveBanner();
@@ -3057,7 +3103,8 @@ async function publishPyqStudio(stayForNext = false) {
         questions: []
       };
       pyqStudioFiles = [];
-      savePyqStudioDraft();
+      pyqStudioVisibleLimit = 25;
+      savePyqStudioDraft(true);
       showToast(
         parts.length > 1
           ? `🚀 "${savedTitle}" ${parts.length} Parts (${savedTotal} Qs) me save! Ab agla chapter daalo.`
@@ -3343,10 +3390,16 @@ async function generateMissingPyqExplanations() {
   let statusText = "⏳ Questions prepare ho rahe hain...";
   let lastUsedModel = "";
 
+  if (statusEl) {
+    statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ps-exp-live-msg"></span> (<span id="ps-exp-live-sec">0</span>s)</div>`;
+  }
   const updateLiveBanner = () => {
     const sec = Math.floor((Date.now() - startedMs) / 1000);
-    if (statusEl) {
-      statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    const mEl = document.getElementById("ps-exp-live-msg");
+    const sEl = document.getElementById("ps-exp-live-sec");
+    if (mEl && sEl) {
+      mEl.textContent = statusText;
+      sEl.textContent = String(sec);
     }
   };
   updateLiveBanner();
