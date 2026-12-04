@@ -213,6 +213,11 @@ function updateLiveNavDot() {
 }
 
 function getRemainingSeconds(sub, attempt) {
+  if (!sub || !attempt) return 0;
+  if (typeof cbtGetTrueElapsedSec === "function") {
+    const elapsed = cbtGetTrueElapsedSec(`live_${sub.id}`, attempt);
+    return Math.max(0, sub.timeMin * 60 - elapsed);
+  }
   const elapsed = Math.floor((Date.now() - attempt.startedAt) / 1000);
   return Math.max(0, sub.timeMin * 60 - elapsed);
 }
@@ -251,7 +256,8 @@ function formatExamDate(sub) {
 
 function isSubjectTimeLocked(sub) {
   if (!sub.startTimeMs) return false;
-  return Date.now() < sub.startTimeMs;
+  const nowMs = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  return nowMs < sub.startTimeMs;
 }
 
 function getEligibleAuthorIdsForUser(sub, userId) {
@@ -378,7 +384,12 @@ function scheduleAttemptCloudSave(subId) {
     const att = db.attempts[key];
     if (!att || att.submittedAt) return;
     try {
-      await fs.collection("attempts").doc(key).set(att, { merge: true });
+      const cleanAtt = { ...att };
+      delete cleanAtt._submitting;
+      delete cleanAtt._monoStart;
+      delete cleanAtt._baseElapsed;
+      delete cleanAtt._maxElapsed;
+      await fs.collection("attempts").doc(key).set(cleanAtt, { merge: true });
     } catch (err) {
       console.error("Auto-save warning:", err);
     }
@@ -418,6 +429,9 @@ async function fetchHistorySubjectData(subId) {
   return true;
 }
 
+/* =========================================================
+   ROUTE MEMORY (SAME PAGE ON REFRESH)
+========================================================= */
 function saveRoute(routeObj) {
   if (!currentUser) return;
   try { sessionStorage.setItem("cbt_route", JSON.stringify({ ...routeObj, uid: currentUser.id })); } catch (_) {}
@@ -1647,7 +1661,7 @@ function renderLiveTab() {
         } else if (isAdminHostOnly) {
           actionHtml = `<div class="muted" style="font-size:12.5px;">Admin Host Mode ON — Students test de rahe hain (${submittedCount}/${totalExpectedTakers} submitted). Sab complete hone par neeche <b>Complete Test</b> dabao.</div>`;
         } else if (timeLocked) {
-          const left = Math.ceil((sub.startTimeMs - Date.now()) / 1000);
+          const left = Math.ceil((sub.startTimeMs - (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now())) / 1000);
           actionHtml = `<button class="btn btn-outline btn-full" disabled>Server Locked • Starts in <span data-unlock="${sub.id}">${formatClock(left)}</span></button>`;
         } else if (totalQs === 0) {
           actionHtml = `<span class="muted">Abhi koi ready question set nahi hai.</span>`;
@@ -1691,7 +1705,7 @@ function renderLiveTab() {
       let shouldRefresh = false;
       liveSubs.forEach((sub) => {
         if (!sub.startTimeMs) return;
-        const left = Math.floor((sub.startTimeMs - Date.now()) / 1000);
+        const left = Math.floor((sub.startTimeMs - (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now())) / 1000);
         const el = document.querySelector(`[data-unlock="${sub.id}"]`);
         if (left <= 0) shouldRefresh = true;
         else if (el) el.textContent = formatClock(left);
@@ -1727,11 +1741,16 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
       return jumpToMyResult(subId);
     }
 
+    if (typeof cbtSyncServerTimeOffset === "function") {
+      await cbtSyncServerTimeOffset(false);
+    }
+
     if (!db.attempts[key]) {
+      const nowMs = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
       db.attempts[key] = {
         subjectId: subId,
         userId: currentUser.id,
-        startedAt: Date.now(),
+        startedAt: nowMs,
         submittedAt: null,
         answers: {},
         visited: {},
@@ -1742,6 +1761,17 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
       await fs.collection("attempts").doc(key).set(db.attempts[key]);
     }
     if (!db.attempts[key].qTimes) db.attempts[key].qTimes = {};
+
+    if (typeof cbtAnchorExamClock === "function") {
+      cbtAnchorExamClock(`live_${subId}`, db.attempts[key]);
+    }
+
+    // 0-Second Lock: Agar time pehle hi khatam ho chuka hai to screen khole bina seedha auto-submit karo!
+    if (getRemainingSeconds(sub, db.attempts[key]) <= 0) {
+      setLoading(false);
+      await finalizeSubjectExam(subId, true);
+      return;
+    }
 
     haptic(15);
     examSubjectId = subId;
@@ -1769,6 +1799,10 @@ function startExamTimerLoop(sub) {
   stopAllTimers();
   const attempt = getAttempt(sub.id, currentUser.id);
   if (!attempt || attempt.submittedAt) return;
+  if (getRemainingSeconds(sub, attempt) <= 0) {
+    finalizeSubjectExam(sub.id, true);
+    return;
+  }
 
   timerInterval = setInterval(() => {
     const left = getRemainingSeconds(sub, attempt);
@@ -2001,7 +2035,19 @@ function switchExamFriend(authorId) {
   renderExamScreen();
 }
 
+function isLiveExamTimeUp() {
+  const sub = db.subjects.find((s) => s.id === examSubjectId);
+  const attempt = getAttempt(examSubjectId, currentUser.id);
+  if (!sub || !attempt || attempt.submittedAt || attempt._submitting) return true;
+  if (getRemainingSeconds(sub, attempt) <= 0) {
+    finalizeSubjectExam(sub.id, true);
+    return true;
+  }
+  return false;
+}
+
 function selectAnswer(qId, opt) {
+  if (isLiveExamTimeUp()) return;
   const attempt = getAttempt(examSubjectId, currentUser.id);
   haptic(12);
   if (attempt.answers[qId] === opt) {
@@ -2016,6 +2062,7 @@ function selectAnswer(qId, opt) {
 }
 
 function clearAnswer(qId) {
+  if (isLiveExamTimeUp()) return;
   const attempt = getAttempt(examSubjectId, currentUser.id);
   if (attempt.answers[qId]) {
     haptic(12);
@@ -2027,6 +2074,7 @@ function clearAnswer(qId) {
 }
 
 function toggleMarkReview(qId) {
+  if (isLiveExamTimeUp()) return;
   const attempt = getAttempt(examSubjectId, currentUser.id);
   haptic(14);
   if (attempt.marked[qId]) {
@@ -2365,7 +2413,8 @@ async function finalizeSubjectExam(subId, isAuto) {
 
   const sub = db.subjects.find((s) => s.id === subId);
   const attempt = getAttempt(subId, currentUser.id);
-  if (!attempt || attempt.submittedAt) return;
+  if (!attempt || attempt.submittedAt || attempt._submitting) return;
+  attempt._submitting = true;
 
   const sets = getEligibleSetsForUser(subId, currentUser.id);
   let totalQ = 0, attempted = 0, correct = 0, wrong = 0;
@@ -2418,11 +2467,16 @@ async function finalizeSubjectExam(subId, isAuto) {
     byAuthor
   };
 
-  setLoading(true, "Submitting exam to cloud...");
+  setLoading(true, isAuto ? "Time up! Auto-submitting exam..." : "Submitting exam to cloud...");
   try {
     const key = `${subId}_${currentUser.id}`;
+    const cleanAttempt = { ...attempt };
+    delete cleanAttempt._submitting;
+    delete cleanAttempt._monoStart;
+    delete cleanAttempt._baseElapsed;
+    delete cleanAttempt._maxElapsed;
     const batch = fs.batch();
-    batch.set(fs.collection("attempts").doc(key), attempt);
+    batch.set(fs.collection("attempts").doc(key), cleanAttempt);
     batch.set(fs.collection("attemptStatus").doc(key), {
       subjectId: subId,
       userId: currentUser.id,
@@ -2441,6 +2495,7 @@ async function finalizeSubjectExam(subId, isAuto) {
   } catch (err) {
     console.error(err);
     attempt.submittedAt = null;
+    attempt._submitting = false;
     showToast("Submit fail ho gaya, internet check karke dobara try karo!", "warn");
   } finally {
     setLoading(false);
@@ -3010,8 +3065,203 @@ function renderHistoryReview() {
 
 // Start App
 bootApp();
+
 /* =========================================================
-   LIST-WISE BACK HISTORY ROUTER (FACEBOOK / YOUTUBE STYLE)
+   1. ANTI-CHEAT SERVER CLOCK & MONOTONIC TIMER ENGINE
+   - Server HTTP Date header se exact real time sync hota hai
+   - Monotonic CPU clock (performance.now) + High-Water Mark:
+     phone ki ghadi peeche karne par bhi 1 extra second nahi milega!
+   - App switch karke wapas aate hi (visibilitychange) agar time
+     khatam hai to 0ms me auto-submit ho jayega (no 1-second gap)
+   - Personal Self Quiz (premium.js) par bhi automatic lock lagata hai
+========================================================= */
+let cbtServerTimeOffsetMs = 0;
+let cbtServerOffsetSynced = false;
+let cbtServerSyncPromise = null;
+const CBT_CLOCK_HW_PREFIX = "cbt_clk_hw_";
+
+function cbtNowMs() {
+  return Date.now() + cbtServerTimeOffsetMs;
+}
+
+async function cbtSyncServerTimeOffset(force = false) {
+  if (cbtServerOffsetSynced && !force) return cbtServerTimeOffsetMs;
+  if (cbtServerSyncPromise) return cbtServerSyncPromise;
+  if (!window.location || !/^https?:$/i.test(window.location.protocol)) return cbtServerTimeOffsetMs;
+
+  cbtServerSyncPromise = (async () => {
+    try {
+      const t0 = Date.now();
+      const res = await fetch(`${window.location.pathname}?_t=${t0}`, {
+        method: "HEAD",
+        cache: "no-store"
+      });
+      const dateHdr = res.headers && res.headers.get("date");
+      if (dateHdr) {
+        const serverMs = Date.parse(dateHdr);
+        if (!isNaN(serverMs)) {
+          const t1 = Date.now();
+          const midLocal = Math.round((t0 + t1) / 2);
+          cbtServerTimeOffsetMs = serverMs - midLocal;
+          cbtServerOffsetSynced = true;
+        }
+      }
+    } catch (_) {
+      // Offline / blocked HEAD -> keep monotonic + high-water mark protection active
+    } finally {
+      cbtServerSyncPromise = null;
+    }
+    return cbtServerTimeOffsetMs;
+  })();
+  return cbtServerSyncPromise;
+}
+
+function cbtReadClockHighWater(clockKey, startedAt) {
+  try {
+    const raw = localStorage.getItem(CBT_CLOCK_HW_PREFIX + clockKey);
+    if (!raw) return 0;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.startedAt !== startedAt) return 0;
+    return Math.max(0, Number(obj.maxElapsed) || 0);
+  } catch (_) {
+    return 0;
+  }
+}
+
+function cbtWriteClockHighWater(clockKey, startedAt, elapsedSec) {
+  try {
+    localStorage.setItem(
+      CBT_CLOCK_HW_PREFIX + clockKey,
+      JSON.stringify({ startedAt, maxElapsed: Math.max(0, Math.floor(elapsedSec || 0)), at: Date.now() })
+    );
+  } catch (_) {}
+}
+
+function cbtClearClockHighWater(clockKey) {
+  try {
+    if (clockKey) localStorage.removeItem(CBT_CLOCK_HW_PREFIX + clockKey);
+  } catch (_) {}
+}
+
+function cbtAnchorExamClock(clockKey, runObj, savedMaxElapsed = 0) {
+  if (!runObj) return;
+  const wallElapsed = Math.max(0, Math.floor((cbtNowMs() - (runObj.startedAt || cbtNowMs())) / 1000));
+  const hw = cbtReadClockHighWater(clockKey, runObj.startedAt);
+  const base = Math.max(wallElapsed, hw, Number(savedMaxElapsed) || 0, Number(runObj._maxElapsed) || 0);
+  runObj._monoStart = performance.now();
+  runObj._baseElapsed = base;
+  runObj._maxElapsed = base;
+  cbtWriteClockHighWater(clockKey, runObj.startedAt, base);
+}
+
+function cbtGetTrueElapsedSec(clockKey, runObj) {
+  if (!runObj || !runObj.startedAt) return 0;
+  const wallElapsed = Math.floor((cbtNowMs() - runObj.startedAt) / 1000);
+  if (typeof runObj._monoStart !== "number") {
+    cbtAnchorExamClock(clockKey, runObj);
+  }
+  const monoElapsed = (runObj._baseElapsed || 0) + Math.floor((performance.now() - runObj._monoStart) / 1000);
+  const prevMax = Math.max(runObj._maxElapsed || 0, cbtReadClockHighWater(clockKey, runObj.startedAt));
+  const trueElapsed = Math.max(0, wallElapsed, monoElapsed, prevMax);
+
+  if (trueElapsed > (runObj._maxElapsed || 0)) {
+    runObj._maxElapsed = trueElapsed;
+    if (trueElapsed % 3 === 0 || trueElapsed - prevMax >= 3) {
+      cbtWriteClockHighWater(clockKey, runObj.startedAt, trueElapsed);
+    }
+  }
+  return trueElapsed;
+}
+
+function cbtEnforceActiveExamTimeoutsNow() {
+  if (!currentUser) return;
+  // 1. Live Group / Admin Test
+  if (examSubjectId) {
+    const sub = db.subjects.find((s) => s.id === examSubjectId);
+    const att = getAttempt(examSubjectId, currentUser.id);
+    if (sub && att && !att.submittedAt && !att._submitting && getRemainingSeconds(sub, att) <= 0) {
+      finalizeSubjectExam(sub.id, true);
+      return;
+    }
+  }
+  // 2. PYQ Chapter / Full Mock
+  if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && !pyqRun._submitting) {
+    if (typeof getPyqRemainingSec === "function" && getPyqRemainingSec() <= 0) {
+      if (typeof finalizePyqExam === "function") finalizePyqExam(true);
+      return;
+    }
+  }
+  // 3. Personal Self Quiz
+  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && !pqRun._submitting) {
+    if (typeof getPqRemainingSec === "function" && getPqRemainingSec() <= 0) {
+      if (typeof finalizePersonalExam === "function") finalizePersonalExam(true);
+    }
+  }
+}
+
+function cbtBindPersonalQuizAntiCheat() {
+  // Upgrade Personal Quiz timer & answer buttons in premium.js without modifying premium.js
+  if (typeof window.getPqRemainingSec === "function" && !window.getPqRemainingSec.__cbtClockWrapped) {
+    const wrappedPqRem = function () {
+      if (typeof pqActiveQuiz === "undefined" || !pqActiveQuiz || typeof pqRun === "undefined" || !pqRun) return 0;
+      const elapsed = cbtGetTrueElapsedSec(`pq_${pqActiveQuiz.id}`, pqRun);
+      return Math.max(0, (pqActiveQuiz.timeMin || 15) * 60 - elapsed);
+    };
+    wrappedPqRem.__cbtClockWrapped = true;
+    window.getPqRemainingSec = wrappedPqRem;
+  }
+
+  ["selectPqAnswer", "clearPqAnswer", "togglePqMark"].forEach((fnName) => {
+    const orig = window[fnName];
+    if (typeof orig !== "function" || orig.__cbtClockWrapped) return;
+    const wrapped = function (...args) {
+      if (typeof pqActiveQuiz === "undefined" || !pqActiveQuiz || typeof pqRun === "undefined" || !pqRun || pqRun._submitting) return;
+      if (typeof getPqRemainingSec === "function" && getPqRemainingSec() <= 0) {
+        if (typeof finalizePersonalExam === "function") finalizePersonalExam(true);
+        return;
+      }
+      return orig.apply(this, args);
+    };
+    wrapped.__cbtClockWrapped = true;
+    window[fnName] = wrapped;
+  });
+
+  if (typeof window.finalizePersonalExam === "function" && !window.finalizePersonalExam.__cbtClockWrapped) {
+    const origFinPq = window.finalizePersonalExam;
+    const wrappedFinPq = async function (isAuto) {
+      if (typeof pqRun === "undefined" || !pqRun || pqRun._submitting) return;
+      pqRun._submitting = true;
+      const qid = typeof pqActiveQuiz !== "undefined" && pqActiveQuiz ? pqActiveQuiz.id : "";
+      try {
+        const res = await origFinPq.call(this, isAuto);
+        if (qid) cbtClearClockHighWater(`pq_${qid}`);
+        return res;
+      } catch (err) {
+        if (typeof pqRun !== "undefined" && pqRun) pqRun._submitting = false;
+        throw err;
+      }
+    };
+    wrappedFinPq.__cbtClockWrapped = true;
+    window.finalizePersonalExam = wrappedFinPq;
+  }
+}
+
+// Initial server time sync + re-check on return from notification/background
+cbtSyncServerTimeOffset(true);
+document.addEventListener("DOMContentLoaded", cbtBindPersonalQuizAntiCheat);
+window.addEventListener("load", cbtBindPersonalQuizAntiCheat);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    cbtSyncServerTimeOffset(true).then(cbtEnforceActiveExamTimeoutsNow);
+    cbtEnforceActiveExamTimeoutsNow();
+  }
+});
+window.addEventListener("focus", () => {
+  cbtEnforceActiveExamTimeoutsNow();
+});
+
+/* =========================================================
+   2. LIST-WISE BACK HISTORY ROUTER (FACEBOOK / YOUTUBE STYLE)
    - Jis list se ghusoge (Chemistry, Full Mocks, Group Tests,
      Self Quiz, Ranking, Create, My Stats), Back dabane par
      EXACT usi list, usi filter aur usi scroll position par
@@ -3194,7 +3444,6 @@ function cbtNavToRootTab(tab) {
   if (cbtIsRestoring || !currentUser) return 0;
   const targetTab = tab || "create";
 
-  // Andar ki list se on-screen "← Back" dabakar parent tab par wapas aane par saved scrollY wapas laao
   if (cbtNavIdx === 1 && cbtNavStack[0] && cbtNavStack[0].type === "tab" && cbtNavStack[0].tab === targetTab) {
     const savedY = cbtNavStack[0].scrollY || 0;
     cbtNavIdx = 0;
@@ -3235,7 +3484,6 @@ function cbtNavRecord(route) {
     return { action: "same", scrollY: cbtGetScrollY() };
   }
 
-  // On-screen "← Back" dabaya jo exact pichhli list par jata hai -> history sync + wahi scrollY aur filter!
   if (cbtNavIdx > 0 && cbtRouteKey(cbtNavStack[cbtNavIdx - 1]) === nextKey) {
     cbtNavIdx--;
     cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
@@ -3254,7 +3502,6 @@ function cbtNavRecord(route) {
     return { action: "replace", scrollY: 0 };
   }
 
-  // Andar ghusne se theek pehle current list ka scrollY aur active filter save karo
   cbtSnapshotCurrentEntry();
 
   const nextEntry = { ...route, scrollY: 0 };
@@ -3491,7 +3738,6 @@ function cbtRestoreRouteFast(route) {
       }
     }
 
-    // Back dabane par exact usi scroll position par wapas laao
     if (asyncPromise && typeof asyncPromise.then === "function") {
       asyncPromise.then(() => cbtRestoreScroll(targetScrollY)).catch(() => {});
     } else {
@@ -3565,6 +3811,7 @@ function cbtWrapNavFn(fnName, routeBuilder) {
     return res;
   };
   wrapped.__cbtWrapped = true;
+  wrapped.__cbtShieldWrapped = orig.__cbtShieldWrapped;
   window[fnName] = wrapped;
 }
 
@@ -3655,6 +3902,7 @@ function cbtBindAllNavWrappers() {
     const origRestore = window.restoreSavedRoute;
     const wrappedRestore = async function (...args) {
       cbtBindAllNavWrappers();
+      cbtBindPersonalQuizAntiCheat();
       cbtIsRestoring = true;
       try {
         await origRestore.apply(this, args);
@@ -3740,7 +3988,6 @@ function initRealBackHistoryRouter() {
       cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
     }
 
-    // 1. Sirf Palette ya Modal khula tha -> 0ms me band karo, list aur scroll wahi rahega
     const palOv = document.getElementById("palette-overlay");
     if (palOv && !palOv.classList.contains("hidden")) {
       if (cbtOrigClosePalette) cbtOrigClosePalette();
@@ -3758,7 +4005,6 @@ function initRealBackHistoryRouter() {
       return;
     }
 
-    // 2. Active Exam Protection
     if (examSubjectId) {
       if (examScreenMode !== "runner") {
         examScreenMode = "runner";
@@ -3795,7 +4041,6 @@ function initRealBackHistoryRouter() {
       return;
     }
 
-    // 3. Jis list se ghuse the, exact usi list + filter + scroll position par wapas laao
     const targetRoute = (st && st.cbtNav && st.route) ? st.route : cbtNavStack[cbtNavIdx];
     if (targetRoute && targetRoute.type !== "overlay") {
       if (prevTop && prevTop.type === "overlay") return;
@@ -3812,7 +4057,7 @@ if (document.readyState === "loading") {
 window.addEventListener("load", cbtBindAllNavWrappers);
 
 /* =========================================================
-   REAL-TIME AUTO-SYNC (BINA REFRESH KE LIVE DATA UPDATE)
+   3. REAL-TIME AUTO-SYNC (BINA REFRESH KE LIVE DATA UPDATE)
 ========================================================= */
 let cbtLiveUnsubs = [];
 let cbtLiveUid = "";
@@ -3962,7 +4207,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* =========================================================
-   AUTO LATEX-TO-UNICODE MATH CLEANER (OLD + NEW QUESTIONS)
+   4. AUTO LATEX-TO-UNICODE MATH CLEANER (OLD + NEW QUESTIONS)
 ========================================================= */
 const CBT_SUP_MAP = { "0":"⁰","1":"¹","2":"²","3":"³","4":"⁴","5":"⁵","6":"⁶","7":"⁷","8":"⁸","9":"⁹","+":"⁺","-":"⁻","=":"⁼","(":"⁽",")":"⁾","n":"ⁿ","i":"ⁱ" };
 const CBT_SUB_MAP = { "0":"₀","1":"₁","2":"₂","3":"₃","4":"₄","5":"₅","6":"₆","7":"₇","8":"₈","9":"₉","+":"₊","-":"₋","=":"₌","(":"₍",")":"₎","a":"ₐ","e":"ₑ","o":"ₒ","x":"ₓ","n":"ₙ" };
@@ -4063,3 +4308,523 @@ if (typeof window.esc === "function" && !window.esc.__cbtMathWrapped) {
   };
   window.esc.__cbtMathWrapped = true;
 }
+
+/* =========================================================
+   5. ZERO-DATA-LOSS EXAM SHIELD (NOTIFICATION / RELOAD PROOF)
+   - Normal pages fresh khulenge, sirf adhure EXAM ka data
+     har tap par 0ms me localStorage me save hoga
+   - Notification touch / reload ke baad wapas aate hi popup
+     aayega + same exam kholne par answers & true timer restore!
+   - Clock tamper high-water mark bhi shield ke saath safe rehta hai
+========================================================= */
+const CBT_SHIELD_KEYS = {
+  pyq: "cbt_exam_shield_pyq_v1",
+  pq: "cbt_exam_shield_pq_v1",
+  live: "cbt_exam_shield_live_v1"
+};
+const CBT_SHIELD_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+let cbtShieldPromptShown = false;
+let cbtShieldInitDone = false;
+
+function cbtReadExamShield(kind) {
+  if (!currentUser || !CBT_SHIELD_KEYS[kind]) return null;
+  try {
+    const raw = localStorage.getItem(CBT_SHIELD_KEYS[kind]);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.uid !== currentUser.id) return null;
+    if (obj.savedAt && Date.now() - obj.savedAt > CBT_SHIELD_MAX_AGE_MS) {
+      localStorage.removeItem(CBT_SHIELD_KEYS[kind]);
+      return null;
+    }
+    return obj;
+  } catch (_) {
+    return null;
+  }
+}
+
+function cbtClearExamShield(kind) {
+  try {
+    if (kind && CBT_SHIELD_KEYS[kind]) {
+      localStorage.removeItem(CBT_SHIELD_KEYS[kind]);
+    } else {
+      Object.values(CBT_SHIELD_KEYS).forEach((k) => localStorage.removeItem(k));
+    }
+  } catch (_) {}
+}
+
+function cbtSaveExamShieldNow(flushCloud = false) {
+  if (!currentUser) return;
+  try {
+    if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && !pyqRun._submitting) {
+      const totalQ = pyqRun.sections.reduce((s, sec) => s + (sec.questions ? sec.questions.length : 0), 0);
+      const answeredCount = Object.keys(pyqRun.answers || {}).length;
+      const maxElapsedSec = cbtGetTrueElapsedSec(`pyq_${pyqActiveMeta.id}`, pyqRun);
+      const wrongIds =
+        pyqRun.isWrongRetry && pyqRun.sections && pyqRun.sections[0]
+          ? pyqRun.sections[0].questions.map((q) => q.id)
+          : [];
+      localStorage.setItem(
+        CBT_SHIELD_KEYS.pyq,
+        JSON.stringify({
+          kind: "pyq",
+          uid: currentUser.id,
+          savedAt: Date.now(),
+          pyqId: pyqActiveMeta.id,
+          title: pyqActiveMeta.title || "PYQ Exam",
+          activeSecIdx: pyqRun.activeSecIdx || 0,
+          qIdx: pyqRun.qIdx || 0,
+          secIndices: pyqRun.secIndices || {},
+          answers: pyqRun.answers || {},
+          visited: pyqRun.visited || {},
+          marked: pyqRun.marked || {},
+          qTimes: pyqRun.qTimes || {},
+          startedAt: pyqRun.startedAt,
+          maxElapsedSec,
+          durationMin: pyqRun.durationMin || pyqActiveMeta.timeMin || 20,
+          totalQ,
+          answeredCount,
+          screenMode: pyqRun.screenMode === "summary" ? "summary" : "runner",
+          isWrongRetry: Boolean(pyqRun.isWrongRetry),
+          wrongOnlyIds: wrongIds
+        })
+      );
+    }
+
+    if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && !pqRun._submitting) {
+      const totalQ = (pqActiveQuiz.questions && pqActiveQuiz.questions.length) || 0;
+      const answeredCount = Object.keys(pqRun.answers || {}).length;
+      const maxElapsedSec = cbtGetTrueElapsedSec(`pq_${pqActiveQuiz.id}`, pqRun);
+      localStorage.setItem(
+        CBT_SHIELD_KEYS.pq,
+        JSON.stringify({
+          kind: "pq",
+          uid: currentUser.id,
+          savedAt: Date.now(),
+          quizId: pqActiveQuiz.id,
+          title: pqActiveQuiz.title || "Self Quiz",
+          qIdx: pqRun.qIdx || 0,
+          answers: pqRun.answers || {},
+          visited: pqRun.visited || {},
+          marked: pqRun.marked || {},
+          qTimes: pqRun.qTimes || {},
+          startedAt: pqRun.startedAt,
+          maxElapsedSec,
+          durationMin: pqActiveQuiz.timeMin || 15,
+          totalQ,
+          answeredCount,
+          screenMode: pqRun.screenMode === "summary" ? "summary" : "runner",
+          isReattempt: Boolean(pqRun.isReattempt)
+        })
+      );
+    }
+
+    if (examSubjectId) {
+      const sub = db.subjects.find((s) => s.id === examSubjectId);
+      const att = getAttempt(examSubjectId, currentUser.id);
+      if (sub && att && !att.submittedAt && !att._submitting) {
+        const c = typeof getExamCounts === "function" ? getExamCounts(sub.id, currentUser.id) : { total: 0, answered: Object.keys(att.answers || {}).length };
+        const maxElapsedSec = cbtGetTrueElapsedSec(`live_${sub.id}`, att);
+        localStorage.setItem(
+          CBT_SHIELD_KEYS.live,
+          JSON.stringify({
+            kind: "live",
+            uid: currentUser.id,
+            savedAt: Date.now(),
+            subId: sub.id,
+            title: getTestDisplayTitle(sub),
+            authorId: examAuthorId,
+            qIndex: examQIndex || 0,
+            answers: att.answers || {},
+            visited: att.visited || {},
+            marked: att.marked || {},
+            qTimes: att.qTimes || {},
+            startedAt: att.startedAt,
+            maxElapsedSec,
+            durationMin: sub.timeMin || 30,
+            totalQ: c.total || 0,
+            answeredCount: c.answered || Object.keys(att.answers || {}).length
+          })
+        );
+        if (flushCloud && typeof fs !== "undefined" && fs) {
+          const key = `${sub.id}_${currentUser.id}`;
+          const cleanAtt = { ...att };
+          delete cleanAtt._submitting;
+          delete cleanAtt._monoStart;
+          delete cleanAtt._baseElapsed;
+          delete cleanAtt._maxElapsed;
+          fs.collection("attempts").doc(key).set(cleanAtt, { merge: true }).catch(() => {});
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+function cbtApplyPyqShieldToRun(snap) {
+  if (!snap || typeof pyqActiveMeta === "undefined" || !pyqActiveMeta || typeof pyqRun === "undefined" || !pyqRun) return false;
+  if (pyqActiveMeta.id !== snap.pyqId) return false;
+  const maxSec = Math.max(0, pyqRun.sections.length - 1);
+  pyqRun.activeSecIdx = Math.max(0, Math.min(snap.activeSecIdx || 0, maxSec));
+  const maxQ = Math.max(0, (pyqRun.sections[pyqRun.activeSecIdx].questions.length || 1) - 1);
+  pyqRun.qIdx = Math.max(0, Math.min(snap.qIdx || 0, maxQ));
+  pyqRun.secIndices = snap.secIndices || {};
+  pyqRun.answers = snap.answers || {};
+  pyqRun.visited = snap.visited || {};
+  pyqRun.marked = snap.marked || {};
+  pyqRun.qTimes = snap.qTimes || {};
+  pyqRun.startedAt = snap.startedAt || pyqRun.startedAt;
+  pyqRun.durationMin = snap.durationMin || pyqRun.durationMin;
+  pyqRun.screenMode = snap.screenMode === "summary" ? "summary" : "runner";
+  cbtAnchorExamClock(`pyq_${pyqActiveMeta.id}`, pyqRun, snap.maxElapsedSec || 0);
+  return true;
+}
+
+function cbtApplyPqShieldToRun(snap) {
+  if (!snap || typeof pqActiveQuiz === "undefined" || !pqActiveQuiz || typeof pqRun === "undefined" || !pqRun) return false;
+  if (pqActiveQuiz.id !== snap.quizId) return false;
+  const maxQ = Math.max(0, (pqActiveQuiz.questions.length || 1) - 1);
+  pqRun.qIdx = Math.max(0, Math.min(snap.qIdx || 0, maxQ));
+  pqRun.answers = snap.answers || {};
+  pqRun.visited = snap.visited || {};
+  pqRun.marked = snap.marked || {};
+  pqRun.qTimes = snap.qTimes || {};
+  pqRun.startedAt = snap.startedAt || pqRun.startedAt;
+  pqRun.screenMode = snap.screenMode === "summary" ? "summary" : "runner";
+  cbtAnchorExamClock(`pq_${pqActiveQuiz.id}`, pqRun, snap.maxElapsedSec || 0);
+  return true;
+}
+
+function cbtGetShieldRemainingSec(snap) {
+  if (!snap || !snap.startedAt) return 0;
+  const wallElapsed = Math.floor((cbtNowMs() - snap.startedAt) / 1000);
+  const effectiveElapsed = Math.max(0, wallElapsed, Number(snap.maxElapsedSec) || 0);
+  return Math.max(0, (snap.durationMin || 20) * 60 - effectiveElapsed);
+}
+
+function cbtGetLatestRecoverableShield() {
+  const candidates = [];
+  ["pyq", "pq", "live"].forEach((k) => {
+    const snap = cbtReadExamShield(k);
+    if (!snap) return;
+
+    if (k === "live") {
+      const sub = db.subjects.find((s) => s.id === snap.subId && s.status === "live");
+      if (!sub || hasSubmittedStatus(snap.subId, currentUser.id)) {
+        cbtClearExamShield("live");
+        return;
+      }
+    }
+
+    const leftSec = cbtGetShieldRemainingSec(snap);
+    const hasProgress = (snap.answeredCount || 0) > 0 || (snap.qIdx || 0) > 0 || (snap.qIndex || 0) > 0;
+    if (leftSec <= 2 && (snap.answeredCount || 0) === 0) {
+      cbtClearExamShield(k);
+      return;
+    }
+    if (leftSec > 2 || hasProgress) {
+      candidates.push({ ...snap, leftSec });
+    }
+  });
+
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  return candidates[0];
+}
+
+function cbtCheckPendingExamShield() {
+  if (!currentUser || cbtShieldPromptShown) return;
+  if (examSubjectId || (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta) || (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz)) {
+    return;
+  }
+
+  const snap = cbtGetLatestRecoverableShield();
+  if (!snap) return;
+  cbtShieldPromptShown = true;
+
+  const isExpired = snap.leftSec <= 2;
+  const kindLabel = snap.kind === "live" ? "Live Group Test" : snap.kind === "pq" ? "Self Quiz" : "PYQ Exam";
+  const ansText = snap.totalQ ? `${snap.answeredCount || 0} / ${snap.totalQ} Solved` : `${snap.answeredCount || 0} Solved`;
+  const timeText = isExpired ? "⏱ Time Khatam (Answers Safe Hain)" : `⏱ ${formatClock(snap.leftSec)} Bache Hain`;
+
+  openModal(
+    isExpired ? "⏱ Exam Time Over — Answers Safe Hain!" : "⚡ Adhura Exam Mila (Data Safe Hai)",
+    `<div class="card" style="background:var(--surface-alt);margin-bottom:12px;padding:13px;box-shadow:none;">
+       <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);margin-bottom:6px;">${esc(kindLabel)}</span>
+       <h3 style="font-size:15.5px;margin-bottom:4px;">${esc(snap.title)}</h3>
+       <div class="meta-row" style="margin:0;">
+         <span><b>${esc(ansText)}</b></span>
+         <span style="color:${isExpired ? "var(--danger)" : "var(--success)"};font-weight:800;">${timeText}</span>
+       </div>
+     </div>
+     <p class="muted" style="font-size:12.5px;margin-bottom:12px;">
+       ${
+         isExpired
+           ? "App reopen hone tak timer khatam ho gaya tha, par tumhare tick kiye hue saare answers safe hain. Neeche tap karke result save kar lo."
+           : "Notification ya app switch hone par bhi tumhara koi answer delete nahi hua. 1 click me exact wahin se aage continue karo!"
+       }
+     </p>
+     <div class="btn-row" style="margin-top:0;">
+       <button type="button" class="btn btn-success btn-full" onclick="cbtResumeFromShieldModal('${snap.kind}')">
+         ${isExpired ? "✅ Saved Answers Submit & Result Dekho" : "▶ Wahin Se Resume Karo"}
+       </button>
+       <button type="button" class="btn btn-outline btn-sm btn-full" onclick="cbtDiscardShieldModal('${snap.kind}')">
+         🗑️ Discard (Naya Shuru Karna Hai)
+       </button>
+     </div>`
+  );
+}
+
+function cbtDiscardShieldModal(kind) {
+  cbtClearExamShield(kind);
+  closeModal();
+  showToast("Purana adhura exam hata diya gaya.");
+}
+
+async function cbtResumeFromShieldModal(kind) {
+  const snap = cbtReadExamShield(kind);
+  closeModal();
+  if (!snap) return;
+
+  if (kind === "pyq" && typeof startPyqExam === "function") {
+    const opts = snap.isWrongRetry && Array.isArray(snap.wrongOnlyIds) && snap.wrongOnlyIds.length
+      ? { wrongOnlyIds: snap.wrongOnlyIds }
+      : {};
+    await startPyqExam(snap.pyqId, opts);
+    return;
+  }
+
+  if (kind === "pq" && typeof startPersonalExam === "function") {
+    await startPersonalExam(snap.quizId, Boolean(snap.isReattempt));
+    return;
+  }
+
+  if (kind === "live" && typeof startOrResumeExam === "function") {
+    await startOrResumeExam(snap.subId, snap.authorId || null, snap.qIndex || 0);
+  }
+}
+
+function cbtBindExamShieldWrappers() {
+  cbtBindPersonalQuizAntiCheat();
+
+  if (typeof window.startPyqExam === "function" && !window.startPyqExam.__cbtShieldWrapped) {
+    const origStartPyq = window.startPyqExam;
+    const wrappedStartPyq = async function (pyqId, opts = {}) {
+      await cbtSyncServerTimeOffset(false);
+      const snap = !opts.forceFresh ? cbtReadExamShield("pyq") : null;
+      const shouldRestore = Boolean(snap && snap.pyqId === pyqId);
+      const nextOpts =
+        shouldRestore && snap.isWrongRetry && Array.isArray(snap.wrongOnlyIds) && snap.wrongOnlyIds.length
+          ? { ...opts, wrongOnlyIds: snap.wrongOnlyIds }
+          : opts;
+
+      const res = await origStartPyq.call(this, pyqId, nextOpts);
+
+      if (shouldRestore && cbtApplyPyqShieldToRun(snap)) {
+        const leftSec = typeof getPyqRemainingSec === "function" ? getPyqRemainingSec() : cbtGetShieldRemainingSec(snap);
+        if (leftSec <= 0 && typeof finalizePyqExam === "function") {
+          if (typeof pyqStopTimer === "function") pyqStopTimer();
+          await finalizePyqExam(true);
+          return res;
+        }
+        if (typeof renderPyqExamScreen === "function") renderPyqExamScreen();
+        showToast(`⚡ ${snap.answeredCount || 0} saved answers wahin se restore ho gaye!`, "success");
+      }
+      cbtSaveExamShieldNow(false);
+      return res;
+    };
+    wrappedStartPyq.__cbtWrapped = origStartPyq.__cbtWrapped;
+    wrappedStartPyq.__cbtShieldWrapped = true;
+    window.startPyqExam = wrappedStartPyq;
+  }
+
+  if (typeof window.stopPyqMode === "function" && !window.stopPyqMode.__cbtShieldWrapped) {
+    const origStopPyq = window.stopPyqMode;
+    const wrappedStopPyq = function (...args) {
+      const wasId = typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun ? pyqActiveMeta.id : "";
+      const res = origStopPyq.apply(this, args);
+      if (wasId) {
+        cbtClearExamShield("pyq");
+        cbtClearClockHighWater(`pyq_${wasId}`);
+      }
+      return res;
+    };
+    wrappedStopPyq.__cbtShieldWrapped = true;
+    window.stopPyqMode = wrappedStopPyq;
+  }
+
+  if (typeof window.startPersonalExam === "function" && !window.startPersonalExam.__cbtShieldWrapped) {
+    const origStartPq = window.startPersonalExam;
+    const wrappedStartPq = async function (quizId, isReattempt = false) {
+      await cbtSyncServerTimeOffset(false);
+      const snap = cbtReadExamShield("pq");
+      const shouldRestore = Boolean(snap && snap.quizId === quizId);
+      const res = await origStartPq.call(this, quizId, shouldRestore ? Boolean(snap.isReattempt) : isReattempt);
+
+      if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun) {
+        if (shouldRestore && cbtApplyPqShieldToRun(snap)) {
+          const leftSec = typeof getPqRemainingSec === "function" ? getPqRemainingSec() : cbtGetShieldRemainingSec(snap);
+          if (leftSec <= 0 && typeof finalizePersonalExam === "function") {
+            if (typeof pqStopTimer === "function") pqStopTimer();
+            await finalizePersonalExam(true);
+            return res;
+          }
+          if (typeof renderPersonalExamScreen === "function") renderPersonalExamScreen();
+          showToast(`⚡ ${snap.answeredCount || 0} saved answers restore ho gaye!`, "success");
+        } else {
+          pqRun.startedAt = cbtNowMs();
+          cbtAnchorExamClock(`pq_${pqActiveQuiz.id}`, pqRun, 0);
+        }
+      }
+      cbtSaveExamShieldNow(false);
+      return res;
+    };
+    wrappedStartPq.__cbtWrapped = origStartPq.__cbtWrapped;
+    wrappedStartPq.__cbtShieldWrapped = true;
+    window.startPersonalExam = wrappedStartPq;
+  }
+
+  if (typeof window.stopPersonalQuizMode === "function" && !window.stopPersonalQuizMode.__cbtShieldWrapped) {
+    const origStopPq = window.stopPersonalQuizMode;
+    const wrappedStopPq = function (...args) {
+      const wasId = typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun ? pqActiveQuiz.id : "";
+      const res = origStopPq.apply(this, args);
+      if (wasId) {
+        cbtClearExamShield("pq");
+        cbtClearClockHighWater(`pq_${wasId}`);
+      }
+      return res;
+    };
+    wrappedStopPq.__cbtShieldWrapped = true;
+    window.stopPersonalQuizMode = wrappedStopPq;
+  }
+
+  if (typeof window.startOrResumeExam === "function" && !window.startOrResumeExam.__cbtShieldWrapped) {
+    const origStartLive = window.startOrResumeExam;
+    const wrappedStartLive = async function (subId, restoreAuthorId = null, restoreQIndex = 0) {
+      const snap = cbtReadExamShield("live");
+      const matched = snap && snap.subId === subId ? snap : null;
+      const aId = restoreAuthorId || (matched && matched.authorId) || null;
+      const qIdx = restoreQIndex || (matched && matched.qIndex) || 0;
+
+      // Agar local backup me zyada answers the aur exam already expired hai to merge karke auto-submit karo!
+      if (matched) {
+        const sub = db.subjects.find((s) => s.id === subId);
+        if (sub && cbtGetShieldRemainingSec(matched) <= 0) {
+          await fetchLiveExamData(subId);
+          const att = getAttempt(subId, currentUser.id);
+          if (att && !att.submittedAt) {
+            Object.entries(matched.answers || {}).forEach(([k, v]) => { if (!att.answers[k] && v) att.answers[k] = v; });
+            Object.entries(matched.visited || {}).forEach(([k, v]) => { if (v) att.visited[k] = true; });
+            Object.entries(matched.marked || {}).forEach(([k, v]) => { if (v && !att.marked[k]) att.marked[k] = true; });
+            if (!att.qTimes) att.qTimes = {};
+            Object.entries(matched.qTimes || {}).forEach(([k, v]) => { if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v; });
+            cbtAnchorExamClock(`live_${subId}`, att, matched.maxElapsedSec || 0);
+            await finalizeSubjectExam(subId, true);
+            return;
+          }
+        }
+      }
+
+      const res = await origStartLive.call(this, subId, aId, qIdx);
+
+      if (matched && examSubjectId === subId) {
+        const att = getAttempt(subId, currentUser.id);
+        if (att && !att.submittedAt) {
+          cbtAnchorExamClock(`live_${subId}`, att, matched.maxElapsedSec || 0);
+          let mergedNew = false;
+          Object.entries(matched.answers || {}).forEach(([k, v]) => {
+            if (!att.answers[k] && v) { att.answers[k] = v; mergedNew = true; }
+          });
+          Object.entries(matched.visited || {}).forEach(([k, v]) => {
+            if (v) att.visited[k] = true;
+          });
+          Object.entries(matched.marked || {}).forEach(([k, v]) => {
+            if (v && !att.marked[k]) { att.marked[k] = true; mergedNew = true; }
+          });
+          if (!att.qTimes) att.qTimes = {};
+          Object.entries(matched.qTimes || {}).forEach(([k, v]) => {
+            if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v;
+          });
+          if (mergedNew) {
+            scheduleAttemptCloudSave(subId);
+            renderExamScreen();
+            showToast("⚡ Local backup se saare answers sync ho gaye!", "success");
+          }
+        }
+      }
+      cbtSaveExamShieldNow(false);
+      return res;
+    };
+    wrappedStartLive.__cbtWrapped = origStartLive.__cbtWrapped;
+    wrappedStartLive.__cbtShieldWrapped = true;
+    window.startOrResumeExam = wrappedStartLive;
+  }
+
+  if (typeof window.finalizeSubjectExam === "function" && !window.finalizeSubjectExam.__cbtShieldWrapped) {
+    const origFinLive = window.finalizeSubjectExam;
+    const wrappedFinLive = async function (subId, isAuto) {
+      const res = await origFinLive.call(this, subId, isAuto);
+      const att = getAttempt(subId, currentUser.id);
+      if (att && att.submittedAt) {
+        cbtClearExamShield("live");
+        cbtClearClockHighWater(`live_${subId}`);
+      }
+      return res;
+    };
+    wrappedFinLive.__cbtShieldWrapped = true;
+    window.finalizeSubjectExam = wrappedFinLive;
+  }
+
+  if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtShieldWrapped) {
+    const origEnter = window.enterAppScreen;
+    const wrappedEnter = async function (...args) {
+      const res = await origEnter.apply(this, args);
+      cbtBindExamShieldWrappers();
+      setTimeout(cbtCheckPendingExamShield, 350);
+      return res;
+    };
+    wrappedEnter.__cbtLiveWrapped = origEnter.__cbtLiveWrapped;
+    wrappedEnter.__cbtShieldWrapped = true;
+    window.enterAppScreen = wrappedEnter;
+  }
+}
+
+function initExamShieldEngine() {
+  cbtBindExamShieldWrappers();
+  if (cbtShieldInitDone) return;
+  cbtShieldInitDone = true;
+
+  document.addEventListener("click", () => {
+    setTimeout(() => cbtSaveExamShieldNow(false), 40);
+  }, { passive: true, capture: true });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) cbtSaveExamShieldNow(true);
+  });
+  window.addEventListener("pagehide", () => cbtSaveExamShieldNow(true));
+  window.addEventListener("beforeunload", () => cbtSaveExamShieldNow(true));
+  window.addEventListener("blur", () => cbtSaveExamShieldNow(true));
+
+  setInterval(() => {
+    if (
+      examSubjectId ||
+      (typeof pyqRun !== "undefined" && pyqRun) ||
+      (typeof pqRun !== "undefined" && pqRun)
+    ) {
+      cbtSaveExamShieldNow(false);
+    }
+  }, 2000);
+
+  if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "function") {
+    auth.onAuthStateChanged((fbUser) => {
+      if (!fbUser) {
+        cbtShieldPromptShown = false;
+        cbtClearExamShield();
+      }
+    });
+  }
+}
+
+initExamShieldEngine();
+document.addEventListener("DOMContentLoaded", cbtBindExamShieldWrappers);
+window.addEventListener("load", cbtBindExamShieldWrappers);
