@@ -51,7 +51,6 @@ body {
 
 body.modal-open {
   overflow: hidden !important;
-  touch-action: none;
 }
 
 .hidden { display: none !important; }
@@ -103,8 +102,7 @@ body.modal-open {
 }
 
 .anim-in {
-  animation: fadeSlideUp 0.18s var(--ease) both;
-  will-change: transform, opacity;
+  animation: fadeSlideUp 0.16s var(--ease) both;
 }
 
 .toast-container {
@@ -119,8 +117,7 @@ body.modal-open {
 }
 
 .toast {
-  background: rgba(11, 17, 32, 0.94);
-  backdrop-filter: blur(14px);
+  background: rgba(11, 17, 32, 0.96);
   color: #fff;
   padding: 10px 18px;
   border-radius: 999px;
@@ -139,8 +136,7 @@ body.modal-open {
 .loader-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(11, 17, 32, 0.42);
-  backdrop-filter: blur(4px);
+  background: rgba(11, 17, 32, 0.54);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -189,8 +185,7 @@ body.modal-open {
 .login-wrapper { width: 100%; max-width: 400px; position: relative; z-index: 2; }
 
 .login-card {
-  background: rgba(255, 255, 255, 0.97);
-  backdrop-filter: blur(18px);
+  background: #ffffff;
   padding: 32px 24px 26px;
   border-radius: 28px;
   box-shadow: 0 30px 70px rgba(0, 0, 0, 0.45);
@@ -240,8 +235,7 @@ body.modal-open {
    4. APP SHELL (TOPBAR, BOTTOM NAV & LAYOUT)
 ========================================================= */
 .topbar {
-  background: rgba(11, 17, 32, 0.94);
-  backdrop-filter: blur(16px);
+  background: #0b1120;
   color: #fff;
   padding: 12px 16px;
   display: flex;
@@ -277,8 +271,7 @@ body.modal-open {
   right: 12px;
   max-width: 540px;
   margin: 0 auto;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(18px);
+  background: rgba(255, 255, 255, 0.98);
   border: 1px solid rgba(226, 232, 240, 0.95);
   border-radius: 22px;
   display: grid;
@@ -516,8 +509,7 @@ textarea { resize: vertical; min-height: 78px; }
 .exam-protected { user-select: none; -webkit-user-select: none; }
 
 .exam-header {
-  background: rgba(11, 17, 32, 0.96);
-  backdrop-filter: blur(14px);
+  background: #0b1120;
   color: #fff;
   padding: 11px 14px;
   display: flex;
@@ -758,8 +750,7 @@ textarea { resize: vertical; min-height: 78px; }
   bottom: 0;
   left: 0;
   right: 0;
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(16px);
+  background: #ffffff;
   border-top: 1px solid var(--border);
   padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
   display: grid;
@@ -774,8 +765,8 @@ textarea { resize: vertical; min-height: 78px; }
 .drawer-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(11, 17, 32, 0.62);
-  backdrop-filter: blur(5px);
+  background: rgba(11, 17, 32, 0.68);
+  overscroll-behavior: none;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -788,10 +779,13 @@ textarea { resize: vertical; min-height: 78px; }
   max-width: 600px;
   max-height: 85vh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  contain: layout paint;
   border-radius: 26px 26px 0 0;
   padding: 12px 18px calc(24px + env(safe-area-inset-bottom, 0px));
-  animation: sheetUp 0.28s var(--ease) both;
-  will-change: transform;
+  animation: sheetUp 0.2s var(--ease) both;
 }
 
 .drawer-handle { width: 44px; height: 5px; background: #cbd5e1; border-radius: 999px; margin: 0 auto 14px; }
@@ -1092,13 +1086,13 @@ textarea { resize: vertical; min-height: 78px; }
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(11, 17, 32, 0.65);
-  backdrop-filter: blur(6px);
+  background: rgba(11, 17, 32, 0.72);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding: max(12px, env(safe-area-inset-top, 12px)) 12px 12px;
   overflow: hidden;
+  overscroll-behavior: none;
   z-index: 70;
 }
 
@@ -1111,12 +1105,12 @@ textarea { resize: vertical; min-height: 78px; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout paint;
   border-radius: 24px;
   padding: 20px;
   margin: 0 auto;
-  box-shadow: 0 28px 65px rgba(0, 0, 0, 0.38);
-  animation: modalPop 0.25s var(--ease) both;
-  will-change: transform;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.32);
+  animation: modalPop 0.16s var(--ease) both;
 }
 
 .modal-header {
@@ -1133,6 +1127,8 @@ textarea { resize: vertical; min-height: 78px; }
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  touch-action: pan-y;
+  contain: layout style;
   padding-bottom: 10px;
 }
 
@@ -1142,7 +1138,7 @@ textarea { resize: vertical; min-height: 78px; }
 .add-friend-box { margin-top: 14px; padding: 13px; background: var(--surface-alt); border: 1.5px dashed #cbd5e1; border-radius: 15px; }
 
 .bulk-format-hint { background: var(--surface-alt); border: 1px dashed #cbd5e1; border-radius: 12px; padding: 10px 12px; font-size: 12px; line-height: 1.45; color: #334155; }
-.bulk-preview-list { max-height: 210px; overflow-y: auto; border: 1px solid var(--border); border-radius: 13px; padding: 8px; margin-bottom: 10px; background: var(--surface-alt); }
+.bulk-preview-list { max-height: 210px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-y; border: 1px solid var(--border); border-radius: 13px; padding: 8px; margin-bottom: 10px; background: var(--surface-alt); }
 .bulk-preview-item { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; font-size: 12.5px; margin-bottom: 6px; }
 .bulk-error-box { background: #fff1f2; border: 1px solid #fecdd3; color: #be123c; border-radius: 12px; padding: 9px 11px; font-size: 12px; margin-bottom: 10px; }
 
@@ -1396,7 +1392,8 @@ textarea { resize: vertical; min-height: 78px; }
 @media (max-width: 600px) {
   .container { padding: 12px 11px calc(98px + env(safe-area-inset-bottom, 0px)); }
   .exam-body { padding: 10px 11px; }
-  .card { padding: 13px; border-radius: 16px; margin-bottom: 11px; }
+  .card { padding: 13px; border-radius: 16px; margin-bottom: 11px; box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05); transition: none; }
+  .card-interactive { transition: transform 0.14s var(--ease); }
   .q-topbar { margin-bottom: 9px; padding-bottom: 8px; }
   .q-num-badge { font-size: 11.5px; padding: 4px 9px; }
   .mark-toggle { font-size: 11.5px; padding: 5px 9px; }
@@ -1416,4 +1413,30 @@ textarea { resize: vertical; min-height: 78px; }
 @media (max-width: 520px) {
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
   .grid-2 { grid-template-columns: 1fr; }
+}
+
+/* =========================================================
+   11. 60FPS LONG-LIST & SCROLL PERFORMANCE OPTIMIZATIONS
+========================================================= */
+.perf-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 140px;
+  contain: layout style paint;
+}
+
+.perf-card-lg {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 250px;
+  contain: layout style paint;
+}
+
+.ai-q-check-item,
+.q-list-item,
+.vault-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 110px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-in, .modal-box, .drawer-sheet { animation: none !important; }
 }
