@@ -421,17 +421,32 @@ async function fetchHistorySubjectData(subId) {
 /* =========================================================
    ROUTE MEMORY (SAME PAGE ON REFRESH)
 ========================================================= */
+const CBT_STATE_TTL_MS = 12 * 60 * 60 * 1000;
+
 function saveRoute(routeObj) {
   if (!currentUser) return;
-  try { sessionStorage.setItem("cbt_route", JSON.stringify({ ...routeObj, uid: currentUser.id })); } catch (_) {}
+  try {
+    localStorage.setItem("cbt_route", JSON.stringify({ ...routeObj, uid: currentUser.id, savedAt: Date.now() }));
+  } catch (_) {}
 }
 
 function getSavedRoute() {
-  try { return JSON.parse(sessionStorage.getItem("cbt_route") || "null"); } catch (_) { return null; }
+  try {
+    const obj = JSON.parse(localStorage.getItem("cbt_route") || "null");
+    if (!obj) return null;
+    if (obj.savedAt && Date.now() - obj.savedAt > CBT_STATE_TTL_MS) {
+      localStorage.removeItem("cbt_route");
+      return null;
+    }
+    return obj;
+  } catch (_) { return null; }
 }
 
 function clearSavedRoute() {
-  try { sessionStorage.removeItem("cbt_route"); } catch (_) {}
+  try {
+    localStorage.removeItem("cbt_route");
+    sessionStorage.removeItem("cbt_route");
+  } catch (_) {}
 }
 
 /* =========================================================
@@ -3724,6 +3739,7 @@ if (document.readyState === "loading") {
   initRealBackHistoryRouter();
 }
 window.addEventListener("load", cbtBindAllNavWrappers);
+
 /* =========================================================
    REAL-TIME AUTO-SYNC (BINA REFRESH KE LIVE DATA UPDATE)
 ========================================================= */
@@ -3754,6 +3770,11 @@ function cbtCanAutoRefreshView() {
   if (typeof pyqViewActive !== "undefined" && pyqViewActive) return false;
   if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
 
+  const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
+  if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqExam"].includes(cur.type)) {
+    return false;
+  }
+
   const mod = document.getElementById("modal-overlay");
   if (mod && !mod.classList.contains("hidden")) return false;
   const pal = document.getElementById("palette-overlay");
@@ -3762,7 +3783,6 @@ function cbtCanAutoRefreshView() {
   const tag = document.activeElement ? document.activeElement.tagName : "";
   if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return false;
 
-  // Agar Admin Create form me title type kar chuka hai to form reset mat karo
   const titleEl = document.getElementById("sub-title");
   if (activeTab === "create" && titleEl && titleEl.value.trim()) return false;
 
@@ -3787,7 +3807,6 @@ function startRealtimeCoreSync() {
   stopRealtimeCoreSync();
   cbtLiveUid = currentUser.id;
 
-  // 1. Subjects (Naya test create, Live, Draft, Complete — sab 1s me sabko dikhega)
   const unsubSub = fs.collection("subjects").orderBy("createdAt", "asc").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
@@ -3813,7 +3832,6 @@ function startRealtimeCoreSync() {
     (err) => console.warn("Live subjects sync:", err)
   );
 
-  // 2. Set Statuses (Dost ka set Final Ready hote hi chip turant green hogi)
   const unsubSetSt = fs.collection("setStatus").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
@@ -3828,7 +3846,6 @@ function startRealtimeCoreSync() {
     (err) => console.warn("Live setStatus sync:", err)
   );
 
-  // 3. Attempt Statuses (Kisne test submit kar diya — live count update)
   const unsubAttSt = fs.collection("attemptStatus").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
@@ -3846,7 +3863,6 @@ function startRealtimeCoreSync() {
   cbtLiveUnsubs = [unsubSub, unsubSetSt, unsubAttSt];
 }
 
-// Login par auto-start & Logout par auto-stop
 if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtLiveWrapped) {
   const origEnter = window.enterAppScreen;
   const wrappedEnter = async function (...args) {
@@ -3864,7 +3880,6 @@ if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "f
   });
 }
 
-// Jab user WhatsApp / doosre app se wapas aaye (30s baad) to PYQ list bhi silently fresh rahe
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !currentUser) return;
   const now = Date.now();
@@ -3874,15 +3889,15 @@ document.addEventListener("visibilitychange", () => {
     pyqIndexCache.uid = "";
   }
 });
+
 /* =========================================================
-   SAME-PAGE REFRESH MEMORY & MID-EXAM RESUME (ALL SCREENS)
-   - Physics / Subject PYQ / Full Mocks / Review / Read Mode /
-     Upload Studio / My Self Quiz / Active Exam -> Refresh par
-     exact wahi page fresh data ke saath reload hoga!
+   MINIMIZE-PROOF & SAME-PAGE REFRESH MEMORY (localStorage)
+   - Android background kill / minimize -> reopen par bhi exact
+     wahi page, Upload Studio draft, ya active exam resume hoga!
 ========================================================= */
-const CBT_REFRESH_ROUTE_KEY = "cbt_refresh_route_v1";
-const CBT_PYQ_EXAM_SNAP_KEY = "cbt_pyq_exam_snap_v1";
-const CBT_PQ_EXAM_SNAP_KEY = "cbt_pq_exam_snap_v1";
+const CBT_REFRESH_ROUTE_KEY = "cbt_refresh_route_v2";
+const CBT_PYQ_EXAM_SNAP_KEY = "cbt_pyq_exam_snap_v2";
+const CBT_PQ_EXAM_SNAP_KEY = "cbt_pq_exam_snap_v2";
 
 function cbtSaveRefreshRoute(route) {
   if (!currentUser || !route || route.type === "overlay") return;
@@ -3897,7 +3912,12 @@ function cbtSaveRefreshRoute(route) {
     if (route.type === "historyFolder" && typeof historyGroupTypeFilter !== "undefined") {
       extra.groupTypeFilter = historyGroupTypeFilter;
     }
-    sessionStorage.setItem(
+    if (route.type === "pyqStudio" && typeof pyqStudio !== "undefined" && pyqStudio) {
+      extra.studioType = pyqStudio.type;
+      extra.subject = pyqStudio.subject;
+      extra.editId = pyqStudio.isEdit ? pyqStudio.id : null;
+    }
+    localStorage.setItem(
       CBT_REFRESH_ROUTE_KEY,
       JSON.stringify({ uid: currentUser.id, route, extra, savedAt: Date.now() })
     );
@@ -3906,10 +3926,14 @@ function cbtSaveRefreshRoute(route) {
 
 function cbtReadRefreshRoute() {
   try {
-    const raw = sessionStorage.getItem(CBT_REFRESH_ROUTE_KEY);
+    const raw = localStorage.getItem(CBT_REFRESH_ROUTE_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || !currentUser || obj.uid !== currentUser.id || !obj.route) return null;
+    if (obj.savedAt && Date.now() - obj.savedAt > CBT_STATE_TTL_MS) {
+      localStorage.removeItem(CBT_REFRESH_ROUTE_KEY);
+      return null;
+    }
     return obj;
   } catch (_) {
     return null;
@@ -3918,9 +3942,10 @@ function cbtReadRefreshRoute() {
 
 function cbtClearRefreshState() {
   try {
-    sessionStorage.removeItem(CBT_REFRESH_ROUTE_KEY);
-    sessionStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
-    sessionStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+    localStorage.removeItem(CBT_REFRESH_ROUTE_KEY);
+    localStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
+    localStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+    if (typeof clearPyqStudioDraft === "function") clearPyqStudioDraft();
   } catch (_) {}
 }
 
@@ -3932,10 +3957,11 @@ function cbtSnapshotActivePrivateExams() {
         pyqRun.isWrongRetry && pyqRun.sections && pyqRun.sections[0]
           ? pyqRun.sections[0].questions.map((q) => q.id)
           : [];
-      sessionStorage.setItem(
+      localStorage.setItem(
         CBT_PYQ_EXAM_SNAP_KEY,
         JSON.stringify({
           uid: currentUser.id,
+          savedAt: Date.now(),
           pyqId: pyqActiveMeta.id,
           activeSecIdx: pyqRun.activeSecIdx || 0,
           qIdx: pyqRun.qIdx || 0,
@@ -3952,14 +3978,15 @@ function cbtSnapshotActivePrivateExams() {
         })
       );
     } else {
-      sessionStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
+      localStorage.removeItem(CBT_PYQ_EXAM_SNAP_KEY);
     }
 
     if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun) {
-      sessionStorage.setItem(
+      localStorage.setItem(
         CBT_PQ_EXAM_SNAP_KEY,
         JSON.stringify({
           uid: currentUser.id,
+          savedAt: Date.now(),
           quizId: pqActiveQuiz.id,
           qIdx: pqRun.qIdx || 0,
           answers: pqRun.answers || {},
@@ -3972,7 +3999,12 @@ function cbtSnapshotActivePrivateExams() {
         })
       );
     } else {
-      sessionStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+      localStorage.removeItem(CBT_PQ_EXAM_SNAP_KEY);
+    }
+
+    if (typeof savePyqStudioDraft === "function" && typeof pyqStudio !== "undefined" && pyqStudio && !pyqStudio.isEdit) {
+      if (typeof syncPyqStudioFormFields === "function") syncPyqStudioFormFields();
+      else savePyqStudioDraft();
     }
   } catch (_) {}
 }
@@ -3998,7 +4030,6 @@ function cbtSyncRefreshSnapshotNow() {
   }
 }
 
-// 1. Har screen change par current page turant save karo
 if (typeof window.cbtNavToRootTab === "function" && !window.cbtNavToRootTab.__cbtRefWrapped) {
   const origRootTab = window.cbtNavToRootTab;
   window.cbtNavToRootTab = function (tab, ...rest) {
@@ -4036,20 +4067,6 @@ if (typeof window.cbtRestoreRouteFast === "function" && !window.cbtRestoreRouteF
   window.cbtRestoreRouteFast.__cbtRefWrapped = true;
 }
 
-// My Self Quiz & PYQ screens ko background auto-sync se protect rakho
-if (typeof window.cbtCanAutoRefreshView === "function" && !window.cbtCanAutoRefreshView.__cbtRefWrapped) {
-  const origCanRefresh = window.cbtCanAutoRefreshView;
-  window.cbtCanAutoRefreshView = function (...args) {
-    const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
-    if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqExam"].includes(cur.type)) {
-      return false;
-    }
-    return origCanRefresh.apply(this, args);
-  };
-  window.cbtCanAutoRefreshView.__cbtRefWrapped = true;
-}
-
-// 2. Refresh hone par exact wahi page (+ active exam answers & timer) restore karo
 async function cbtRestoreCustomRefreshRoute(savedObj) {
   if (!savedObj || !savedObj.route) return null;
   const r = savedObj.route;
@@ -4095,7 +4112,11 @@ async function cbtRestoreCustomRefreshRoute(savedObj) {
 
     case "pyqStudio": {
       if (currentUser.role === "admin" && typeof openPyqUploadStudio === "function") {
-        await openPyqUploadStudio(r.studioType || "chapter", r.editId || null, r.presetSubject || null);
+        await openPyqUploadStudio(
+          extra.studioType || r.studioType || "chapter",
+          extra.editId || r.editId || null,
+          extra.subject || r.presetSubject || null
+        );
         return r;
       }
       return null;
@@ -4104,11 +4125,11 @@ async function cbtRestoreCustomRefreshRoute(savedObj) {
     case "pyqExam": {
       if (typeof startPyqExam === "function" && r.pyqId) {
         let snap = null;
-        try { snap = JSON.parse(sessionStorage.getItem(CBT_PYQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
+        try { snap = JSON.parse(localStorage.getItem(CBT_PYQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
         const validSnap = snap && snap.uid === currentUser.id && snap.pyqId === r.pyqId;
         const leftSec = validSnap
           ? (snap.durationMin || 20) * 60 - Math.floor((Date.now() - snap.startedAt) / 1000)
-          : 1;
+          : 0;
         if (validSnap && leftSec > 5) {
           const opts = snap.isWrongRetry && Array.isArray(snap.wrongOnlyIds) && snap.wrongOnlyIds.length
             ? { wrongOnlyIds: snap.wrongOnlyIds }
@@ -4159,7 +4180,7 @@ async function cbtRestoreCustomRefreshRoute(savedObj) {
     case "pqExam": {
       if (typeof startPersonalExam === "function" && r.quizId) {
         let snap = null;
-        try { snap = JSON.parse(sessionStorage.getItem(CBT_PQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
+        try { snap = JSON.parse(localStorage.getItem(CBT_PQ_EXAM_SNAP_KEY) || "null"); } catch (_) {}
         const validSnap = snap && snap.uid === currentUser.id && snap.quizId === r.quizId;
         await startPersonalExam(r.quizId, Boolean(validSnap && snap.isReattempt));
         if (validSnap && typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && pqActiveQuiz.id === r.quizId) {
@@ -4234,7 +4255,6 @@ if (document.readyState === "loading") {
   cbtInstallRefreshRestoreHook();
 }
 
-// Refresh se theek pehle aur active exam ke dauran auto-snapshot save karo
 window.addEventListener("pagehide", cbtSyncRefreshSnapshotNow);
 window.addEventListener("beforeunload", cbtSyncRefreshSnapshotNow);
 document.addEventListener("visibilitychange", () => {
@@ -4253,4 +4273,107 @@ if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "f
   auth.onAuthStateChanged((fbUser) => {
     if (!fbUser) cbtClearRefreshState();
   });
+}
+
+/* =========================================================
+   AUTO LATEX-TO-UNICODE MATH CLEANER (OLD + NEW QUESTIONS)
+========================================================= */
+const CBT_SUP_MAP = { "0":"⁰","1":"¹","2":"²","3":"³","4":"⁴","5":"⁵","6":"⁶","7":"⁷","8":"⁸","9":"⁹","+":"⁺","-":"⁻","=":"⁼","(":"⁽",")":"⁾","n":"ⁿ","i":"ⁱ" };
+const CBT_SUB_MAP = { "0":"₀","1":"₁","2":"₂","3":"₃","4":"₄","5":"₅","6":"₆","7":"₇","8":"₈","9":"₉","+":"₊","-":"₋","=":"₌","(":"₍",")":"₎","a":"ₐ","e":"ₑ","o":"ₒ","x":"ₓ","n":"ₙ" };
+
+function cbtToSup(str) {
+  const s = String(str || "").trim();
+  if (!s) return "";
+  if ([...s].every((ch) => CBT_SUP_MAP[ch])) return [...s].map((ch) => CBT_SUP_MAP[ch]).join("");
+  return `^(${s})`;
+}
+
+function cbtToSub(str) {
+  const s = String(str || "").trim();
+  if (!s) return "";
+  if ([...s].every((ch) => CBT_SUB_MAP[ch])) return [...s].map((ch) => CBT_SUB_MAP[ch]).join("");
+  return `_${s}`;
+}
+
+function cbtConvertLatexChunk(expr) {
+  let s = String(expr || "");
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|rm|bf|vec|bar|hat|underline)\s*\{([^{}]*)\}/g, "$1");
+  }
+  s = s.replace(/\\(?:left|right)(?![a-zA-Z])/g, "");
+  s = s.replace(/\\(?:quad|qquad|,|;|:|!| )/g, " ");
+  s = s.replace(/\\%/g, "%");
+  s = s.replace(/\^\s*\{?\s*\\circ\s*\}?/g, "°");
+
+  s = s.replace(/\^\s*\{([^{}]+)\}/g, (_, g1) => cbtToSup(g1));
+  s = s.replace(/\^([0-9n])/g, (_, g1) => cbtToSup(g1));
+  s = s.replace(/_\s*\{([^{}]+)\}/g, (_, g1) => cbtToSub(g1));
+  s = s.replace(/_([0-9a-zA-Z])/g, (_, g1) => cbtToSub(g1));
+
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, (_, inner) => {
+      const t = inner.trim();
+      return t.length <= 3 && !/\s/.test(t) ? `√${t}` : `√(${t})`;
+    });
+  }
+
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\(?:d|t)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, aRaw, bRaw) => {
+      const a = aRaw.trim(), b = bRaw.trim();
+      const aOk = a.length <= 4 && !/[\s+\-]/.test(a);
+      const bOk = b.length <= 4 && !/[\s+\-]/.test(b);
+      return `${aOk ? a : `(${a})`}/${bOk ? b : `(${b})`}`;
+    });
+  }
+
+  s = s.replace(/\\(sin|cos|tan|cot|sec|csc|log|ln|lim)(?![a-zA-Z])/g, "$1 ");
+
+  const syms = [
+    ["times", "×"], ["cdot", "·"], ["div", "÷"], ["pm", "±"], ["mp", "∓"],
+    ["neq", "≠"], ["ne", "≠"], ["leq", "≤"], ["le", "≤"], ["geq", "≥"], ["ge", "≥"],
+    ["approx", "≈"], ["equiv", "≡"], ["propto", "∝"], ["infty", "∞"],
+    ["circ", "°"], ["degree", "°"], ["rightarrow", "→"], ["to", "→"], ["leftarrow", "←"],
+    ["leftrightarrow", "⇌"], ["rightleftharpoons", "⇌"], ["Rightarrow", "⇒"],
+    ["theta", "θ"], ["Theta", "Θ"], ["alpha", "α"], ["beta", "β"], ["gamma", "γ"],
+    ["delta", "δ"], ["Delta", "Δ"], ["pi", "π"], ["omega", "ω"], ["Omega", "Ω"],
+    ["mu", "μ"], ["lambda", "λ"], ["sigma", "σ"], ["Sigma", "Σ"], ["rho", "ρ"],
+    ["phi", "φ"], ["eta", "η"], ["tau", "τ"], ["epsilon", "ε"], ["varepsilon", "ε"],
+    ["angle", "∠"], ["perp", "⊥"], ["parallel", "∥"], ["triangle", "△"],
+    ["therefore", "∴"], ["because", "∵"], ["sum", "∑"], ["int", "∫"]
+  ];
+  for (let i = 0; i < syms.length; i++) {
+    s = s.replace(new RegExp(`\\\\${syms[i][0]}(?![a-zA-Z])`, "g"), syms[i][1]);
+  }
+
+  s = s.replace(/[{}]/g, "");
+  s = s.replace(/[ \t]+/g, " ").trim();
+  s = s.replace(/[ \t]+([°²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻])/g, "$1");
+  return s;
+}
+
+function cbtCleanMathText(str) {
+  const s0 = String(str == null ? "" : str);
+  if (!s0.includes("$") && !s0.includes("\\")) return s0;
+
+  let s = s0.replace(/\$\$([^$]+)\$\$/g, (_, g1) => cbtConvertLatexChunk(g1));
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, g1) => cbtConvertLatexChunk(g1));
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, g1) => cbtConvertLatexChunk(g1));
+  s = s.replace(/\$([^$\n]{1,220})\$/g, (full, inner) => {
+    if (!inner.trim()) return full;
+    const isMath = /[\\^_=<>+*/]|^\s*[a-zA-Z0-9\s.,°()-]{1,24}\s*$/.test(inner);
+    return isMath ? cbtConvertLatexChunk(inner) : full;
+  });
+
+  if (/\\(?:text|mathrm|times|div|theta|circ|frac|sqrt|alpha|beta|gamma|pi|Omega|Delta|mu|pm|leq|geq|neq|approx|rightarrow|cos|sin|tan)/.test(s)) {
+    s = cbtConvertLatexChunk(s);
+  }
+  return s;
+}
+
+if (typeof window.esc === "function" && !window.esc.__cbtMathWrapped) {
+  const origEsc = window.esc;
+  window.esc = function (str = "") {
+    return origEsc(cbtCleanMathText(str));
+  };
+  window.esc.__cbtMathWrapped = true;
 }
