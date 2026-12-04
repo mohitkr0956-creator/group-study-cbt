@@ -653,14 +653,19 @@ async function startPyqExam(pyqId, opts = {}) {
       visited: {},
       marked: {},
       qTimes: {},
-      startedAt: Date.now(),
+      startedAt: typeof cbtNowMs === "function" ? cbtNowMs() : Date.now(),
       durationMin,
       screenMode: "runner", // 'runner' | 'summary' | 'list' | 'filtered'
       filteredMode: null,
       filteredQueue: [],
       filteredIdx: 0,
-      isWrongRetry
+      isWrongRetry,
+      _submitting: false
     };
+
+    if (typeof cbtAnchorExamClock === "function") {
+      cbtAnchorExamClock(`pyq_${meta.id}`, pyqRun, 0);
+    }
 
     haptic(15);
     setExamChrome(true);
@@ -676,6 +681,10 @@ async function startPyqExam(pyqId, opts = {}) {
 
 function getPyqRemainingSec() {
   if (!pyqRun) return 0;
+  if (typeof cbtGetTrueElapsedSec === "function" && pyqActiveMeta) {
+    const elapsed = cbtGetTrueElapsedSec(`pyq_${pyqActiveMeta.id}`, pyqRun);
+    return Math.max(0, pyqRun.durationMin * 60 - elapsed);
+  }
   const elapsed = Math.floor((Date.now() - pyqRun.startedAt) / 1000);
   return Math.max(0, pyqRun.durationMin * 60 - elapsed);
 }
@@ -701,6 +710,10 @@ function getPyqCounts() {
 
 function startPyqExamTimer() {
   pyqStopTimer();
+  if (pyqActiveMeta && pyqRun && getPyqRemainingSec() <= 0) {
+    finalizePyqExam(true);
+    return;
+  }
   pyqTimer = setInterval(() => {
     if (!pyqActiveMeta || !pyqRun) return pyqStopTimer();
     const left = getPyqRemainingSec();
@@ -977,7 +990,17 @@ function switchPyqSection(secIdx) {
   renderPyqExamScreen();
 }
 
+function isPyqExamTimeUp() {
+  if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return true;
+  if (getPyqRemainingSec() <= 0) {
+    finalizePyqExam(true);
+    return true;
+  }
+  return false;
+}
+
 function selectPyqAnswer(qId, opt) {
+  if (isPyqExamTimeUp()) return;
   haptic(12);
   if (pyqRun.answers[qId] === opt) delete pyqRun.answers[qId];
   else pyqRun.answers[qId] = opt;
@@ -985,6 +1008,7 @@ function selectPyqAnswer(qId, opt) {
 }
 
 function clearPyqAnswer(qId) {
+  if (isPyqExamTimeUp()) return;
   if (pyqRun.answers[qId]) {
     haptic(10);
     delete pyqRun.answers[qId];
@@ -993,6 +1017,7 @@ function clearPyqAnswer(qId) {
 }
 
 function togglePyqMark(qId) {
+  if (isPyqExamTimeUp()) return;
   haptic(12);
   if (pyqRun.marked[qId]) delete pyqRun.marked[qId];
   else pyqRun.marked[qId] = true;
@@ -1142,7 +1167,8 @@ function exitPyqExamEarly() {
 
 async function finalizePyqExam(isAuto) {
   pyqStopTimer();
-  if (!pyqActiveMeta || !pyqRun) return;
+  if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return;
+  pyqRun._submitting = true;
 
   const meta = pyqActiveMeta;
   const marksPerQ = meta.marksPerQ || 1;
@@ -1272,6 +1298,7 @@ async function finalizePyqExam(isAuto) {
     await openPyqReview(targetId);
   } catch (err) {
     console.error(err);
+    if (pyqRun) pyqRun._submitting = false;
     showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
   } finally {
     setLoading(false);
