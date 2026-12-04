@@ -557,7 +557,7 @@ function renderStatsDashboard() {
                </div>`;
 
           return `
-            <div class="card vault-card anim-in" style="padding:14px;">
+            <div class="card vault-card perf-card" style="padding:14px;">
               <div class="card-header" style="margin-bottom:6px;">
                 <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b>${!item.isSingle ? ` • By ${esc(item.authorName)}` : ""}</span>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
@@ -1355,19 +1355,63 @@ function removeAiFile(idx) {
   renderAiThumbnails();
 }
 
-function renderAiThumbnails() {
+function createSmallThumbDataUrl(file, maxDim = 200, quality = 0.62) {
+  if (!file) return Promise.resolve("");
+  if (file._thumbUrl) return Promise.resolve(file._thumbUrl);
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let w = img.width || maxDim;
+        let h = img.height || maxDim;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) {
+            h = Math.max(1, Math.round((h * maxDim) / w));
+            w = maxDim;
+          } else {
+            w = Math.max(1, Math.round((w * maxDim) / h));
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        file._thumbUrl = dataUrl;
+        URL.revokeObjectURL(objUrl);
+        resolve(dataUrl);
+      } catch (_) {
+        URL.revokeObjectURL(objUrl);
+        resolve("");
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      resolve("");
+    };
+    img.src = objUrl;
+  });
+}
+
+async function renderAiThumbnails() {
   const grid = document.getElementById("ai-thumb-grid");
   if (!grid) return;
   if (!aiSelectedFiles.length) {
     grid.innerHTML = "";
     return;
   }
-  grid.innerHTML = aiSelectedFiles
+  const filesSnap = aiSelectedFiles.slice();
+  const urls = await Promise.all(filesSnap.map((f) => createSmallThumbDataUrl(f)));
+  if (grid !== document.getElementById("ai-thumb-grid")) return;
+  grid.innerHTML = filesSnap
     .map((f, idx) => {
-      const url = URL.createObjectURL(f);
+      const src = urls[idx];
       return `
         <div class="ai-thumb-item">
-          <img src="${url}" alt="Page ${idx + 1}" />
+          ${src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
           <span class="ai-thumb-num">P${idx + 1}</span>
           <button type="button" class="ai-thumb-del" onclick="removeAiFile(${idx})">&times;</button>
         </div>`;
@@ -1851,10 +1895,14 @@ async function runAiPhotoGeneration() {
   let statusText = "⏳ Photo ready ho rahi hai...";
   let lastUsedModel = "";
 
+  noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ai-live-msg"></span> (<span id="ai-live-sec">0</span>s)</div>`;
   const updateLiveBanner = () => {
     const sec = Math.floor((Date.now() - startedMs) / 1000);
-    if (noteEl) {
-      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    const msgEl = document.getElementById("ai-live-msg");
+    const secEl = document.getElementById("ai-live-sec");
+    if (msgEl && secEl) {
+      msgEl.textContent = statusText;
+      secEl.textContent = String(sec);
     }
   };
   updateLiveBanner();
@@ -1998,6 +2046,25 @@ function importFromProAppOutput() {
   renderAiPreviewList();
 }
 
+function updateAiPreviewCounters() {
+  const checkedCount = aiGeneratedPool.filter((q) => q._checked).length;
+  const total = aiGeneratedPool.length;
+  const hdr = document.getElementById("ai-preview-count-hdr");
+  if (hdr) hdr.textContent = `Generated Preview (${checkedCount}/${total} Selected)`;
+  const tog = document.getElementById("ai-toggle-all-btn");
+  if (tog) tog.textContent = checkedCount === total ? "Unselect All" : "Select All";
+  const saveBtn = document.getElementById("ai-save-sel-btn");
+  if (saveBtn) saveBtn.textContent = `✓ Save ${checkedCount} Questions To My Draft`;
+}
+
+function toggleAiPreviewItem(idx, cbEl) {
+  if (!aiGeneratedPool[idx]) return;
+  aiGeneratedPool[idx]._checked = Boolean(cbEl.checked);
+  const lbl = cbEl.closest(".ai-q-check-item");
+  if (lbl) lbl.classList.toggle("selected", aiGeneratedPool[idx]._checked);
+  updateAiPreviewCounters();
+}
+
 function renderAiPreviewList() {
   const wrap = document.getElementById("ai-preview-wrap");
   if (!wrap) return;
@@ -2007,8 +2074,8 @@ function renderAiPreviewList() {
 
   wrap.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <strong style="font-size:13.5px;">Generated Preview (${checkedCount}/${aiGeneratedPool.length} Selected)</strong>
-      <button type="button" class="btn btn-sm btn-outline" onclick="toggleAllAiChecked()">
+      <strong id="ai-preview-count-hdr" style="font-size:13.5px;">Generated Preview (${checkedCount}/${aiGeneratedPool.length} Selected)</strong>
+      <button type="button" id="ai-toggle-all-btn" class="btn btn-sm btn-outline" onclick="toggleAllAiChecked()">
         ${checkedCount === aiGeneratedPool.length ? "Unselect All" : "Select All"}
       </button>
     </div>
@@ -2018,7 +2085,7 @@ function renderAiPreviewList() {
         .map(
           (q, idx) => `
           <label class="ai-q-check-item ${q._checked ? "selected" : ""}">
-            <input type="checkbox" ${q._checked ? "checked" : ""} onchange="aiGeneratedPool[${idx}]._checked=this.checked; renderAiPreviewList();" />
+            <input type="checkbox" ${q._checked ? "checked" : ""} onchange="toggleAiPreviewItem(${idx}, this)" />
             <div style="flex:1;min-width:0;">
               <div style="font-weight:700;font-size:12.5px;line-height:1.45;white-space:pre-wrap;">Q${idx + 1}. ${esc(q.text)}</div>
               <div class="muted" style="font-size:11px;margin-top:3px;">
@@ -2034,7 +2101,7 @@ function renderAiPreviewList() {
         .join("")}
     </div>
 
-    <button type="button" class="btn btn-success btn-full" onclick="saveAiGeneratedQuestions()">
+    <button type="button" id="ai-save-sel-btn" class="btn btn-success btn-full" onclick="saveAiGeneratedQuestions()">
       ✓ Save ${checkedCount} Questions To My Draft
     </button>
   `;
@@ -2042,8 +2109,14 @@ function renderAiPreviewList() {
 
 function toggleAllAiChecked() {
   const allOn = aiGeneratedPool.every((q) => q._checked);
-  aiGeneratedPool.forEach((q) => { q._checked = !allOn; });
-  renderAiPreviewList();
+  const nextVal = !allOn;
+  aiGeneratedPool.forEach((q) => { q._checked = nextVal; });
+  document.querySelectorAll("#ai-preview-wrap .ai-q-check-item").forEach((lbl) => {
+    lbl.classList.toggle("selected", nextVal);
+    const cb = lbl.querySelector('input[type="checkbox"]');
+    if (cb) cb.checked = nextVal;
+  });
+  updateAiPreviewCounters();
 }
 
 async function saveAiGeneratedQuestions() {
@@ -2420,19 +2493,22 @@ function removePqFile(idx) {
   renderPqThumbs();
 }
 
-function renderPqThumbs() {
+async function renderPqThumbs() {
   const grid = document.getElementById("pq-thumb-grid");
   if (!grid) return;
   if (!pqFiles.length) {
     grid.innerHTML = "";
     return;
   }
-  grid.innerHTML = pqFiles
+  const filesSnap = pqFiles.slice();
+  const urls = await Promise.all(filesSnap.map((f) => createSmallThumbDataUrl(f)));
+  if (grid !== document.getElementById("pq-thumb-grid")) return;
+  grid.innerHTML = filesSnap
     .map((f, idx) => {
-      const url = URL.createObjectURL(f);
+      const src = urls[idx];
       return `
         <div class="ai-thumb-item">
-          <img src="${url}" alt="Page ${idx + 1}" />
+          ${src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
           <span class="ai-thumb-num">P${idx + 1}</span>
           <button type="button" class="ai-thumb-del" onclick="removePqFile(${idx})">&times;</button>
         </div>`;
@@ -2515,7 +2591,17 @@ function renderPqReadyLaunchBox(quizObj) {
         </button>
       </div>
     </div>`;
-  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  // Photo thumbnails ko memory se free karo taaki popup scroll bilkul lightweight rahe
+  pqFiles = [];
+  const tGrid = document.getElementById("pq-thumb-grid");
+  if (tGrid) tGrid.innerHTML = "";
+
+  const mb = document.getElementById("modal-body");
+  if (mb) {
+    requestAnimationFrame(() => {
+      mb.scrollTop = mb.scrollHeight;
+    });
+  }
 }
 
 async function runPersonalAiQuizGen() {
@@ -2546,10 +2632,14 @@ async function runPersonalAiQuizGen() {
   let statusText = "⏳ Photo ready ho rahi hai...";
   let lastUsedModel = "";
 
+  noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="pq-live-msg"></span> (<span id="pq-live-sec">0</span>s)</div>`;
   const updateBanner = () => {
     const sec = Math.floor((Date.now() - startedMs) / 1000);
-    if (noteEl) {
-      noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">${statusText} (${sec}s)</div>`;
+    const msgEl = document.getElementById("pq-live-msg");
+    const secEl = document.getElementById("pq-live-sec");
+    if (msgEl && secEl) {
+      msgEl.textContent = statusText;
+      secEl.textContent = String(sec);
     }
   };
   updateBanner();
@@ -3312,7 +3402,7 @@ function renderPersonalQuizReview() {
       .join("");
 
     qCards.push(`
-      <div class="card anim-in">
+      <div class="card perf-card-lg">
         <div class="card-header" style="margin-bottom:8px;">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
             <span class="q-num-badge">Q${idx + 1}</span>
