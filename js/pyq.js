@@ -67,7 +67,59 @@ function escJs(str = "") {
 }
 
 function getExamGroupMeta(key) {
-  return PYQ_EXAM_GROUPS.find((x) => x.key === key) || PYQ_EXAM_GROUPS[PYQ_EXAM_GROUPS.length - 1];
+  const raw = String(key || "").trim();
+  const low = raw.toLowerCase();
+  const exact = PYQ_EXAM_GROUPS.find((x) => x.key.toLowerCase() === low);
+  if (exact) return exact;
+  if (low.includes("ntpc")) return { key: raw, icon: "🚆", color: "#2563eb", bg: "#dbeafe", defaultSections: ["Maths", "Reasoning", "General Awareness"] };
+  if (low.includes("group d") || low.includes("rrc") || low.includes("alp") || low.includes("technician") || low.includes("railway") || low.includes("rrb")) {
+    return { key: raw, icon: "🛤️", color: "#ea580c", bg: "#ffedd5", defaultSections: ["Maths", "Science", "Reasoning", "General Knowledge"] };
+  }
+  if (low.includes("gd")) return { key: raw, icon: "🛡️", color: "#059669", bg: "#d1fae5", defaultSections: ["Reasoning", "General Knowledge", "Maths", "Hindi / English"] };
+  if (low.includes("cpo")) return { key: raw, icon: "⭐", color: "#7c3aed", bg: "#ede9fe", defaultSections: ["Reasoning", "General Knowledge", "Maths", "English"] };
+  if (low.includes("ssc") || low.includes("cgl") || low.includes("chsl") || low.includes("mts")) {
+    return { key: raw, icon: "🏛️", color: "#4f46e5", bg: "#e0e7ff", defaultSections: ["Reasoning", "General Awareness", "Maths", "English"] };
+  }
+  if (low.includes("bpsc") || low.includes("bihar") || low.includes("state") || low.includes("police") || low.includes("daroga")) {
+    return { key: raw, icon: "📜", color: "#d97706", bg: "#fef3c7", defaultSections: ["History & Polity", "Geography & Eco", "Science", "Maths & Current"] };
+  }
+  return { key: raw || "Other", icon: "🎯", color: "#475569", bg: "#f1f5f9", defaultSections: ["Maths", "Science", "Reasoning", "General Knowledge"] };
+}
+
+function getDynamicPyqExamGroups(fullMocks) {
+  const seen = new Set();
+  const list = [];
+  (fullMocks || []).forEach((m) => {
+    const name = String(m.examType || "").trim();
+    if (!name) return;
+    const norm = name.toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      list.push(getExamGroupMeta(name));
+    }
+  });
+  return list;
+}
+
+function getOrderedPyqQuestions(meta, questions) {
+  const list = Array.isArray(questions) ? questions : [];
+  if (!meta || meta.type !== "full" || meta.isMixed) return list;
+  const secMeta = Array.isArray(meta.sectionsMeta) ? meta.sectionsMeta : [];
+  if (secMeta.length <= 1) return list;
+
+  const secMap = new Map();
+  secMeta.forEach((s) => secMap.set(s.name, []));
+  list.forEach((q) => {
+    const sName = (q.section || secMeta[0].name || "General").trim();
+    if (!secMap.has(sName)) secMap.set(sName, []);
+    secMap.get(sName).push(q);
+  });
+
+  const ordered = [];
+  secMap.forEach((arr) => {
+    if (arr.length) ordered.push(...arr);
+  });
+  return ordered.length ? ordered : list;
 }
 
 function getPyqSubjectMeta(key) {
@@ -263,9 +315,11 @@ function buildPyqFullMocksHubHtml(loading = false) {
     : [];
   const doneCount = fullMocks.filter((m) => Boolean(pyqIndexCache.attempts[m.id])).length;
 
-  const examPills = PYQ_EXAM_GROUPS.slice(0, 6)
+  const dynamicGroups = getDynamicPyqExamGroups(fullMocks);
+  const chipGroups = dynamicGroups.length ? dynamicGroups : PYQ_EXAM_GROUPS.slice(0, 6);
+  const examPills = chipGroups
     .map((eg) => {
-      const cnt = fullMocks.filter((m) => m.examType === eg.key).length;
+      const cnt = fullMocks.filter((m) => String(m.examType || "").trim().toLowerCase() === eg.key.toLowerCase()).length;
       return `<button type="button" class="pyq-exam-chip" onclick="event.stopPropagation(); openPyqFullMocksView('${escJs(eg.key)}')">
         <span>${eg.icon} ${esc(eg.key)}</span>
         <span class="pyq-chip-cnt">${cnt}</span>
@@ -287,7 +341,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
               ${
                 loading
                   ? "NTPC, Group D, SSC, GD, CPO Full Sets loading..."
-                  : `Sectional CBT (Maths, Science, Reasoning, GK) • ${fullMocks.length} Sets (${doneCount} Attempted)`
+                  : `Sectional & Mixed CBT • ${fullMocks.length} Sets (${doneCount} Attempted)`
               }
             </div>
           </div>
@@ -360,13 +414,26 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
 function renderPyqFullMocksList() {
   const isAdmin = currentUser && currentUser.role === "admin";
   const allFull = pyqIndexCache.metas.filter((m) => m.type === "full");
-  const filtered = allFull.filter((m) => pyqCurrentFullFilter === "all" || m.examType === pyqCurrentFullFilter);
+  const dynamicGroups = getDynamicPyqExamGroups(allFull);
+  if (
+    pyqCurrentFullFilter !== "all" &&
+    !dynamicGroups.some((eg) => eg.key.toLowerCase() === String(pyqCurrentFullFilter || "").toLowerCase())
+  ) {
+    pyqCurrentFullFilter = "all";
+  }
+
+  const filtered = allFull.filter(
+    (m) =>
+      pyqCurrentFullFilter === "all" ||
+      String(m.examType || "").trim().toLowerCase() === String(pyqCurrentFullFilter || "").trim().toLowerCase()
+  );
 
   const filterPills = [
     `<button class="filter-pill ${pyqCurrentFullFilter === "all" ? "active" : ""}" onclick="pyqCurrentFullFilter='all'; renderPyqFullMocksList();">All (${allFull.length})</button>`,
-    ...PYQ_EXAM_GROUPS.map((eg) => {
-      const c = allFull.filter((m) => m.examType === eg.key).length;
-      return `<button class="filter-pill ${pyqCurrentFullFilter === eg.key ? "active" : ""}" onclick="pyqCurrentFullFilter='${escJs(eg.key)}'; renderPyqFullMocksList();">${eg.icon} ${esc(eg.key)} (${c})</button>`;
+    ...dynamicGroups.map((eg) => {
+      const c = allFull.filter((m) => String(m.examType || "").trim().toLowerCase() === eg.key.toLowerCase()).length;
+      const isAct = String(pyqCurrentFullFilter || "").toLowerCase() === eg.key.toLowerCase();
+      return `<button class="filter-pill ${isAct ? "active" : ""}" onclick="pyqCurrentFullFilter='${escJs(eg.key)}'; renderPyqFullMocksList();">${eg.icon} ${esc(eg.key)} (${c})</button>`;
     })
   ].join("");
 
@@ -375,9 +442,11 @@ function renderPyqFullMocksList() {
         .map((m) => {
           const eg = getExamGroupMeta(m.examType);
           const att = pyqIndexCache.attempts[m.id];
-          const secChips = (m.sectionsMeta || [])
-            .map((s) => `<span class="chip" style="font-size:11px;padding:3px 8px;">${esc(s.name)}: ${s.count}</span>`)
-            .join("");
+          const secChips = m.isMixed
+            ? `<span class="chip" style="font-size:11px;padding:3px 8px;background:var(--primary-soft);color:var(--primary);border-color:#c7d2fe;">🔀 Mixed Paper (${m.totalQ || 0} Qs)</span>`
+            : (m.sectionsMeta || [])
+                .map((s) => `<span class="chip" style="font-size:11px;padding:3px 8px;">${esc(s.name)}: ${s.count}</span>`)
+                .join("");
 
           const growthHtml = att
             ? `<div class="pyq-growth-strip">
@@ -396,7 +465,7 @@ function renderPyqFullMocksList() {
               <div class="card-header" style="margin-bottom:6px;">
                 <div style="min-width:0;">
                   <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px;">
-                    <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType)}</span>
+                    <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType || "Full Mock")}</span>
                     ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
                   </div>
                   <h3>${esc(m.title)}</h3>
@@ -444,7 +513,7 @@ function renderPyqFullMocksList() {
 
     <div class="card hero-result-card anim-in" style="padding:15px;">
       <h3 style="font-size:17px;">🎯 PYQ Full Mock Sets</h3>
-      <div class="hero-sub">Asli exam jaisa sectional CBT • 100% Private • Unlimited Attempts</div>
+      <div class="hero-sub">Asli exam jaisa Sectional & Mixed CBT • 100% Private • Unlimited Attempts</div>
     </div>
 
     <div class="result-switcher">${filterPills}</div>
@@ -624,9 +693,9 @@ async function startPyqExam(pyqId, opts = {}) {
     if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
     pyqStopTimer();
 
-    // Build sections cleanly
+    // Build sections cleanly (Mixed Full Mock -> 1 single continuous paper!)
     const secMap = new Map();
-    if (meta.type === "full" && !isWrongRetry) {
+    if (meta.type === "full" && !meta.isMixed && !isWrongRetry) {
       (meta.sectionsMeta || []).forEach((s) => secMap.set(s.name, []));
       qs.forEach((q) => {
         const sName = (q.section || "General").trim();
@@ -634,7 +703,7 @@ async function startPyqExam(pyqId, opts = {}) {
         secMap.get(sName).push(q);
       });
     } else {
-      secMap.set(meta.subject || "Questions", qs);
+      secMap.set(meta.isMixed ? (meta.examType || "Mixed Paper") : (meta.subject || "Questions"), qs);
     }
 
     const sections = [];
@@ -689,6 +758,15 @@ function getPyqRemainingSec() {
   }
   const elapsed = Math.floor((Date.now() - pyqRun.startedAt) / 1000);
   return Math.max(0, pyqRun.durationMin * 60 - elapsed);
+}
+
+function getPyqSectionOffset(secIdx) {
+  if (!pyqRun || !Array.isArray(pyqRun.sections)) return 0;
+  let offset = 0;
+  for (let i = 0; i < secIdx && i < pyqRun.sections.length; i++) {
+    offset += pyqRun.sections[i].questions.length;
+  }
+  return offset;
 }
 
 function getPyqCounts() {
@@ -781,10 +859,11 @@ function renderPyqExamScreen() {
                ${pyqRun.sections
                  .map((sec, sIdx) => {
                    const t = sec.questions.length;
+                   const secOff = getPyqSectionOffset(sIdx);
                    const a = sec.questions.filter((q) => pyqRun.answers[q.id]).length;
                    const m = sec.questions.filter((q) => pyqRun.marked[q.id]).length;
                    return `<tr style="cursor:pointer;" onclick="openPyqPaletteDrawer(${sIdx})">
-                     <td><strong>${esc(sec.name)}</strong> ↗</td>
+                     <td><strong>${esc(sec.name)}</strong> <span class="muted" style="font-size:11px;">(Q${secOff + 1}–${secOff + t})</span> ↗</td>
                      <td>${t}</td>
                      <td style="color:var(--success);font-weight:800;">${a}</td>
                      <td style="color:var(--danger);font-weight:800;">${t - a}</td>
@@ -851,7 +930,7 @@ function renderPyqExamScreen() {
             return `
               <div class="q-list-item anim-in" onclick="startPyqFilteredReview('${pyqRun.filteredMode}', ${idx})">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <span class="muted" style="font-size:12px;">${isSectional ? `<b>${esc(item.secName)}</b> • ` : ""}<b>Q${item.qIndex + 1}</b> ${pyqRun.marked[item.q.id] ? "★" : ""}</span>
+                  <span class="muted" style="font-size:12px;">${isSectional ? `<b>${esc(item.secName)}</b> • ` : ""}<b>Q${item.globalNum}</b> ${pyqRun.marked[item.q.id] ? "★" : ""}</span>
                   ${badge}
                 </div>
                 <div class="q-list-preview">${esc(item.q.text)}</div>
@@ -884,7 +963,7 @@ function renderPyqExamScreen() {
     }
     activeQ = item.q;
     activeSecName = item.secName;
-    qLabel = `${pyqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${pyqRun.filteredIdx + 1}/${pyqRun.filteredQueue.length}`;
+    qLabel = `Q${item.globalNum} • ${pyqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${pyqRun.filteredIdx + 1}/${pyqRun.filteredQueue.length}`;
     isFirst = pyqRun.filteredIdx === 0;
     isLast = pyqRun.filteredIdx === pyqRun.filteredQueue.length - 1;
   } else {
@@ -892,7 +971,8 @@ function renderPyqExamScreen() {
     pyqRun.secIndices[pyqRun.activeSecIdx] = pyqRun.qIdx;
     activeQ = sec.questions[pyqRun.qIdx];
     activeSecName = sec.name;
-    qLabel = `Q ${pyqRun.qIdx + 1} of ${sec.questions.length}`;
+    const globalQNum = getPyqSectionOffset(pyqRun.activeSecIdx) + pyqRun.qIdx + 1;
+    qLabel = `Q ${globalQNum} of ${c.total}`;
     isFirst = pyqRun.activeSecIdx === 0 && pyqRun.qIdx === 0;
     isLast = pyqRun.activeSecIdx === pyqRun.sections.length - 1 && pyqRun.qIdx === sec.questions.length - 1;
   }
@@ -1060,11 +1140,14 @@ function pyqNextQ() {
 
 function buildPyqFilteredQueue(mode) {
   const list = [];
+  let runningOffset = 0;
   pyqRun.sections.forEach((sec, sIdx) => {
     sec.questions.forEach((q, idx) => {
-      if (mode === "unattempted" && !pyqRun.answers[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, q });
-      else if (mode === "marked" && pyqRun.marked[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, q });
+      const globalNum = runningOffset + idx + 1;
+      if (mode === "unattempted" && !pyqRun.answers[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, globalNum, q });
+      else if (mode === "marked" && pyqRun.marked[q.id]) list.push({ secIdx: sIdx, secName: sec.name, qIndex: idx, globalNum, q });
     });
+    runningOffset += sec.questions.length;
   });
   return list;
 }
@@ -1110,18 +1193,20 @@ function openPyqPaletteDrawer(secIdxOverride = null) {
         .join("")}</div>`
     : "";
 
+  const secOffset = getPyqSectionOffset(viewSecIdx);
+  const secRangeTag = isSectional ? ` (Q${secOffset + 1}–${secOffset + sec.questions.length})` : "";
   const dots = sec.questions
     .map((q, idx) => {
       const st = getQStatusClass(pyqRun, q.id);
       const isCur = pyqRun.screenMode === "runner" && viewSecIdx === pyqRun.activeSecIdx && idx === pyqRun.qIdx ? "current" : "";
-      return `<button class="q-dot ${st} ${isCur}" onclick="jumpPyqQ(${viewSecIdx}, ${idx})">${idx + 1}</button>`;
+      return `<button class="q-dot ${st} ${isCur}" onclick="jumpPyqQ(${viewSecIdx}, ${idx})">${secOffset + idx + 1}</button>`;
     })
     .join("");
 
   document.getElementById("palette-content").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div>
-        <h3>${esc(sec.name)} — Question Map</h3>
+        <h3>${esc(sec.name)}${secRangeTag} — Map</h3>
         <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
       </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
@@ -1361,7 +1446,7 @@ async function openPyqReview(pyqId) {
 function renderPyqReviewScreen() {
   const meta = pyqIndexCache.metas.find((m) => m.id === pyqReviewId);
   const attDoc = pyqIndexCache.attempts[pyqReviewId];
-  const questions = pyqBankCache[pyqReviewId] || [];
+  const questions = getOrderedPyqQuestions(meta, pyqBankCache[pyqReviewId] || []);
 
   if (!meta || !attDoc || !attDoc.lastAttempt || !attDoc.lastAttempt.result) {
     return switchTab("history");
@@ -1467,24 +1552,30 @@ function renderPyqReviewScreen() {
            .map((s) => `<button class="filter-pill ${pyqReviewSectionFilter === s.name ? "active" : ""}" onclick="pyqReviewSectionFilter='${escJs(s.name)}'; renderPyqReviewScreen();">${esc(s.name)} (${s.correct}/${s.total})</button>`)
            .join("")}
        </div>
-       ${r.sectionStats
-         .map((s) => {
-           const activeCls = pyqReviewSectionFilter === s.name ? "active-author" : "";
-           return `
-             <div class="breakdown-card ${activeCls}" onclick="pyqReviewSectionFilter='${escJs(s.name)}'; renderPyqReviewScreen();">
-               <div>
-                 <strong>${esc(s.name)}</strong> <span class="muted" style="font-size:11.5px;">• ⏱ ${formatQTime(s.timeSec)}</span>
-                 <div class="muted" style="font-size:12px;">
-                   Right: <b style="color:var(--success)">${s.correct}</b> • Wrong: <b style="color:var(--danger)">${s.wrong}</b> • Skip: <b style="color:var(--warn)">${s.skipped}</b> • Acc: <b>${s.accuracy}%</b>
+       ${(() => {
+         let secOff = 0;
+         return r.sectionStats
+           .map((s) => {
+             const startN = secOff + 1;
+             const endN = secOff + (s.total || 0);
+             secOff = endN;
+             const activeCls = pyqReviewSectionFilter === s.name ? "active-author" : "";
+             return `
+               <div class="breakdown-card ${activeCls}" onclick="pyqReviewSectionFilter='${escJs(s.name)}'; renderPyqReviewScreen();">
+                 <div>
+                   <strong>${esc(s.name)}</strong> <span class="muted" style="font-size:11.5px;">(Q${startN}–${endN}) • ⏱ ${formatQTime(s.timeSec)}</span>
+                   <div class="muted" style="font-size:12px;">
+                     Right: <b style="color:var(--success)">${s.correct}</b> • Wrong: <b style="color:var(--danger)">${s.wrong}</b> • Skip: <b style="color:var(--warn)">${s.skipped}</b> • Acc: <b>${s.accuracy}%</b>
+                   </div>
                  </div>
-               </div>
-               <div style="text-align:right;flex-shrink:0;">
-                 <div style="font-weight:800;color:var(--primary);">${s.marks}/${s.maxMarks}</div>
-                 <div style="font-size:11px;color:var(--muted);font-weight:700;">${s.percent}%</div>
-               </div>
-             </div>`;
-         })
-         .join("")}`
+                 <div style="text-align:right;flex-shrink:0;">
+                   <div style="font-weight:800;color:var(--primary);">${s.marks}/${s.maxMarks}</div>
+                   <div style="font-size:11px;color:var(--muted);font-weight:700;">${s.percent}%</div>
+                 </div>
+               </div>`;
+           })
+           .join("");
+       })()}`
     : "";
 
   const statusPills = [
@@ -1640,24 +1731,26 @@ function renderPyqReadMode() {
       ? `openPyqFullMocksView('${escJs(meta.examType || "all")}')`
       : `openPyqSubjectView('${escJs(meta.subject)}')`;
 
-  const secs = Array.from(new Set(questions.map((q) => q.section).filter(Boolean)));
-  const filtered = questions.filter((q) => secFilter === "all" || q.section === secFilter);
+  const orderedQs = getOrderedPyqQuestions(meta, questions);
+  const secs = meta.isMixed ? [] : Array.from(new Set(orderedQs.map((q) => q.section).filter(Boolean)));
+  const indexedQs = orderedQs.map((q, idx) => ({ q, globalNum: idx + 1 }));
+  const filtered = indexedQs.filter(({ q }) => secFilter === "all" || meta.isMixed || q.section === secFilter);
 
   const secBar = secs.length > 1
     ? `<div class="result-switcher">
-         <button class="filter-pill ${secFilter === "all" ? "active" : ""}" onclick="pyqReadState.secFilter='all'; renderPyqReadMode();">All (${questions.length})</button>
+         <button class="filter-pill ${secFilter === "all" ? "active" : ""}" onclick="pyqReadState.secFilter='all'; renderPyqReadMode();">All (${orderedQs.length})</button>
          ${secs.map((s) => `<button class="filter-pill ${secFilter === s ? "active" : ""}" onclick="pyqReadState.secFilter='${escJs(s)}'; renderPyqReadMode();">${esc(s)}</button>`).join("")}
        </div>`
     : "";
 
   const cards = filtered
     .map(
-      (q, i) => `
+      ({ q, globalNum }) => `
       <div class="card perf-card" style="padding:14px;">
         <div class="card-header" style="margin-bottom:6px;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <span class="q-num-badge">Q${i + 1}</span>
-            ${q.section ? `<span class="badge badge-completed">${esc(q.section)}</span>` : ""}
+            <span class="q-num-badge">Q${globalNum}</span>
+            ${!meta.isMixed && q.section ? `<span class="badge badge-completed">${esc(q.section)}</span>` : ""}
             ${q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
           </div>
         </div>
@@ -1803,17 +1896,19 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
         showToast("PYQ nahi mila.", "warn");
         return;
       }
+      const isMixedEdit = Boolean(meta.isMixed || (meta.type === "full" && (!meta.sectionsMeta || meta.sectionsMeta.length === 0)));
       const sections =
         meta.type === "full" && meta.sectionsMeta && meta.sectionsMeta.length
           ? meta.sectionsMeta.map((s) => s.name)
-          : getExamGroupMeta(meta.examType || "Group D").defaultSections.slice();
+          : getExamGroupMeta(meta.examType || "").defaultSections.slice();
 
       pyqStudio = {
         id: meta.id,
         isEdit: true,
         type: meta.type,
+        fullPattern: isMixedEdit ? "mixed" : "sectional",
         subject: meta.subject || "Polity",
-        examType: meta.examType || "Group D",
+        examType: meta.examType || "",
         title: meta.title || "",
         examTag: meta.examTag || "",
         timeMin: meta.timeMin || (meta.type === "full" ? 90 : 20),
@@ -1837,8 +1932,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
     }
   } else {
     const isFull = type === "full";
-    const defExam = "Group D";
-    const defSecs = getExamGroupMeta(defExam).defaultSections.slice();
+    const defSecs = ["Maths", "Science", "Reasoning", "General Knowledge"];
 
     // Agar mobile minimize hone ke baad wapas aaye hain to saved draft turant restore karo
     const draft = loadPyqStudioDraft();
@@ -1851,6 +1945,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
     if (canRestoreDraft) {
       pyqStudio = draft.studio;
       if (typeof pyqStudio.autoSplit === "undefined") pyqStudio.autoSplit = !isFull;
+      if (!pyqStudio.fullPattern) pyqStudio.fullPattern = "sectional";
       pyqBulkQueue = Array.isArray(draft.bulkQueue) ? draft.bulkQueue : [];
       if (pyqStudio.questions.length || pyqBulkQueue.length || pyqStudio.title) {
         showToast("⚡ Tumhara Studio draft wapas restore ho gaya!", "success");
@@ -1860,8 +1955,9 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
         id: uid("pyq"),
         isEdit: false,
         type: isFull ? "full" : "chapter",
+        fullPattern: "sectional", // 'sectional' | 'mixed'
         subject: presetSubject || "Polity",
-        examType: defExam,
+        examType: "",
         title: "",
         examTag: isFull ? "" : "NTPC / SSC PYQ",
         timeMin: isFull ? 90 : 20,
@@ -1893,7 +1989,7 @@ function syncPyqStudioFormFields() {
   if (g("ps-title")) pyqStudio.title = g("ps-title").value.trim();
   if (g("ps-exam-tag")) pyqStudio.examTag = g("ps-exam-tag").value.trim();
   if (g("ps-subject")) pyqStudio.subject = g("ps-subject").value;
-  if (g("ps-exam-type")) pyqStudio.examType = g("ps-exam-type").value;
+  if (g("ps-exam-type")) pyqStudio.examType = g("ps-exam-type").value.trim();
   if (g("ps-time")) pyqStudio.timeMin = Math.max(1, parseInt(g("ps-time").value, 10) || 20);
   if (g("ps-marks")) pyqStudio.marksPerQ = parseFloat(g("ps-marks").value) || 1;
   if (g("ps-neg")) pyqStudio.negMark = parseFloat(g("ps-neg").value) || 0;
@@ -1915,7 +2011,10 @@ function switchPyqStudioType(newType) {
     pyqStudio.timeMin = 90;
     pyqStudio.negMark = 0.33;
     pyqStudio.autoSplit = false;
-    pyqStudio.sections = getExamGroupMeta(pyqStudio.examType).defaultSections.slice();
+    if (!pyqStudio.fullPattern) pyqStudio.fullPattern = "sectional";
+    if (!pyqStudio.sections || !pyqStudio.sections.length) {
+      pyqStudio.sections = ["Maths", "Science", "Reasoning", "General Knowledge"];
+    }
     pyqStudio.activeSection = pyqStudio.sections[0];
   } else {
     pyqStudio.timeMin = 20;
@@ -1926,11 +2025,15 @@ function switchPyqStudioType(newType) {
   renderPyqUploadStudio();
 }
 
-function onPyqStudioExamTypeChange(val) {
+function setPyqFullPattern(pattern) {
+  haptic(8);
   syncPyqStudioFormFields();
-  pyqStudio.examType = val;
-  pyqStudio.sections = getExamGroupMeta(val).defaultSections.slice();
-  pyqStudio.activeSection = pyqStudio.sections[0];
+  pyqStudio.fullPattern = pattern === "mixed" ? "mixed" : "sectional";
+  if (pyqStudio.fullPattern === "sectional" && (!pyqStudio.sections || !pyqStudio.sections.length)) {
+    pyqStudio.sections = ["Maths", "Science", "Reasoning", "General Knowledge"];
+    pyqStudio.activeSection = pyqStudio.sections[0];
+  }
+  savePyqStudioDraft();
   renderPyqUploadStudio();
 }
 
@@ -1957,22 +2060,41 @@ function applyCustomPyqSections() {
 function renderPyqUploadStudio() {
   if (!pyqStudio) return switchTab("create");
   const isFull = pyqStudio.type === "full";
+  const isMixedFull = isFull && pyqStudio.fullPattern === "mixed";
+  const isSectionalFull = isFull && !isMixedFull;
 
   const secSelectorHtml = isFull
     ? `<div class="card anim-in" style="padding:13px;">
-         <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Active Section Chuno (Naye Qs isi section me judenge)</div>
-         <div class="filter-bar" style="margin:0 0 8px;">
-           ${pyqStudio.sections
-             .map((s) => {
-               const cnt = pyqStudio.questions.filter((q) => (q.section || pyqStudio.sections[0]) === s).length;
-               return `<button type="button" class="filter-pill ${pyqStudio.activeSection === s ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.activeSection='${escJs(s)}'; renderPyqUploadStudio();">${esc(s)} (${cnt})</button>`;
-             })
-             .join("")}
+         <div style="font-size:12.5px;font-weight:800;margin-bottom:7px;">Full Mock Pattern Chuno</div>
+         <div class="mode-toggle-grid" style="margin-bottom:${isMixedFull ? "8px" : "10px"};">
+           <button type="button" class="mode-toggle-btn ${!isMixedFull ? "active" : ""}" onclick="setPyqFullPattern('sectional')">
+             <div class="mode-toggle-title">📑 Section-Wise</div>
+             <div class="mode-toggle-sub">Maths, GK, Reasoning alag-alag</div>
+           </button>
+           <button type="button" class="mode-toggle-btn ${isMixedFull ? "active" : ""}" onclick="setPyqFullPattern('mixed')">
+             <div class="mode-toggle-title">🔀 Mixed Paper</div>
+             <div class="mode-toggle-sub">Ek hi me sab mix (NTPC Grad etc.)</div>
+           </button>
          </div>
-         <div style="display:flex;gap:6px;">
-           <input type="text" id="ps-custom-secs" style="font-size:12.5px;padding:7px 10px;" value="${esc(pyqStudio.sections.join(", "))}" placeholder="Maths, Science, Reasoning, GK" />
-           <button type="button" class="btn btn-sm btn-outline" onclick="applyCustomPyqSections()">Set</button>
-         </div>
+         ${
+           isMixedFull
+             ? `<div class="muted" style="font-size:12px;background:var(--primary-soft);color:var(--primary);padding:8px 10px;border-radius:10px;font-weight:600;">
+                  🔀 Mixed Paper ON: Sabhi questions bina section baante ek hi continuous set (Q1 se aakhir tak) me upload honge.
+                </div>`
+             : `<div style="font-size:12px;font-weight:800;margin-bottom:6px;">Active Section Chuno (Naye Qs isi section me judenge)</div>
+                <div class="filter-bar" style="margin:0 0 8px;">
+                  ${pyqStudio.sections
+                    .map((s) => {
+                      const cnt = pyqStudio.questions.filter((q) => (q.section || pyqStudio.sections[0]) === s).length;
+                      return `<button type="button" class="filter-pill ${pyqStudio.activeSection === s ? "active" : ""}" onclick="syncPyqStudioFormFields(); pyqStudio.activeSection='${escJs(s)}'; renderPyqUploadStudio();">${esc(s)} (${cnt})</button>`;
+                    })
+                    .join("")}
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <input type="text" id="ps-custom-secs" style="font-size:12.5px;padding:7px 10px;" value="${esc(pyqStudio.sections.join(", "))}" placeholder="Maths, Science, Reasoning, GK" />
+                  <button type="button" class="btn btn-sm btn-outline" onclick="applyCustomPyqSections()">Set</button>
+                </div>`
+         }
        </div>`
     : "";
 
@@ -2032,8 +2154,10 @@ function renderPyqUploadStudio() {
     uploaderBody = `
       <p class="muted" style="font-size:12px;margin-bottom:8px;">
         ${
-          isFull
+          isSectionalFull
             ? `<b>.json</b> file select karo ya paste karo. (Agar JSON me <code>section</code> nahi likha, to sab <b>${esc(pyqStudio.activeSection)}</b> me add honge.)`
+            : isMixedFull
+            ? `<b>.json</b> file select karo ya paste karo — sabhi questions seedha ek hi <b>Mixed Paper</b> me (Q1 se aakhir tak) jud jayenge.`
             : `<b>1 ya ek saath 10–20 .json files</b> select karo (ya multi-chapter JSON paste karo). File ka naam khud Chapter Name ban jayega aur 60+ Qs hone par 50-50 me khud split ho jayega!`
         }
       </p>
@@ -2051,7 +2175,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   } else if (pyqStudio.inputTab === "bulk") {
     uploaderBody = `
       <p class="muted" style="font-size:12px;margin-bottom:8px;">
-        Numbered MCQs (1. Q... A) B) C) D) Ans: B) yahan paste karo — ${isFull ? `sab <b>${esc(pyqStudio.activeSection)}</b> me judenge.` : "seedha is chapter me jud jayenge."}
+        Numbered MCQs (1. Q... A) B) C) D) Ans: B) yahan paste karo — ${isSectionalFull ? `sab <b>${esc(pyqStudio.activeSection)}</b> me judenge.` : isMixedFull ? "sab ek hi <b>Mixed Paper</b> me judenge." : "seedha is chapter me jud jayenge."}
       </p>
       <textarea id="ps-bulk-paste" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B"></textarea>
       <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Bulk Paste Se Add Karo</button>`;
@@ -2063,7 +2187,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     uploaderBody = `
       <div class="ai-header-bar">
         <span id="ps-ai-key-pill" class="ai-status-pill ${cachedKeyCnt ? "ai-ready" : "ai-missing"}">
-          ${cachedKeyCnt ? `🧠 3.8 / 2.5 Flash Ready (${cachedKeyCnt} ${cachedKeyCnt > 1 ? "Keys" : "Key"})` : "⏳ AI Keys checking..."}
+          ${cachedKeyCnt ? `⚡ 4 Hydrogen Ready (${cachedKeyCnt} ${cachedKeyCnt > 1 ? "Keys" : "Key"})` : "⏳ AI Keys checking..."}
         </span>
         <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('ps-ai-key-box').classList.toggle('hidden')">⚙️ API Key</button>
       </div>
@@ -2131,8 +2255,8 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         <div class="form-group">
           <label>AI Quality Engine</label>
           <select id="ps-ai-model-pref">
-            <option value="smart" ${pyqStudio.aiModelPref !== "strict" ? "selected" : ""}>Auto: 3.8 / 2.5 First (Lite Backup)</option>
-            <option value="strict" ${pyqStudio.aiModelPref === "strict" ? "selected" : ""}>Strict: Sirf 3.8 / 2.5 (No Lite)</option>
+            <option value="smart" ${pyqStudio.aiModelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen First (Backup ON)</option>
+            <option value="strict" ${pyqStudio.aiModelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen / Tier-1 (No Lite)</option>
           </select>
         </div>
       </div>
@@ -2193,7 +2317,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
 
   const missingExpCount = pyqStudio.questions.filter((q) => !q.explanation || !q.explanation.trim()).length;
 
-  const visibleQs = isFull
+  const visibleQs = isSectionalFull
     ? pyqStudio.questions
         .map((q, idx) => ({ q, idx }))
         .filter((x) => (x.q.section || pyqStudio.sections[0]) === pyqStudio.activeSection)
@@ -2228,7 +2352,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           </div>`
         )
         .join("") + loadMoreQsHtml
-    : `<div class="card muted" style="font-size:12.5px;">Abhi ${isFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : "is chapter"} me koi question add nahi hua hai.</div>`;
+    : `<div class="card muted" style="font-size:12.5px;">Abhi ${isSectionalFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : isMixedFull ? "is mixed paper" : "is chapter"} me koi question add nahi hua hai.</div>`;
 
   const splitPartsPreview = getAutoSplitPartCount(pyqStudio.questions.length, pyqStudio.autoSplit, isFull);
   const splitPillText = !isFull && !pyqStudio.isEdit && splitPartsPreview > 1 ? ` → ${splitPartsPreview} Parts` : "";
@@ -2258,7 +2382,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                </button>
                <button type="button" class="mode-toggle-btn ${isFull ? "active" : ""}" onclick="switchPyqStudioType('full')">
                  <div class="mode-toggle-title">🎯 Full PYQ Mock</div>
-                 <div class="mode-toggle-sub">NTPC/Group D/SSC Sectional Set</div>
+                 <div class="mode-toggle-sub">Section-Wise ya Mixed Paper Set</div>
                </button>
              </div>`
           : ""
@@ -2268,10 +2392,8 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         ${
           isFull
             ? `<div class="form-group">
-                 <label>Exam Category</label>
-                 <select id="ps-exam-type" onchange="onPyqStudioExamTypeChange(this.value)">
-                   ${PYQ_EXAM_GROUPS.map((eg) => `<option value="${esc(eg.key)}" ${pyqStudio.examType === eg.key ? "selected" : ""}>${eg.icon} ${esc(eg.key)}</option>`).join("")}
-                 </select>
+                 <label>Exam Name / Category</label>
+                 <input type="text" id="ps-exam-type" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.examType)}" placeholder="Jaise: NTPC UG, NTPC Graduate, SSC CGL, Group D" />
                </div>`
             : `<div class="form-group">
                  <label>Subject Folder</label>
@@ -2327,7 +2449,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     ${secSelectorHtml}
 
     <div class="card anim-in">
-      <div class="section-title" style="margin-top:0;">Add Questions ${isFull ? `→ ${esc(pyqStudio.activeSection)}` : ""}</div>
+      <div class="section-title" style="margin-top:0;">Add Questions ${isSectionalFull ? `→ ${esc(pyqStudio.activeSection)}` : isMixedFull ? "→ 🔀 Mixed Paper" : ""}</div>
       ${tabHtml}
       ${uploaderBody}
     </div>
@@ -2337,7 +2459,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
              <div class="ai-header-bar" style="margin-bottom:8px;">
                <strong style="font-size:13.5px;color:#312e81;">✨ ${missingExpCount} Qs Me Definition / Explanation Nahi Hai</strong>
-               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">🧠 3.8 / 2.5 Fast Engine</span>
+               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen Engine</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
                Photo AI jaisa hi multi-key fast engine har question ke liye crisp concept + extra exam fact automatic jod dega.
@@ -2349,8 +2471,8 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                  <option value="Same as question" ${pyqStudio.expLang === "Same as question" ? "selected" : ""}>Same as Question</option>
                </select>
                <select id="ps-exp-model-pref" style="padding:7px 10px;font-size:12.5px;">
-                 <option value="smart" ${pyqStudio.expModelPref !== "strict" ? "selected" : ""}>Auto: 3.8/2.5 (Lite Backup)</option>
-                 <option value="strict" ${pyqStudio.expModelPref === "strict" ? "selected" : ""}>Strict: Sirf 3.8/2.5</option>
+                 <option value="smart" ${pyqStudio.expModelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Backup ON)</option>
+                 <option value="strict" ${pyqStudio.expModelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen</option>
                </select>
              </div>
              <div id="ps-exp-status" class="hidden" style="margin-bottom:9px;"></div>
@@ -2362,7 +2484,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     }
 
     <div class="section-title">
-      <span>Added Questions (${visibleQs.length}${isFull ? ` in ${esc(pyqStudio.activeSection)}` : ""} • Total ${pyqStudio.questions.length})</span>
+      <span>Added Questions (${visibleQs.length}${isSectionalFull ? ` in ${esc(pyqStudio.activeSection)}` : isMixedFull ? " Mixed" : ""} • Total ${pyqStudio.questions.length})</span>
       ${
         pyqStudio.questions.length
           ? `<div style="display:flex;gap:6px;">
@@ -2403,7 +2525,7 @@ function exitPyqUploadStudio() {
 }
 
 function normalizeImportedPyqList(rawItems) {
-  const isFull = pyqStudio.type === "full";
+  const isSectionalFull = pyqStudio.type === "full" && pyqStudio.fullPattern !== "mixed";
   return rawItems
     .map((item) => {
       const text = String(item.text || item.question || item.q || "").trim();
@@ -2428,7 +2550,7 @@ function normalizeImportedPyqList(rawItems) {
       const expRaw = item.explanation || item.trick || item.exp || item.solution || item.sol || item.description || item.desc || item.definition || item.detail || item.details || item.note || "";
       if (String(expRaw).trim()) obj.explanation = String(expRaw).trim();
       if (item.examTag) obj.examTag = String(item.examTag).trim();
-      if (isFull) {
+      if (isSectionalFull) {
         const secName = String(item.section || pyqStudio.activeSection || pyqStudio.sections[0]).trim();
         obj.section = secName;
         if (!pyqStudio.sections.includes(secName)) pyqStudio.sections.push(secName);
@@ -2747,7 +2869,7 @@ async function copyPyqJsonTemplate() {
         text: "Bharat ke samvidhan ka kaun sa anuchhed Rashtrapati se sambandhit hai?",
         options: { A: "Article 52", B: "Article 61", C: "Article 72", D: "Article 123" },
         correct: "A",
-        section: pyqStudio && pyqStudio.type === "full" ? pyqStudio.activeSection : undefined,
+        section: pyqStudio && pyqStudio.type === "full" && pyqStudio.fullPattern !== "mixed" ? pyqStudio.activeSection : undefined,
         examTag: "RRB NTPC 2022",
         explanation: "Article 52: Bharat ka ek Rashtrapati hoga."
       }
@@ -2821,7 +2943,7 @@ function hydratePyqStudioAiKeyBadges() {
     if (pill) {
       pill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
       pill.textContent = cnt
-        ? `🧠 3.8 / 2.5 Flash Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
         : "⚠️ AI Key Set Nahi Hai";
     }
     const keyBox = document.getElementById("ps-ai-key-box");
@@ -2833,7 +2955,7 @@ function hydratePyqStudioAiKeyBadges() {
     if (expPill) {
       expPill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
       expPill.textContent = cnt
-        ? `🧠 3.8/2.5 Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
         : "⚠️ Key Missing";
     }
   });
@@ -3040,10 +3162,16 @@ function removePyqStudioQ(idx) {
 
 async function publishPyqStudio(stayForNext = false) {
   syncPyqStudioFormFields();
+  const isFull = pyqStudio.type === "full";
+  const isMixedFull = isFull && pyqStudio.fullPattern === "mixed";
+  const isSectionalFull = isFull && !isMixedFull;
+
+  if (isFull && !pyqStudio.examType) {
+    return showToast("Exam Name / Category likho! (Jaise: NTPC UG, NTPC Graduate, Group D)", "warn");
+  }
   if (!pyqStudio.title) return showToast("Chapter ya Set ka naam likho!", "warn");
   if (!pyqStudio.questions.length) return showToast("Kam se kam 1 question add karo!", "warn");
 
-  const isFull = pyqStudio.type === "full";
   const parts = !pyqStudio.isEdit
     ? splitQuestionsIntoParts(pyqStudio.title, pyqStudio.questions, pyqStudio.autoSplit, isFull)
     : [{ title: pyqStudio.title, questions: pyqStudio.questions }];
@@ -3054,19 +3182,47 @@ async function publishPyqStudio(stayForNext = false) {
   try {
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
-      const sectionsMeta = isFull
-        ? pyqStudio.sections
-            .map((name) => ({
-              name,
-              count: p.questions.filter((q) => (q.section || pyqStudio.sections[0]) === name).length
-            }))
-            .filter((s) => s.count > 0)
-        : [];
+      let questionsToSave = p.questions;
+      let sectionsMeta = [];
+
+      if (isSectionalFull) {
+        const orderedBySec = [];
+        const usedIds = new Set();
+        pyqStudio.sections.forEach((secName) => {
+          const secQs = p.questions.filter((q) => (q.section || pyqStudio.sections[0]) === secName);
+          if (secQs.length) {
+            sectionsMeta.push({ name: secName, count: secQs.length });
+            secQs.forEach((q) => {
+              orderedBySec.push({ ...q, section: secName });
+              usedIds.add(q.id);
+            });
+          }
+        });
+        // Safety net for any question whose section wasn't in pyqStudio.sections
+        p.questions.forEach((q) => {
+          if (!usedIds.has(q.id)) {
+            const fallbackSec = q.section || pyqStudio.sections[0] || "General";
+            orderedBySec.push({ ...q, section: fallbackSec });
+            const ex = sectionsMeta.find((s) => s.name === fallbackSec);
+            if (ex) ex.count++;
+            else sectionsMeta.push({ name: fallbackSec, count: 1 });
+          }
+        });
+        questionsToSave = orderedBySec;
+      } else if (isMixedFull) {
+        questionsToSave = p.questions.map((q) => {
+          const copy = { ...q };
+          delete copy.section;
+          return copy;
+        });
+        sectionsMeta = [];
+      }
 
       const docId = pyqStudio.isEdit || i === 0 ? pyqStudio.id : uid("pyq");
       const metaObj = {
         id: docId,
         type: pyqStudio.type,
+        isMixed: isMixedFull,
         subject: isFull ? "" : pyqStudio.subject,
         examType: isFull ? pyqStudio.examType : "",
         title: p.title,
@@ -3074,7 +3230,7 @@ async function publishPyqStudio(stayForNext = false) {
         timeMin: pyqStudio.timeMin,
         marksPerQ: pyqStudio.marksPerQ,
         negMark: pyqStudio.negMark,
-        totalQ: p.questions.length,
+        totalQ: questionsToSave.length,
         sectionsMeta,
         updatedAt: baseTs + i * 10,
         createdAt: pyqStudio.isEdit
@@ -3082,7 +3238,7 @@ async function publishPyqStudio(stayForNext = false) {
           : baseTs + i * 10
       };
 
-      await savePyqToCloud(metaObj, p.questions);
+      await savePyqToCloud(metaObj, questionsToSave);
     }
 
     const savedType = pyqStudio.type;
@@ -3269,7 +3425,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
               contents: [{ parts: [{ text: userPrompt }] }],
               generationConfig: {
                 temperature: 0.4,
-                maxOutputTokens: 8192,
+                maxOutputTokens: 16384,
                 responseMimeType: "application/json"
               }
             })
@@ -3345,7 +3501,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
 
   // Round 3: Strict me ek aakhiri retry; Auto me Lite backup
   if (modelPref === "strict") {
-    await waitWithCountdown(10, "⏳ Final 3.8/2.5 retry", mainTryOrder[0]);
+    await waitWithCountdown(10, "⏳ Final 4 Hydrogen retry", mainTryOrder[0]);
     result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
     if (result) return result;
   } else if (tier2.length) {
