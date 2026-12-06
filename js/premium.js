@@ -1098,7 +1098,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
   }
 }
 /* =========================================================
-   6. AI PHOTO-TO-QUIZ GENERATOR (3.8/2.5 FIRST + STRICT LANG & PATTERNS)
+   6. AI PHOTO-TO-QUIZ GENERATOR (4 HYDROGEN FIRST + STRICT LANG & PATTERNS)
 ========================================================= */
 let aiSelectedFiles = [];
 let aiGeneratedPool = [];
@@ -1185,7 +1185,7 @@ async function openAiPhotoQuizModal() {
     "📸 Photo → Auto Quiz AI",
     `<div class="ai-header-bar">
        <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? `🧠 3.8 / 2.5 Flash Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Set Nahi Hai"}
+         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Set Nahi Hai"}
        </span>
        ${
          isAdmin || !keyCount
@@ -1257,8 +1257,8 @@ async function openAiPhotoQuizModal() {
        <div class="form-group">
          <label>AI Quality Engine</label>
          <select id="ai-model-pref">
-           <option value="smart" selected>Auto: 3.8 / 2.5 First (Lite Backup)</option>
-           <option value="strict">Strict: Sirf 3.8 / 2.5 (No Lite)</option>
+           <option value="smart" selected>Auto: 4 Hydrogen First (Backup ON)</option>
+           <option value="strict">Strict: Sirf 4 Hydrogen / Tier-1 (No Lite)</option>
          </select>
        </div>
      </div>
@@ -1595,7 +1595,7 @@ function buildGenerationPrompts(batchSize, lang, levelKey, avoidLines) {
 
   const systemPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, BPSC) paper setter.
 ${langRule}
-You strictly follow the requested exam pattern, never repeat question templates or facts, and ALWAYS return ONLY a valid JSON array.`;
+You strictly follow the requested exam pattern, never repeat question templates or facts, NEVER use LaTeX or $...$ (always use clean plain Unicode symbols like ×, ², °, θ, √, H₂O), and ALWAYS return ONLY a valid JSON array.`;
 
   const userPrompt = `Carefully read EVERY paragraph, line, table, date, article, name, and box from top to bottom of the attached study page image(s).
 Generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
@@ -1622,7 +1622,7 @@ async function getLiveGeminiModels(apiKey) {
 
   const fallback = {
     key: apiKey,
-    tier1: ["gemini-3.8-flash", "gemini-2.5-flash"],
+    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"],
     tier2: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
   };
 
@@ -1638,7 +1638,7 @@ async function getLiveGeminiModels(apiKey) {
         const methods = m.supportedGenerationMethods || [];
         if (!methods.includes("generateContent")) return false;
         if (!name.startsWith("gemini-")) return false;
-        if (!name.includes("flash")) return false;
+        if (!name.includes("hydrogen") && !name.includes("flash")) return false;
         if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano)/i.test(name)) {
           return false;
         }
@@ -1651,19 +1651,22 @@ async function getLiveGeminiModels(apiKey) {
 
     const unique = Array.from(new Set(usable));
 
-    // Tier 1: Full Thinking Flash Models (3.8-flash, 2.5-flash, 3.6-flash — NO lite)
+    // Tier 1: Gemini 4 Hydrogen #1, then 3.8-flash, 2.5-flash (NO lite)
     const tier1 = unique
       .filter((n) => !n.includes("lite"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-2.5-flash") s += 150;
-          else if (x === "gemini-3.8-flash") s += 148;
+          if (x === "gemini-4-hydrogen") s += 200;
+          else if (x.includes("4-hydrogen") || x.includes("4.0-hydrogen")) s += 190;
+          else if (x.includes("hydrogen")) s += 180;
+          else if (x === "gemini-3.8-flash") s += 150;
+          else if (x === "gemini-2.5-flash") s += 148;
           else if (x.includes("3.8-flash")) s += 140;
           else if (x.includes("2.5-flash")) s += 135;
           else if (x.includes("3.6-flash")) s += 130;
           else s += 100;
-          if (x.includes("preview") || x.includes("exp")) s -= 12;
+          if (x.includes("preview") || x.includes("exp")) s -= 10;
           return s;
         };
         return rank(b) - rank(a);
@@ -1839,7 +1842,7 @@ async function callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userProm
 
   // Round 3: Strict me ek aakhiri 12s auto-retry; Auto me Lite backup
   if (modelPref === "strict") {
-    await waitWithCountdown(12, "⏳ Final 3.8/2.5 retry", mainTryOrder[0]);
+    await waitWithCountdown(12, "⏳ Final 4 Hydrogen retry", mainTryOrder[0]);
     result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
     if (result) return result;
   } else if (tier2.length) {
@@ -1853,7 +1856,7 @@ async function callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userProm
   if (saw503 || saw429) {
     throw new Error(
       modelPref === "strict"
-        ? "3.8 / 2.5 Flash server par abhi heavy traffic hai. 20s baad retry karo ya 'Auto' mode chuno."
+        ? "4 Hydrogen / Tier-1 server par abhi heavy traffic hai. 20s baad retry karo ya 'Auto' mode chuno."
         : "Google Free AI abhi busy hai. 20s baad retry karo ya neeche '⚡ Gemini App (Pro) Import' use karo."
     );
   }
@@ -2404,8 +2407,8 @@ async function openPersonalQuizCreator() {
          <div class="form-group">
            <label>AI Quality Engine</label>
            <select id="pq-model-pref">
-             <option value="smart" selected>Auto: 3.8/2.5 First</option>
-             <option value="strict">Strict: Sirf 3.8/2.5</option>
+             <option value="smart" selected>Auto: 4 Hydrogen First</option>
+             <option value="strict">Strict: Sirf 4 Hydrogen</option>
            </select>
          </div>
        </div>
