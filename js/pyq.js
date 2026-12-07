@@ -2407,7 +2407,9 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                  ${optsPreview}
                  ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Report:</b> ${esc(mm.issueNote)}</div>` : ""}
                  ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
+                 ${renderAdminGoogleSourcesHtml(mm.sources)}
                  <div class="btn-row" style="margin-top:8px;">
+                   <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleStudioQWithGoogle(${idx})">🌐 Google Verify</button>
                    ${
                      !isFault && mm.aiCorrect
                        ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ AI Wala (${mm.aiCorrect}) Sahi Karo</button>`
@@ -2459,6 +2461,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" title="Live Google Search se verify karo" onclick="verifySingleStudioQWithGoogle(${idx})">🌐</button>
                 <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" onclick="openStudioEditQModal(${idx})">✏️</button>
                 <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
               </div>
@@ -3275,8 +3278,11 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       }
     }
 
-    const normalized = normalizeImportedPyqList(collected);
+    let normalized = normalizeImportedPyqList(collected);
     if (!normalized.length) throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
+    if (!isExt && typeof cbtRandomizeGeneratedQuiz === "function") {
+      normalized = cbtRandomizeGeneratedQuiz(normalized, { shuffleOrder: true, balanceOptions: true });
+    }
 
     pyqStudio.questions.push(...normalized);
     pyqStudioFiles = [];
@@ -3514,6 +3520,20 @@ function renderPyqStatsWidget(containerId) {
    - Pass 1: Reason-First Deep Scan across all questions
    - Pass 2: Chief-Examiner Strict Re-Analysis ONLY on Flagged Questions
 ========================================================= */
+function renderAdminGoogleSourcesHtml(sources) {
+  if (!currentUser || currentUser.role !== "admin") return "";
+  if (!Array.isArray(sources) || !sources.length) return "";
+  const links = sources
+    .slice(0, 4)
+    .map((s) => {
+      const safeTitle = esc(String(s.title || "Source").slice(0, 32));
+      const safeUri = esc(String(s.uri || ""));
+      return `<a href="${safeUri}" target="_blank" rel="noopener noreferrer" class="q-meta-pill" style="text-decoration:none;background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;font-size:10.5px;padding:3px 8px;">🌐 ${safeTitle} ↗</a>`;
+    })
+    .join("");
+  return `<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px;"><span class="muted" style="font-size:10.5px;font-weight:700;">Google Proof:</span>${links}</div>`;
+}
+
 function buildPyqBlindVerifyPrompts(lang) {
   const langRule =
     lang === "English"
@@ -3532,6 +3552,7 @@ CRITICAL ACCURACY RULES:
    - "bad_question": Question text itself is incomplete, garbled, has a critical printing typo, or is factually wrong/nonsensical. Explain clearly in "whyWrong".
    - "bad_options": NONE of the 4 options contains the real answer, OR 2+ options are equally correct/duplicate. Explain clearly in "whyWrong" and state the real answer.
    - "outdated": Time-sensitive current-affairs question without a specific year whose answer has changed. Explain in "whyWrong".
+   - "verify_web": Use this for ANY Current Affairs question (2023–2026 appointments, awards, sports winners, indices, budgets, schemes) OR any tricky date/number/article you are NOT 100% certain about — Pass 2 will verify it LIVE on Google Search instead of guessing!
 4. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \text{}, \times, \theta, or \frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
 Return ONLY a valid JSON array matching the schema.`;
 
@@ -3548,7 +3569,7 @@ function buildPyqBlindVerifyUserPrompt(items) {
     .join("\n");
 
   return `Read each MCQ carefully word-by-word (watch for NOT / नहीं / गलत / असत्य).
-First think and write verified factual "analysis" (20–35 words), then set "status" ("ok" | "bad_question" | "bad_options" | "outdated"), then "correct" ("A"|"B"|"C"|"D" or ""), "whyWrong" (empty if ok, else exact reason why question/options are wrong), and a crisp 1–2 line student-friendly "explanation" (real solution + 1 extra exam fact).
+First think and write verified factual "analysis" (20–35 words), then set "status" ("ok" | "bad_question" | "bad_options" | "outdated" | "verify_web"), then "correct" ("A"|"B"|"C"|"D" or ""), "whyWrong" (empty if ok, else exact reason why question/options are wrong), and a crisp 1–2 line student-friendly "explanation" (real solution + 1 extra exam fact).
 
 Questions:
 ${payloadText}`;
@@ -3590,7 +3611,7 @@ function buildPyqStrictJudgePrompts(lang, suspects) {
 
   const sysPrompt = `You are the FINAL Chief-Examiner Judge performing a 2ND-TIME DEEP RE-ANALYSIS ONLY on flagged questions for SSC, RRB NTPC, Group D, and Static GK exams.
 ${langRule}
-YOUR MISSION: Eliminate ALL false alarms, and for every GENUINELY wrong question/answer, clearly explain WHY it is wrong and provide the 100% verified real solution!
+YOUR MISSION: You have LIVE Google Search enabled! ALWAYS search Google to fact-check every Current Affairs item (2023–2026 awards, appointments, winners, schemes, budgets), exact dates, articles, and tricky GK/Science facts before giving your final verdict. Eliminate ALL false alarms, and for every GENUINELY wrong question/answer, clearly explain WHY it is wrong and provide the 100% verified real solution!
 
 STRICT JUDGING RULES:
 1. Re-read the question word-by-word from scratch — check carefully for "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय".
@@ -3826,10 +3847,11 @@ async function reverifyStudioFlaggedOnly() {
         const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(lang, jChunk);
         const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, modelPref, null, jbIdx, {
           useJudgeTier: true,
+          useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingBudget: 3072,
           maxOutputTokens: 24576,
-          timeoutMs: 75000
+          timeoutMs: 90000
         });
 
         jRes.items.forEach((jItem, pos) => {
@@ -3849,10 +3871,10 @@ async function reverifyStudioFlaggedOnly() {
             if (jExp && (!q.explanation || !q.explanation.trim())) q.explanation = jExp;
             cleared++;
           } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
-            q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp };
+            q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp, sources: jRes.groundingSources || [] };
             confirmed++;
           } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
-            q._aiMismatch = { issueType: "wrong_answer", aiCorrect: jAns, aiExp: jExp || sup.firstExp, issueNote: jNote };
+            q._aiMismatch = { issueType: "wrong_answer", aiCorrect: jAns, aiExp: jExp || sup.firstExp, issueNote: jNote, sources: jRes.groundingSources || [] };
             confirmed++;
           }
         });
@@ -4018,9 +4040,10 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 
           checkedTotal++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+          const needsWeb = stFlag === "verify_web";
           const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
 
-          if (isFault || isMismatch) {
+          if (isFault || needsWeb || isMismatch) {
             suspects.push({
               qIdx: idxNum,
               text: q.text,
@@ -4069,7 +4092,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                 updateLiveBanner();
               },
               jbIdx,
-              { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 80000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 90000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -4097,7 +4120,8 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                   issueType: verdict,
                   aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
                   aiExp: jExp,
-                  issueNote: jNote || jExp
+                  issueNote: jNote || jExp,
+                  sources: jRes.groundingSources || []
                 };
                 q._aiVerified = false;
                 confirmedIssues++;
@@ -4106,7 +4130,8 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                   issueType: "wrong_answer",
                   aiCorrect: jAns,
                   aiExp: jExp || sup.firstExp,
-                  issueNote: jNote
+                  issueNote: jNote,
+                  sources: jRes.groundingSources || []
                 };
                 q._aiVerified = false;
                 confirmedIssues++;
@@ -4468,10 +4493,11 @@ async function reverifyBulkAuditFlaggedOnly() {
         const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(st.lang || "Hindi", jChunk);
         const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, st.modelPref || "strict", null, jbIdx, {
           useJudgeTier: true,
+          useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingBudget: 3072,
           maxOutputTokens: 24576,
-          timeoutMs: 80000
+          timeoutMs: 90000
         });
 
         jRes.items.forEach((jItem, pos) => {
@@ -4506,6 +4532,7 @@ async function reverifyBulkAuditFlaggedOnly() {
               issueNote: jNote || jExp,
               aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
               aiExp: jExp,
+              sources: jRes.groundingSources || [],
               chosenAction: "keep"
             });
           } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
@@ -4522,6 +4549,7 @@ async function reverifyBulkAuditFlaggedOnly() {
               issueNote: jNote,
               aiCorrect: jAns,
               aiExp: jExp || sup.firstExp,
+              sources: jRes.groundingSources || [],
               chosenAction: "ai"
             });
           }
@@ -4778,7 +4806,9 @@ function renderPyqBulkAuditScreen() {
               ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Kyun Galat Hai:</b> ${esc(mm.issueNote)}</div>` : ""}
               ${mm.aiExp && !mm.customExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 Real Solution / Short Line (${mm.aiCorrect || "Note"}):</b> ${esc(mm.aiExp)}</div>` : ""}
               ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Short Line (Option ${mm.customExpForOpt}):</b> ${esc(mm.customExp)}</div>` : ""}
+              ${renderAdminGoogleSourcesHtml(mm.sources)}
               <div class="btn-row" style="margin-top:8px;align-items:center;">
+                <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleAuditQWithGoogle('${mm.uid}')">🌐 Google Verify</button>
                 ${
                   !isFault && mm.aiCorrect
                     ? `<button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
@@ -5045,9 +5075,10 @@ async function runPyqBulkAuditScan() {
 
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+          const needsWeb = stFlag === "verify_web";
           const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
 
-          if (isFault || isMismatch) {
+          if (isFault || needsWeb || isMismatch) {
             pass1Suspects.push({
               uid: `${work.pyqId}_${work.qIdx}`,
               pyqId: work.pyqId,
@@ -5098,7 +5129,7 @@ async function runPyqBulkAuditScan() {
                 updateBanner();
               },
               jbIdx,
-              { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 80000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 90000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -5134,6 +5165,7 @@ async function runPyqBulkAuditScan() {
                   issueNote: jNote || jExp,
                   aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
                   aiExp: jExp,
+                  sources: jRes.groundingSources || [],
                   chosenAction: "keep"
                 });
               } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
@@ -5150,6 +5182,7 @@ async function runPyqBulkAuditScan() {
                   issueNote: jNote,
                   aiCorrect: jAns,
                   aiExp: jExp || sup.firstExp,
+                  sources: jRes.groundingSources || [],
                   chosenAction: "ai"
                 });
               }
@@ -5689,4 +5722,145 @@ function importStudioProAuditResult(mergeMode = true) {
     showToast(`✅ Sabhi answers 100% sahi hain!`, "success");
   }
   renderPyqUploadStudio();
+}
+
+
+/* =========================================================
+   12. ADMIN-ONLY 1-CLICK LIVE GOOGLE SEARCH VERIFY (SINGLE Q)
+========================================================= */
+async function verifySingleStudioQWithGoogle(qIdx) {
+  if (!currentUser || currentUser.role !== "admin" || !pyqStudio || !pyqStudio.questions[qIdx]) return;
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    return;
+  }
+
+  const q = pyqStudio.questions[qIdx];
+  setLoading(true, `🌐 Q#${qIdx + 1} Live Google Search par verify ho raha hai...`);
+  try {
+    const sup = {
+      qIdx,
+      text: q.text,
+      options: q.options,
+      oldCorrect: q.correct,
+      firstStatus: (q._aiMismatch && q._aiMismatch.issueType) || "verify_web",
+      firstAiAns: (q._aiMismatch && q._aiMismatch.aiCorrect) || "",
+      firstAnalysis: "Admin requested live Google Search fact-check"
+    };
+    const { sysPrompt, usrPrompt } = buildPyqStrictJudgePrompts(pyqStudio.expLang || "Hindi", [sup]);
+    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, pyqStudio.expModelPref || "strict", null, 0, {
+      useJudgeTier: true,
+      useGoogleSearch: true,
+      responseSchema: CBT_AI_SCHEMAS.pass2Judge,
+      thinkingBudget: 3072,
+      maxOutputTokens: 16384,
+      timeoutMs: 90000
+    });
+
+    const jItem = jRes && jRes.items && jRes.items[0];
+    if (!jItem) throw new Error("Google Verify response khaali mila.");
+
+    const verdict = String(jItem.verdict || "").trim().toLowerCase();
+    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jExp = String(jItem.explanation || "").trim();
+    const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+    const sources = jRes.groundingSources || [];
+
+    if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === q.correct)) {
+      delete q._aiMismatch;
+      q._aiVerified = true;
+      if (jExp) q.explanation = jExp;
+      haptic(18);
+      showToast(`🌐 Google Verified: Q#${qIdx + 1} ka Saved Answer (${q.correct}) 100% SAHI hai!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
+    } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+      q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp, sources };
+      q._aiVerified = false;
+      haptic(20);
+      showToast(`🌐 Google Check: Q#${qIdx + 1} me issue mila (${verdict})!`, "warn");
+    } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
+      q._aiMismatch = { issueType: "wrong_answer", aiCorrect: jAns, aiExp: jExp, issueNote: jNote, sources };
+      q._aiVerified = false;
+      haptic(20);
+      showToast(`🌐 Google Check: Q#${qIdx + 1} ka sahi answer Option ${jAns} hai!`, "warn");
+    }
+    savePyqStudioDraft(true);
+    renderPyqUploadStudio();
+  } catch (err) {
+    showToast(err.message || "Google Verify fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function verifySingleAuditQWithGoogle(uidVal) {
+  if (!currentUser || currentUser.role !== "admin" || !pyqAuditState) return;
+  const st = pyqAuditState;
+  const mmIdx = st.mismatches.findIndex((x) => x.uid === uidVal);
+  if (mmIdx === -1) return;
+  const mm = st.mismatches[mmIdx];
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("Pehle PYQ Studio → Photo / PDF AI me ⚙️ API Key setup karo!", "warn");
+    return;
+  }
+
+  setLoading(true, `🌐 Q${mm.qIndex + 1} Live Google Search par verify ho raha hai...`);
+  try {
+    const sup = {
+      text: mm.text,
+      options: mm.options,
+      oldCorrect: mm.oldCorrect,
+      firstStatus: mm.issueType || "verify_web",
+      firstAiAns: mm.aiCorrect || "",
+      firstAnalysis: mm.issueNote || mm.aiExp || "Admin requested live Google Search fact-check"
+    };
+    const { sysPrompt, usrPrompt } = buildPyqStrictJudgePrompts(st.lang || "Hindi", [sup]);
+    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref || "strict", null, 0, {
+      useJudgeTier: true,
+      useGoogleSearch: true,
+      responseSchema: CBT_AI_SCHEMAS.pass2Judge,
+      thinkingBudget: 3072,
+      maxOutputTokens: 16384,
+      timeoutMs: 90000
+    });
+
+    const jItem = jRes && jRes.items && jRes.items[0];
+    if (!jItem) throw new Error("Google Verify response khaali mila.");
+
+    const verdict = String(jItem.verdict || "").trim().toLowerCase();
+    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jExp = String(jItem.explanation || "").trim();
+    const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+    const sources = jRes.groundingSources || [];
+
+    if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
+      const bank = st.loadedBanks[mm.pyqId];
+      const qRef = bank && bank[mm.qIndex];
+      if (qRef && jExp) {
+        qRef.explanation = jExp;
+        st.dirtyEditedChapters[mm.pyqId] = true;
+      }
+      st.mismatches.splice(mmIdx, 1);
+      st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
+      haptic(18);
+      showToast(`🌐 Google Verified: Q${mm.qIndex + 1} ka Purana Answer (${mm.oldCorrect}) SAHI tha — list se hata diya!`, "success");
+    } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+      st.mismatches[mmIdx] = { ...mm, issueType: verdict, issueNote: jNote || jExp, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, sources, chosenAction: "keep" };
+      haptic(18);
+      showToast(`🌐 Google Confirmed (${verdict})${sources.length ? ` • ${sources.length} proof links` : ""}!`, "warn");
+    } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== mm.oldCorrect) {
+      st.mismatches[mmIdx] = { ...mm, issueType: "wrong_answer", issueNote: jNote, aiCorrect: jAns, aiExp: jExp || mm.aiExp, sources, chosenAction: "ai" };
+      haptic(18);
+      showToast(`🌐 Google Confirmed: Option ${jAns} sahi hai${sources.length ? ` (${sources.length} proof links)` : ""}!`, "success");
+    }
+    renderPyqBulkAuditScreen();
+  } catch (err) {
+    showToast(err.message || "Google Verify fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
 }
