@@ -61,10 +61,11 @@ const CBT_AI_SCHEMAS = {
         analysis: { type: "STRING" },
         status: { type: "STRING", enum: ["ok", "bad_question", "bad_options", "outdated", "verify_web"] },
         correct: { type: "STRING", enum: ["A", "B", "C", "D", ""] },
+        confidence: { type: "INTEGER" },
         whyWrong: { type: "STRING" },
         explanation: { type: "STRING" }
       },
-      required: ["idx", "analysis", "status", "correct", "explanation"]
+      required: ["idx", "analysis", "status", "correct", "confidence", "explanation"]
     }
   },
 
@@ -81,10 +82,11 @@ const CBT_AI_SCHEMAS = {
           enum: ["old_correct", "ai_correct", "bad_question", "bad_options", "outdated"]
         },
         correct: { type: "STRING", enum: ["A", "B", "C", "D", ""] },
+        confidence: { type: "INTEGER" },
         issueNote: { type: "STRING" },
         explanation: { type: "STRING" }
       },
-      required: ["idx", "reasoning", "verdict", "correct", "issueNote", "explanation"]
+      required: ["idx", "reasoning", "verdict", "correct", "confidence", "issueNote", "explanation"]
     }
   },
 
@@ -113,7 +115,7 @@ async function getLiveGeminiModels(apiKey) {
   const fallback = {
     key: apiKey,
     tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"],
+    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
     tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
   };
 
@@ -168,11 +170,11 @@ async function getLiveGeminiModels(apiKey) {
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-4-neon") s += 240;
-          else if (x === "gemini-4-hydrogen") s += 220;
-          else if (x === "gemini-4-carbon") s += 210;
-          else if (x === "gemini-3.8-flash") s += 180;
-          else if (x === "gemini-3.6-flash") s += 150;
+          if (x === "gemini-4-hydrogen") s += 240;
+          else if (x === "gemini-3.8-flash") s += 210;
+          else if (x === "gemini-3.6-flash") s += 180;
+          else if (x === "gemini-4-neon") s += 160;
+          else if (x === "gemini-4-carbon") s += 140;
           else s += 100;
           if (x.includes("preview") || x.includes("exp")) s -= 10;
           return s;
@@ -296,7 +298,9 @@ async function cbtCallGeminiUnified({
   onModelSwitch = null
 }) {
   const { tier1, judge, tier2 } = await getLiveGeminiModels(apiKeys[0]);
-  const primaryPool = useJudgeTier ? judge : tier1;
+  const primaryPool = useGoogleSearch
+    ? Array.from(new Set(["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", ...tier1]))
+    : (useJudgeTier ? judge : tier1);
   const now = Date.now();
 
   const mainOrdered = [];
@@ -527,7 +531,7 @@ async function cbtCallGeminiUnified({
   }
 
   // Pass 3: Auto Backup Lite (skip if strict mode)
-  if (modelPref !== "strict" && tier2.length) {
+  if ((modelPref !== "strict" || useGoogleSearch) && tier2.length) {
     result = await tryModelsPass(tier2, "Backup Lite", true);
     if (result) return result;
   }
