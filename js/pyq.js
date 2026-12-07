@@ -54,6 +54,7 @@ let pyqBulkQueue = [];
 let pyqWrongRetryMap = {};
 let pyqStudioVisibleLimit = 25;
 let pyqDraftSaveTimer = null;
+let pyqAuditState = null;
 const CBT_PYQ_STUDIO_DRAFT_KEY = "cbt_pyq_studio_draft_v1";
 
 /* =========================================================
@@ -135,6 +136,10 @@ function pyqStopTimer() {
 
 function stopPyqMode() {
   pyqStopTimer();
+  if (pyqAuditState) {
+    pyqAuditState.abortRequested = true;
+    pyqAuditState = null;
+  }
   pyqActiveMeta = null;
   pyqRun = null;
   pyqReadState = null;
@@ -227,17 +232,36 @@ async function fetchPyqQuestions(pyqId, force = false) {
   return qs;
 }
 
+function sanitizePyqQuestionForSave(q) {
+  const clean = {
+    id: q.id || uid("pq"),
+    text: String(q.text || "").trim(),
+    options: {
+      A: String((q.options && q.options.A) || "").trim(),
+      B: String((q.options && q.options.B) || "").trim(),
+      C: String((q.options && q.options.C) || "").trim(),
+      D: String((q.options && q.options.D) || "").trim()
+    },
+    correct: String(q.correct || "A").trim().toUpperCase().slice(0, 1)
+  };
+  if (q.explanation && String(q.explanation).trim()) clean.explanation = String(q.explanation).trim();
+  if (q.examTag && String(q.examTag).trim()) clean.examTag = String(q.examTag).trim();
+  if (q.section && String(q.section).trim()) clean.section = String(q.section).trim();
+  return clean;
+}
+
 async function savePyqToCloud(metaObj, questionsArr) {
+  const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(sanitizePyqQuestionForSave);
   const batch = fs.batch();
   batch.set(fs.collection("pyqMeta").doc(metaObj.id), metaObj);
   batch.set(fs.collection("pyqBank").doc(metaObj.id), {
     id: metaObj.id,
     updatedAt: Date.now(),
-    questions: questionsArr
+    questions: cleanQuestions
   });
   await batch.commit();
 
-  pyqBankCache[metaObj.id] = questionsArr;
+  pyqBankCache[metaObj.id] = cleanQuestions;
   if (pyqIndexCache.uid === currentUser.id) {
     const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
     if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
@@ -505,8 +529,9 @@ function renderPyqFullMocksList() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
         <button class="btn btn-sm btn-outline" onclick="openPyqFullMocksView(pyqCurrentFullFilter, true)">Sync</button>
+        ${isAdmin && allFull.length ? `<button class="btn btn-sm btn-warn" onclick="openPyqBulkAudit('full', pyqCurrentFullFilter)">🛡️ AI Audit</button>` : ""}
         ${isAdmin ? `<button class="btn btn-sm btn-primary" onclick="openPyqUploadStudio('full')">+ Add Set</button>` : ""}
       </div>
     </div>
@@ -626,8 +651,9 @@ function renderPyqSubjectChapterList() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
-      <div style="display:flex;gap:6px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
         <button class="btn btn-sm btn-outline" onclick="openPyqSubjectView('${escJs(pyqCurrentSubject)}', true)">Sync</button>
+        ${isAdmin && allChapters.length ? `<button class="btn btn-sm btn-primary" onclick="openPyqBulkAudit('chapter', '${escJs(pyqCurrentSubject)}')">🛡️ AI Audit</button>` : ""}
         ${isAdmin ? `<button class="btn btn-sm btn-warn" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ Add Chapter</button>` : ""}
       </div>
     </div>
@@ -2316,6 +2342,56 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   }
 
   const missingExpCount = pyqStudio.questions.filter((q) => !q.explanation || !q.explanation.trim()).length;
+  const mismatchItems = pyqStudio.questions
+    .map((q, idx) => ({ q, idx }))
+    .filter((x) => x.q && x.q._aiMismatch && x.q._aiMismatch.aiCorrect && x.q._aiMismatch.aiCorrect !== x.q.correct);
+
+  const mismatchPanelHtml = mismatchItems.length
+    ? `<div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
+         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Galat / Mismatched Answers Mile!</strong>
+           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+             <button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ Sabhi ${mismatchItems.length} Sahi Karo</button>
+             <button type="button" class="btn btn-sm btn-outline" onclick="dismissAllStudioAiMismatches()">Ignore All</button>
+           </div>
+         </div>
+         <div class="muted" style="font-size:11.5px;color:#9f1239;margin-bottom:10px;">
+           AI ne tumhara purana answer dekhe bina khud solve kiya. Neeche sirf gadbad wale questions hain — 1 click me sahi kar lo:
+         </div>
+         ${mismatchItems
+           .map(({ q, idx }) => {
+             const mm = q._aiMismatch;
+             const optsPreview = ["A", "B", "C", "D"]
+               .map((k) => {
+                 const isOld = k === q.correct;
+                 const isAi = k === mm.aiCorrect;
+                 const bg = isAi ? "#ecfdf5" : isOld ? "#ffe4e6" : "#fff";
+                 const bd = isAi ? "#6ee7b7" : isOld ? "#fda4af" : "var(--border)";
+                 const tag = isAi ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Purana ❌)</b>` : "";
+                 return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(q.options[k])}${tag}</div>`;
+               })
+               .join("");
+             return `
+               <div class="card perf-card" style="padding:11px;margin-bottom:8px;border:1.5px solid #fda4af;background:#fff;">
+                 <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
+                   <span class="q-num-badge" style="background:#ffe4e6;color:#be123c;">#${idx + 1}${q.section ? ` • ${esc(q.section)}` : ""}</span>
+                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                     <span class="badge" style="background:var(--danger-bg);color:var(--danger);">Purana: ${q.correct}</span>
+                     <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>
+                   </div>
+                 </div>
+                 <div style="font-size:13px;font-weight:700;line-height:1.4;margin-bottom:7px;white-space:pre-wrap;">${esc(q.text)}</div>
+                 ${optsPreview}
+                 ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
+                 <div class="btn-row" style="margin-top:8px;">
+                   <button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ AI Wala (${mm.aiCorrect}) Sahi Karo</button>
+                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx})">Purana (${q.correct}) Rakho</button>
+                 </div>
+               </div>`;
+           })
+           .join("")}
+       </div>`
+    : "";
 
   const visibleQs = isSectionalFull
     ? pyqStudio.questions
@@ -2338,19 +2414,24 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
 
   const qListHtml = visibleQs.length
     ? shownQs
-        .map(
-          ({ q, idx }) => `
-          <div class="card perf-card" style="padding:11px;margin-bottom:8px;">
+        .map(({ q, idx }) => {
+          const hasMm = Boolean(q._aiMismatch && q._aiMismatch.aiCorrect && q._aiMismatch.aiCorrect !== q.correct);
+          const cardStyle = hasMm
+            ? "padding:11px;margin-bottom:8px;border:1.5px solid #fda4af;background:#fff5f7;"
+            : "padding:11px;margin-bottom:8px;";
+          return `
+          <div class="card perf-card" style="${cardStyle}">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
               <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">
-              A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
+              A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
+              ${hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${q._aiMismatch.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
             </div>
             ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
-          </div>`
-        )
+          </div>`;
+        })
         .join("") + loadMoreQsHtml
     : `<div class="card muted" style="font-size:12.5px;">Abhi ${isSectionalFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : isMixedFull ? "is mixed paper" : "is chapter"} me koi question add nahi hua hai.</div>`;
 
@@ -2455,14 +2536,14 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     </div>
 
     ${
-      missingExpCount > 0
+      pyqStudio.questions.length > 0
         ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
              <div class="ai-header-bar" style="margin-bottom:8px;">
-               <strong style="font-size:13.5px;color:#312e81;">✨ ${missingExpCount} Qs Me Definition / Explanation Nahi Hai</strong>
+               <strong style="font-size:13.5px;color:#312e81;">🛡️ AI Blind Answer Check & Explanations</strong>
                <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen Engine</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
-               Photo AI jaisa hi multi-key fast engine har question ke liye crisp concept + extra exam fact automatic jod dega.
+               AI tumhara saved answer dekhe bina har sawal khud solve karega — <b>galat answer red highlight</b> hoga aur ${missingExpCount > 0 ? `<b>${missingExpCount} missing explanations</b> bhi saath me jud jayengi.` : "sabhi answers 100% verify ho jayenge."}
              </div>
              <div class="grid-2" style="margin-bottom:9px;">
                <select id="ps-exp-lang" style="padding:7px 10px;font-size:12.5px;">
@@ -2476,12 +2557,23 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                </select>
              </div>
              <div id="ps-exp-status" class="hidden" style="margin-bottom:9px;"></div>
-             <button type="button" id="btn-ps-fill-exp" class="btn btn-ai-magic btn-sm btn-full" onclick="generateMissingPyqExplanations()">
-               ✨ AI Se Sabhi ${missingExpCount} Questions Me Explanation Jodo
-             </button>
+             <div class="btn-row" style="margin-top:0;">
+               <button type="button" id="btn-ps-fill-exp" class="btn btn-ai-magic btn-sm" style="flex:1;" onclick="generateMissingPyqExplanations('all')">
+                 🛡️ Verify All (${pyqStudio.questions.length} Qs)${missingExpCount > 0 ? " + Exp" : ""}
+               </button>
+               ${
+                 missingExpCount > 0 && missingExpCount < pyqStudio.questions.length
+                   ? `<button type="button" id="btn-ps-fill-missing" class="btn btn-outline btn-sm" onclick="generateMissingPyqExplanations('missing')">
+                        ✨ Sirf ${missingExpCount} Missing Exp
+                      </button>`
+                   : ""
+               }
+             </div>
            </div>`
         : ""
     }
+
+    ${mismatchPanelHtml}
 
     <div class="section-title">
       <span>Added Questions (${visibleQs.length}${isSectionalFull ? ` in ${esc(pyqStudio.activeSection)}` : isMixedFull ? " Mixed" : ""} • Total ${pyqStudio.questions.length})</span>
@@ -3515,7 +3607,99 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   throw new Error("AI abhi busy hai. 15s baad dobara try karo.");
 }
 
-async function generateMissingPyqExplanations() {
+function buildPyqBlindVerifyPrompts(lang) {
+  const langRule =
+    lang === "English"
+      ? "Write all explanations in crisp, clear Indian competitive-exam English only."
+      : lang === "Hindi"
+      ? "Write all explanations in pure, clear, easy-to-understand Hindi (Devanagari script) only."
+      : "Match the language of each question.";
+
+  const sysPrompt = `You are a top Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert and strict answer-key auditor.
+${langRule}
+CRITICAL RULE: Solve EVERY MCQ independently from scratch using verified textbook facts (NCERT / Lucent / Standard Science & GK). Do NOT guess. Pick the single most factually accurate option among A, B, C, or D.
+FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Always write math/science formulas in clean plain Unicode symbols (like F = m × a, 4 m/s², θ = 180°, W = F s cos θ, H₂O, √2g, 1/2 mv²).
+Return ONLY a valid JSON array.`;
+
+  return { sysPrompt };
+}
+
+function buildPyqBlindVerifyUserPrompt(items) {
+  const payloadText = items
+    .map(({ idx, q }) => {
+      const o = q.options || {};
+      return `idx:${idx} | Q: ${q.text} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}`;
+    })
+    .join("\n");
+
+  return `Solve each MCQ independently and determine the 100% factually correct option ("A", "B", "C", or "D").
+Also write a crisp 2-line student-friendly "explanation" (20–40 words) giving:
+1) Clear concept/proof of why that option is correct, and
+2) 1 high-yield extra related exam fact/trick.
+
+Questions:
+${payloadText}
+
+Return ONLY a valid JSON array with exact keys:
+[{"idx": 0, "correct": "B", "explanation": "..."}]`;
+}
+
+function applyStudioAiFix(qIdx, newCorrect) {
+  if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+  const q = pyqStudio.questions[qIdx];
+  const mm = q._aiMismatch;
+  if (["A", "B", "C", "D"].includes(newCorrect)) {
+    q.correct = newCorrect;
+  }
+  if (mm && mm.aiExp) {
+    q.explanation = mm.aiExp;
+  }
+  delete q._aiMismatch;
+  q._aiVerified = true;
+  haptic(14);
+  savePyqStudioDraft();
+  renderPyqUploadStudio();
+}
+
+function keepStudioOldAnswer(qIdx) {
+  if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+  const q = pyqStudio.questions[qIdx];
+  delete q._aiMismatch;
+  q._aiVerified = true;
+  haptic(10);
+  savePyqStudioDraft();
+  renderPyqUploadStudio();
+}
+
+function applyAllStudioAiFixes() {
+  if (!pyqStudio) return;
+  let fixed = 0;
+  pyqStudio.questions.forEach((q) => {
+    if (q._aiMismatch && ["A", "B", "C", "D"].includes(q._aiMismatch.aiCorrect)) {
+      q.correct = q._aiMismatch.aiCorrect;
+      if (q._aiMismatch.aiExp) q.explanation = q._aiMismatch.aiExp;
+      delete q._aiMismatch;
+      q._aiVerified = true;
+      fixed++;
+    }
+  });
+  haptic(20);
+  savePyqStudioDraft(true);
+  showToast(`✅ ${fixed} Galat answers AI ke hisaab se sahi ho gaye! Ab Publish dabao.`, "success");
+  renderPyqUploadStudio();
+}
+
+function dismissAllStudioAiMismatches() {
+  if (!pyqStudio) return;
+  pyqStudio.questions.forEach((q) => {
+    delete q._aiMismatch;
+  });
+  savePyqStudioDraft();
+  showToast("Saare mismatch alerts hata diye gaye.");
+  renderPyqUploadStudio();
+}
+
+async function generateMissingPyqExplanations(mode = "all") {
   if (!pyqStudio || !pyqStudio.questions.length) return;
   syncPyqStudioFormFields();
 
@@ -3526,11 +3710,16 @@ async function generateMissingPyqExplanations() {
     return;
   }
 
-  const missingIndices = [];
+  const targetIndices = [];
   pyqStudio.questions.forEach((q, idx) => {
-    if (!q.explanation || !q.explanation.trim()) missingIndices.push(idx);
+    if (mode === "missing") {
+      if (!q.explanation || !q.explanation.trim()) targetIndices.push(idx);
+    } else {
+      targetIndices.push(idx);
+    }
   });
-  if (!missingIndices.length) {
+
+  if (!targetIndices.length) {
     showToast("Sabhi questions me explanation pehle se hai!", "success");
     return;
   }
@@ -3538,12 +3727,14 @@ async function generateMissingPyqExplanations() {
   const lang = pyqStudio.expLang || "Hindi";
   const modelPref = pyqStudio.expModelPref || "smart";
   const statusEl = document.getElementById("ps-exp-status");
-  const btn = document.getElementById("btn-ps-fill-exp");
-  if (btn) btn.disabled = true;
+  const btnAll = document.getElementById("btn-ps-fill-exp");
+  const btnMiss = document.getElementById("btn-ps-fill-missing");
+  if (btnAll) btnAll.disabled = true;
+  if (btnMiss) btnMiss.disabled = true;
   if (statusEl) statusEl.classList.remove("hidden");
 
   const startedMs = Date.now();
-  let statusText = "⏳ Questions prepare ho rahe hain...";
+  let statusText = "⏳ Blind AI answer verification shuru ho raha hai...";
   let lastUsedModel = "";
 
   if (statusEl) {
@@ -3561,45 +3752,19 @@ async function generateMissingPyqExplanations() {
   updateLiveBanner();
   const liveClock = setInterval(updateLiveBanner, 1000);
 
-  const langRule =
-    lang === "English"
-      ? "Write all explanations in crisp, clear Indian competitive-exam English only."
-      : lang === "Hindi"
-      ? "Write all explanations in pure, clear, easy-to-understand Hindi (Devanagari script) only."
-      : "Match the language of each question.";
-
-  const sysPrompt = `You are an expert Indian competitive exam (SSC, RRB NTPC, Group D, BPSC) teacher.
-${langRule}
-FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Always write math/science formulas in clean plain Unicode symbols (like F = m × a, 4 m/s², θ = 180°, W = F s cos θ, H₂O, √2g, 1/2 mv²).
-Return ONLY a valid JSON array.`;
-
-  const batchSize = 25;
-  const totalBatches = Math.ceil(missingIndices.length / batchSize);
-  let filledTotal = 0;
+  const { sysPrompt } = buildPyqBlindVerifyPrompts(lang);
+  const batchSize = 20;
+  const totalBatches = Math.ceil(targetIndices.length / batchSize);
+  let checkedTotal = 0;
+  let mismatchTotal = 0;
+  let expAddedTotal = 0;
 
   try {
     for (let b = 0; b < totalBatches; b++) {
       if (!pyqStudio) return;
-      const chunkIndices = missingIndices.slice(b * batchSize, (b + 1) * batchSize);
-
-      const payloadText = chunkIndices
-        .map((qIdx) => {
-          const q = pyqStudio.questions[qIdx];
-          const rightText = (q.options && q.options[q.correct]) || "";
-          return `idx:${qIdx} | Q: ${q.text} | Correct(${q.correct}): ${rightText}`;
-        })
-        .join("\n");
-
-      const usrPrompt = `For each MCQ below, write a crisp 2-line student-friendly "explanation" covering:
-1) Clear concept/definition of why the answer is correct, and
-2) 1 high-yield extra related exam fact (like article, year, founder, formula, or trick) to clear doubts.
-Keep each explanation concise (25–45 words).
-
-Questions:
-${payloadText}
-
-Return ONLY a JSON array with exact keys:
-[{"idx": 0, "explanation": "..."}]`;
+      const chunkIndices = targetIndices.slice(b * batchSize, (b + 1) * batchSize);
+      const batchItems = chunkIndices.map((qIdx) => ({ idx: qIdx, q: pyqStudio.questions[qIdx] }));
+      const usrPrompt = buildPyqBlindVerifyUserPrompt(batchItems);
 
       const resObj = await callGeminiTextJsonBatch(
         apiKeys,
@@ -3608,20 +3773,43 @@ Return ONLY a JSON array with exact keys:
         modelPref,
         (model, tag) => {
           const bTag = totalBatches > 1 ? ` [Batch ${b + 1}/${totalBatches}]` : "";
-          statusText = `🧠 ${model} (${tag})${bTag} • ${filledTotal}/${missingIndices.length} done...`;
+          statusText = `🛡️ ${model} (${tag})${bTag} • ${checkedTotal}/${targetIndices.length} checked (${mismatchTotal} galat)...`;
           updateLiveBanner();
         },
-        b // Round-robin across available keys (Key 1 -> Key 2 -> Key 3)
+        b
       );
 
       lastUsedModel = resObj.usedModel || lastUsedModel;
       resObj.items.forEach((item, pos) => {
         let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
         if (isNaN(idxNum) && pos < chunkIndices.length) idxNum = chunkIndices[pos];
+        if (isNaN(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
+
+        const q = pyqStudio.questions[idxNum];
+        const aiAns = String(item.correct || item.answer || item.ans || "")
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-D]/g, "")
+          .slice(0, 1);
         const expText = String(item.explanation || item.trick || item.exp || "").trim();
-        if (!isNaN(idxNum) && expText && pyqStudio && pyqStudio.questions[idxNum]) {
-          pyqStudio.questions[idxNum].explanation = expText;
-          filledTotal++;
+
+        checkedTotal++;
+        if (["A", "B", "C", "D"].includes(aiAns)) {
+          if (aiAns !== q.correct) {
+            q._aiMismatch = { aiCorrect: aiAns, aiExp: expText };
+            q._aiVerified = false;
+            mismatchTotal++;
+          } else {
+            delete q._aiMismatch;
+            q._aiVerified = true;
+            if (expText && (!q.explanation || !q.explanation.trim())) {
+              q.explanation = expText;
+              expAddedTotal++;
+            }
+          }
+        } else if (expText && (!q.explanation || !q.explanation.trim())) {
+          q.explanation = expText;
+          expAddedTotal++;
         }
       });
 
@@ -3633,19 +3821,599 @@ Return ONLY a JSON array with exact keys:
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(22);
-    showToast(`🚀 ${filledTotal} Qs me Definition & Fact add via ${lastUsedModel || "Gemini"} (${totalSec}s)! Ab Save & Publish dabao.`, "success");
+    if (mismatchTotal > 0) {
+      showToast(`🚨 ${mismatchTotal} Galat answers pakde gaye! (${checkedTotal} checked via ${lastUsedModel || "Gemini"} • ${totalSec}s)`, "warn");
+    } else {
+      showToast(`✅ Sabhi ${checkedTotal} answers 100% sahi hain!${expAddedTotal ? ` (+${expAddedTotal} Exp)` : ""} (${totalSec}s)`, "success");
+    }
     renderPyqUploadStudio();
   } catch (err) {
     console.error(err);
-    if (filledTotal > 0) {
-      showToast(`✓ ${filledTotal} Qs me add ho gayi! Bache hue par 15s baad phir click karo.`, "warn");
+    if (checkedTotal > 0) {
+      showToast(`✓ ${checkedTotal} Qs check ho gaye (${mismatchTotal} galat mile)! Bache hue par 15s baad retry karo.`, "warn");
       renderPyqUploadStudio();
     } else {
       if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
-      if (btn) btn.disabled = false;
-      showToast(err.message || "Explanation generate nahi ho payi.", "warn");
+      if (btnAll) btnAll.disabled = false;
+      if (btnMiss) btnMiss.disabled = false;
+      showToast(err.message || "Verification fail ho gaya.", "warn");
     }
   } finally {
     clearInterval(liveClock);
+  }
+}
+
+/* =========================================================
+   10. SUBJECT / FULL-MOCK BULK AI AUDIT SCANNER (TARIKA A)
+   - Ek saath multiple already-uploaded chapters scan karo
+   - Blind AI check (saved answer hidden) -> ZERO bias!
+   - Sirf Mismatched / Galat answers ek screen par red highlight
+   - 1-Click Confirm & Bulk Save to Firestore Cloud!
+========================================================= */
+async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
+  if (!currentUser || currentUser.role !== "admin") {
+    showToast("Sirf Admin AI Audit chala sakta hai.", "warn");
+    return;
+  }
+
+  stopAllTimers();
+  pyqStopTimer();
+  setExamChrome(false);
+  pyqViewActive = true;
+
+  setLoading(true, "Loading chapters for AI Audit...");
+  try {
+    await loadPyqIndex(false);
+    const items =
+      scopeType === "full"
+        ? pyqIndexCache.metas.filter(
+            (m) =>
+              m.type === "full" &&
+              (!scopeKey || scopeKey === "all" || String(m.examType || "").trim().toLowerCase() === String(scopeKey).trim().toLowerCase())
+          )
+        : pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === scopeKey);
+
+    if (!items.length) {
+      showToast("Audit karne ke liye koi uploaded chapter/set nahi mila.", "warn");
+      return;
+    }
+
+    const defaultLimit = items.length <= 12 ? items.length : 10;
+    const selectedIds = {};
+    items.forEach((m, idx) => {
+      selectedIds[m.id] = idx < defaultLimit;
+    });
+
+    pyqAuditState = {
+      scopeType,
+      scopeKey,
+      chapters: items,
+      selectedIds,
+      lang: "Hindi",
+      modelPref: "smart",
+      fillMissingExp: true,
+      running: false,
+      abortRequested: false,
+      scannedDone: false,
+      scannedChaptersCount: 0,
+      scannedQsCount: 0,
+      totalTargetQs: 0,
+      usedModel: "",
+      // Map of pyqId -> cloned questions[] fetched during scan (for missing exp updates & saving)
+      loadedBanks: {},
+      // Map of pyqId -> count of missing explanations filled automatically
+      expFilledByChapter: {},
+      // Array of mismatch items: { uid, pyqId, chapterTitle, qIndex, qId, text, options, oldCorrect, aiCorrect, aiExp, chosenAction }
+      // chosenAction: 'ai' | 'keep' | 'A' | 'B' | 'C' | 'D'
+      mismatches: []
+    };
+
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderPyqBulkAuditScreen();
+  } finally {
+    setLoading(false);
+  }
+}
+
+function exitPyqBulkAudit() {
+  if (pyqAuditState && pyqAuditState.running) {
+    if (!confirm("AI Audit abhi chal raha hai. Kya ise rok kar bahar nikalna hai?")) return;
+    pyqAuditState.abortRequested = true;
+  }
+  const st = pyqAuditState;
+  pyqAuditState = null;
+  if (st && st.scopeType === "full") openPyqFullMocksView(st.scopeKey || "all");
+  else if (st && st.scopeKey) openPyqSubjectView(st.scopeKey);
+  else switchTab("history");
+}
+
+function toggleAuditChapterCheck(pyqId, checked) {
+  if (!pyqAuditState || pyqAuditState.running) return;
+  pyqAuditState.selectedIds[pyqId] = Boolean(checked);
+  updatePyqAuditSelectionHeader();
+}
+
+function toggleAllAuditChapters(selectAll) {
+  if (!pyqAuditState || pyqAuditState.running) return;
+  pyqAuditState.chapters.forEach((m) => {
+    pyqAuditState.selectedIds[m.id] = Boolean(selectAll);
+  });
+  renderPyqBulkAuditScreen();
+}
+
+function updatePyqAuditSelectionHeader() {
+  if (!pyqAuditState) return;
+  const picked = pyqAuditState.chapters.filter((m) => pyqAuditState.selectedIds[m.id]);
+  const totalQs = picked.reduce((s, m) => s + (m.totalQ || 0), 0);
+  const btn = document.getElementById("btn-audit-start");
+  if (btn) {
+    btn.textContent = `🚀 Start Blind AI Audit (${picked.length} Ch • ${totalQs} Qs)`;
+    btn.disabled = picked.length === 0;
+  }
+  const cntEl = document.getElementById("audit-sel-summary");
+  if (cntEl) cntEl.textContent = `${picked.length}/${pyqAuditState.chapters.length} Selected (${totalQs} Qs)`;
+}
+
+function setAuditMismatchAction(uidVal, action) {
+  if (!pyqAuditState) return;
+  const item = pyqAuditState.mismatches.find((x) => x.uid === uidVal);
+  if (!item) return;
+  item.chosenAction = action;
+  haptic(10);
+  renderPyqBulkAuditScreen();
+}
+
+function setAllAuditMismatchesAction(action) {
+  if (!pyqAuditState) return;
+  pyqAuditState.mismatches.forEach((x) => {
+    x.chosenAction = action;
+  });
+  haptic(12);
+  renderPyqBulkAuditScreen();
+}
+
+function renderPyqBulkAuditScreen() {
+  const st = pyqAuditState;
+  if (!st) return switchTab("history");
+
+  const pickedChapters = st.chapters.filter((m) => st.selectedIds[m.id]);
+  const pickedQs = pickedChapters.reduce((s, m) => s + (m.totalQ || 0), 0);
+  const scopeTitle = st.scopeType === "full" ? (st.scopeKey && st.scopeKey !== "all" ? st.scopeKey : "PYQ Full Mocks") : st.scopeKey;
+
+  const activeFixesCount = st.mismatches.filter((x) => x.chosenAction !== "keep").length;
+  const totalExpFilled = Object.values(st.expFilledByChapter || {}).reduce((a, b) => a + b, 0);
+
+  // Chapter picker card (collapsed neatly once mismatches are shown)
+  const pickerHtml = !st.running
+    ? `<div class="card anim-in" style="padding:13px;">
+         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+           <div>
+             <strong style="font-size:13.5px;">1. Chapters Chuno (Blind Check Ke Liye)</strong>
+             <div id="audit-sel-summary" class="muted" style="font-size:11.5px;">${pickedChapters.length}/${st.chapters.length} Selected (${pickedQs} Qs)</div>
+           </div>
+           <div style="display:flex;gap:5px;">
+             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAllAuditChapters(true)">All</button>
+             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAllAuditChapters(false)">None</button>
+           </div>
+         </div>
+
+         <div class="bulk-preview-list" style="max-height:190px;margin-bottom:10px;">
+           ${st.chapters
+             .map((m, i) => {
+               const on = Boolean(st.selectedIds[m.id]);
+               return `
+                 <label class="ai-q-check-item ${on ? "selected" : ""}" style="padding:7px 9px;margin-bottom:5px;">
+                   <input type="checkbox" ${on ? "checked" : ""} onchange="toggleAuditChapterCheck('${m.id}', this.checked)" />
+                   <div style="flex:1;min-width:0;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                     <span style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${i + 1}. ${esc(m.title)}</span>
+                     <span class="muted" style="font-size:11px;flex-shrink:0;"><b>${m.totalQ || 0} Qs</b></span>
+                   </div>
+                 </label>`;
+             })
+             .join("")}
+         </div>
+
+         <div class="grid-2" style="margin-bottom:8px;">
+           <select id="audit-lang" style="padding:7px 10px;font-size:12.5px;" onchange="if(pyqAuditState) pyqAuditState.lang=this.value;">
+             <option value="Hindi" ${st.lang === "Hindi" ? "selected" : ""}>Hindi (Devanagari)</option>
+             <option value="English" ${st.lang === "English" ? "selected" : ""}>English (Pure)</option>
+             <option value="Same as question" ${st.lang === "Same as question" ? "selected" : ""}>Same as Question</option>
+           </select>
+           <select id="audit-model" style="padding:7px 10px;font-size:12.5px;" onchange="if(pyqAuditState) pyqAuditState.modelPref=this.value;">
+             <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Backup ON)</option>
+             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen</option>
+           </select>
+         </div>
+
+         <label class="single-opt-check" style="margin-bottom:10px;">
+           <input type="checkbox" id="audit-fill-exp" ${st.fillMissingExp ? "checked" : ""} onchange="if(pyqAuditState) pyqAuditState.fillMissingExp=this.checked;" />
+           <span>Jis question me explanation nahi hai, usme AI ki 2-line explanation bhi saath me bhar do</span>
+         </label>
+
+         <button type="button" id="btn-audit-start" class="btn btn-ai-magic btn-full" ${pickedChapters.length === 0 ? "disabled" : ""} onclick="runPyqBulkAuditScan()">
+           🚀 Start Blind AI Audit (${pickedChapters.length} Ch • ${pickedQs} Qs)
+         </button>
+       </div>`
+    : "";
+
+  // Live running progress card
+  const runningHtml = st.running
+    ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#a5b4fc;padding:14px;">
+         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+           <strong style="font-size:14px;color:#312e81;">🛡️ Blind AI Audit Chal Raha Hai...</strong>
+           <button type="button" class="btn btn-sm btn-danger-outline" onclick="stopPyqBulkAuditEarly()">⏹ Stop & Review</button>
+         </div>
+         <div class="mastery-bar-track" style="height:8px;margin-bottom:8px;">
+           <div id="audit-prog-bar" class="mastery-bar-fill" style="width:4%;background:linear-gradient(90deg,#4f46e5,#06b6d4);"></div>
+         </div>
+         <div id="audit-live-banner" class="chip" style="width:100%;text-align:center;">⏳ Shuru ho raha hai...</div>
+       </div>`
+    : "";
+
+  // Results / Mismatch Review Panel
+  let resultsHtml = "";
+  if (!st.running && (st.scannedDone || st.mismatches.length > 0 || totalExpFilled > 0)) {
+    const affectedChapSet = new Set(st.mismatches.filter((x) => x.chosenAction !== "keep").map((x) => x.pyqId));
+    const saveBtnLabel =
+      activeFixesCount > 0 && totalExpFilled > 0 && st.fillMissingExp
+        ? `☁️ ${activeFixesCount} Answer Fixes + ${totalExpFilled} Exp Cloud Par Save Karo`
+        : activeFixesCount > 0
+        ? `☁️ ${activeFixesCount} Answer Fixes (${affectedChapSet.size} Ch) Cloud Par Save Karo`
+        : totalExpFilled > 0 && st.fillMissingExp
+        ? `☁️ ${totalExpFilled} Nayi Explanations Cloud Par Save Karo`
+        : "";
+
+    if (!st.mismatches.length) {
+      resultsHtml = `
+        <div class="card anim-in" style="border-color:#6ee7b7;background:#ecfdf5;padding:15px;">
+          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! Koi Galat Answer Nahi Mila</h3>
+          <div class="muted" style="font-size:12.5px;color:#047857;margin-top:4px;">
+            Total <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters) blind-check hue${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
+            ${totalExpFilled > 0 && st.fillMissingExp ? `<br/>✨ <b>${totalExpFilled}</b> missing explanations ready hain save karne ke liye.` : ""}
+          </div>
+          ${
+            saveBtnLabel
+              ? `<div id="audit-save-status" class="hidden" style="margin-top:8px;"></div>
+                 <button type="button" id="btn-audit-save" class="btn btn-success btn-full" style="margin-top:10px;" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>`
+              : ""
+          }
+        </div>`;
+    } else {
+      const cards = st.mismatches
+        .map((mm, i) => {
+          const isKeep = mm.chosenAction === "keep";
+          const targetOpt = mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
+          const optsHtml = ["A", "B", "C", "D"]
+            .map((k) => {
+              const isOld = k === mm.oldCorrect;
+              const isAi = k === mm.aiCorrect;
+              const isManualSel = !isKeep && k === targetOpt && !isAi;
+              const bg = isAi ? "#ecfdf5" : isManualSel ? "#eef2ff" : isOld ? "#ffe4e6" : "#fff";
+              const bd = isAi ? "#6ee7b7" : isManualSel ? "#818cf8" : isOld ? "#fda4af" : "var(--border)";
+              const lbl = isAi
+                ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>`
+                : isOld
+                ? ` <b style="color:var(--danger);">(Purana ❌)</b>`
+                : "";
+              return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(mm.options[k])}${lbl}</div>`;
+            })
+            .join("");
+
+          return `
+            <div class="card perf-card" style="padding:12px;margin-bottom:9px;border:1.5px solid ${isKeep ? "var(--border)" : "#fda4af"};background:${isKeep ? "#f8fafc" : "#fff"};opacity:${isKeep ? "0.75" : "1"};">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                  <span class="q-num-badge" style="background:#ffe4e6;color:#be123c;">#${i + 1}</span>
+                  <span class="badge badge-completed">${esc(mm.chapterTitle)} • Q${mm.qIndex + 1}</span>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <span class="badge" style="background:var(--danger-bg);color:var(--danger);">Old: ${mm.oldCorrect}</span>
+                  <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>
+                </div>
+              </div>
+              <div style="font-size:13.5px;font-weight:700;line-height:1.45;margin-bottom:8px;white-space:pre-wrap;">${esc(mm.text)}</div>
+              ${optsHtml}
+              ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
+              <div class="btn-row" style="margin-top:8px;align-items:center;">
+                <button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
+                  ${mm.chosenAction === "ai" ? "✓ Selected: " : ""}AI Wala (${mm.aiCorrect})
+                </button>
+                <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${mm.uid}', 'keep')">
+                  ${isKeep ? "✓ " : ""}Purana (${mm.oldCorrect}) Rakho
+                </button>
+                <select style="width:auto;padding:6px 8px;font-size:12px;border-radius:10px;" onchange="setAuditMismatchAction('${mm.uid}', this.value)">
+                  <option value="ai" ${mm.chosenAction === "ai" ? "selected" : ""}>Fix: ${mm.aiCorrect}</option>
+                  ${["A", "B", "C", "D"]
+                    .filter((k) => k !== mm.aiCorrect && k !== mm.oldCorrect)
+                    .map((k) => `<option value="${k}" ${mm.chosenAction === k ? "selected" : ""}>Manual: ${k}</option>`)
+                    .join("")}
+                  <option value="keep" ${isKeep ? "selected" : ""}>Skip (${mm.oldCorrect})</option>
+                </select>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      resultsHtml = `
+        <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <div>
+              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Galat / Mismatched Answers Mile!</strong>
+              <div class="muted" style="font-size:11.5px;color:#9f1239;">
+                Scanned: ${st.scannedQsCount} Qs (${st.scannedChaptersCount} Ch)${st.usedModel ? ` • ${esc(st.usedModel)}` : ""}
+              </div>
+            </div>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="btn btn-sm btn-outline" style="padding:4px 8px;font-size:11.5px;" onclick="setAllAuditMismatchesAction('ai')">All AI ✓</button>
+              <button type="button" class="btn btn-sm btn-outline" style="padding:4px 8px;font-size:11.5px;" onclick="setAllAuditMismatchesAction('keep')">Unselect</button>
+            </div>
+          </div>
+          <div id="audit-save-status" class="hidden" style="margin-bottom:8px;"></div>
+          ${
+            saveBtnLabel
+              ? `<button type="button" id="btn-audit-save" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>`
+              : `<div class="muted" style="font-size:12px;">Kisi mismatch par "AI Wala" select karo save karne ke liye.</div>`
+          }
+        </div>
+        ${cards}
+        ${
+          saveBtnLabel
+            ? `<div class="card" style="background:#ecfdf5;border-color:#6ee7b7;padding:12px;">
+                 <button type="button" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>
+               </div>`
+            : ""
+        }`;
+    }
+  }
+
+  document.getElementById("main-view").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button class="btn btn-sm btn-outline" onclick="exitPyqBulkAudit()">&larr; Back</button>
+      <span class="ai-status-pill ai-ready">⚡ 4 Hydrogen Blind Audit</span>
+    </div>
+
+    <div class="card hero-result-card anim-in" style="padding:15px;">
+      <h3 style="font-size:16.5px;">🛡️ ${esc(scopeTitle)} — Bulk Answer Audit</h3>
+      <div class="hero-sub">Already uploaded chapters ka automatic blind check • Sirf galat answers highlight honge</div>
+    </div>
+
+    ${runningHtml}
+    ${resultsHtml}
+    ${pickerHtml}
+  `;
+}
+
+function stopPyqBulkAuditEarly() {
+  if (!pyqAuditState || !pyqAuditState.running) return;
+  pyqAuditState.abortRequested = true;
+  showToast("Current batch complete hote hi ruk jayega aur ab tak ke results dikhenge.");
+}
+
+async function runPyqBulkAuditScan() {
+  const st = pyqAuditState;
+  if (!st || st.running) return;
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("Pehle PYQ Studio → Photo AI me ⚙️ Gemini API Key save karo!", "warn");
+    return;
+  }
+
+  const picked = st.chapters.filter((m) => st.selectedIds[m.id]);
+  if (!picked.length) {
+    showToast("Kam se kam 1 chapter select karo!", "warn");
+    return;
+  }
+
+  st.running = true;
+  st.abortRequested = false;
+  st.scannedDone = false;
+  st.scannedChaptersCount = 0;
+  st.scannedQsCount = 0;
+  st.totalTargetQs = picked.reduce((s, m) => s + (m.totalQ || 0), 0);
+  st.loadedBanks = {};
+  st.expFilledByChapter = {};
+  st.mismatches = [];
+
+  renderPyqBulkAuditScreen();
+
+  const startedMs = Date.now();
+  let statusText = "⏳ Chapters cloud se load ho rahe hain...";
+  const updateBanner = () => {
+    const sec = Math.floor((Date.now() - startedMs) / 1000);
+    const el = document.getElementById("audit-live-banner");
+    if (el) el.textContent = `${statusText} (${sec}s)`;
+    const bar = document.getElementById("audit-prog-bar");
+    if (bar && st.totalTargetQs > 0) {
+      const pct = Math.max(4, Math.min(100, Math.round((st.scannedQsCount / st.totalTargetQs) * 100)));
+      bar.style.width = `${pct}%`;
+    }
+  };
+  updateBanner();
+  const liveClock = setInterval(updateBanner, 1000);
+
+  const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
+  const batchSize = 20;
+  let globalBatchCounter = 0;
+
+  try {
+    for (let cIdx = 0; cIdx < picked.length; cIdx++) {
+      if (!pyqAuditState || st.abortRequested) break;
+      const meta = picked[cIdx];
+      statusText = `📥 Loading Ch ${cIdx + 1}/${picked.length}: ${meta.title}...`;
+      updateBanner();
+
+      const origQs = await fetchPyqQuestions(meta.id, false);
+      if (!origQs.length) continue;
+
+      // Clone questions for safe local mutation before explicit cloud save
+      const clonedQs = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
+      st.loadedBanks[meta.id] = clonedQs;
+
+      const totalBatches = Math.ceil(clonedQs.length / batchSize);
+      for (let b = 0; b < totalBatches; b++) {
+        if (!pyqAuditState || st.abortRequested) break;
+        const startIdx = b * batchSize;
+        const sliceQs = clonedQs.slice(startIdx, startIdx + batchSize);
+        const batchItems = sliceQs.map((q, pos) => ({ idx: startIdx + pos, q }));
+        const usrPrompt = buildPyqBlindVerifyUserPrompt(batchItems);
+
+        const resObj = await callGeminiTextJsonBatch(
+          apiKeys,
+          sysPrompt,
+          usrPrompt,
+          st.modelPref,
+          (model, tag) => {
+            statusText = `🛡️ Ch ${cIdx + 1}/${picked.length} (${meta.title.slice(0, 18)}) • ${model} (${tag}) • ${st.scannedQsCount}/${st.totalTargetQs} Qs • 🚨 ${st.mismatches.length}`;
+            updateBanner();
+          },
+          globalBatchCounter++
+        );
+
+        st.usedModel = resObj.usedModel || st.usedModel;
+
+        resObj.items.forEach((item, pos) => {
+          let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
+          if (isNaN(idxNum) && pos < batchItems.length) idxNum = batchItems[pos].idx;
+          if (isNaN(idxNum) || !clonedQs[idxNum]) return;
+
+          const q = clonedQs[idxNum];
+          const aiAns = String(item.correct || item.answer || item.ans || "")
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-D]/g, "")
+            .slice(0, 1);
+          const expText = String(item.explanation || item.trick || item.exp || "").trim();
+
+          st.scannedQsCount++;
+
+          if (["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct) {
+            st.mismatches.push({
+              uid: `${meta.id}_${idxNum}`,
+              pyqId: meta.id,
+              chapterTitle: meta.title,
+              qIndex: idxNum,
+              qId: q.id,
+              text: q.text,
+              options: q.options,
+              oldCorrect: q.correct,
+              aiCorrect: aiAns,
+              aiExp: expText,
+              chosenAction: "ai"
+            });
+          } else if (st.fillMissingExp && expText && (!q.explanation || !q.explanation.trim())) {
+            q.explanation = expText;
+            st.expFilledByChapter[meta.id] = (st.expFilledByChapter[meta.id] || 0) + 1;
+          }
+        });
+
+        updateBanner();
+        if (b < totalBatches - 1 || cIdx < picked.length - 1) {
+          const gapMs = apiKeys.length > 1 ? 250 : 800;
+          await new Promise((r) => setTimeout(r, gapMs));
+        }
+      }
+
+      if (!st.abortRequested) st.scannedChaptersCount++;
+    }
+
+    st.scannedDone = true;
+    const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+    haptic(25);
+    if (st.mismatches.length > 0) {
+      showToast(`🚨 Audit Complete (${totalSec}s): ${st.mismatches.length} galat answers mile! Review karke Save dabao.`, "warn");
+    } else {
+      showToast(`✅ Audit Complete (${totalSec}s): Sabhi ${st.scannedQsCount} answers bilkul sahi hain!`, "success");
+    }
+  } catch (err) {
+    console.error(err);
+    st.scannedDone = st.scannedQsCount > 0;
+    showToast(
+      st.mismatches.length > 0
+        ? `Audit ruk gaya par ab tak ${st.mismatches.length} mismatches safe hain — pehle inhe save kar lo.`
+        : err.message || "AI Audit me network/limit issue aaya.",
+      "warn"
+    );
+  } finally {
+    clearInterval(liveClock);
+    if (pyqAuditState) {
+      pyqAuditState.running = false;
+      renderPyqBulkAuditScreen();
+    }
+  }
+}
+
+async function savePyqBulkAuditFixes() {
+  const st = pyqAuditState;
+  if (!st || st.running) return;
+
+  const dirtyIds = new Set();
+  const activeFixes = st.mismatches.filter((x) => x.chosenAction !== "keep");
+
+  activeFixes.forEach((mm) => {
+    const bank = st.loadedBanks[mm.pyqId];
+    if (!bank || !bank[mm.qIndex]) return;
+    const newAns = mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
+    if (["A", "B", "C", "D"].includes(newAns)) {
+      bank[mm.qIndex].correct = newAns;
+      if (mm.aiExp && (mm.chosenAction === "ai" || !bank[mm.qIndex].explanation)) {
+        bank[mm.qIndex].explanation = mm.aiExp;
+      }
+      dirtyIds.add(mm.pyqId);
+    }
+  });
+
+  if (st.fillMissingExp) {
+    Object.entries(st.expFilledByChapter || {}).forEach(([pid, cnt]) => {
+      if (cnt > 0 && st.loadedBanks[pid]) dirtyIds.add(pid);
+    });
+  }
+
+  const idsToSave = Array.from(dirtyIds);
+  if (!idsToSave.length) {
+    showToast("Save karne ke liye koi change select nahi hai.", "warn");
+    return;
+  }
+
+  const btn = document.getElementById("btn-audit-save");
+  const statusEl = document.getElementById("audit-save-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.classList.remove("hidden");
+
+  let savedChapters = 0;
+  try {
+    for (let i = 0; i < idsToSave.length; i++) {
+      const pid = idsToSave[i];
+      const meta = pyqIndexCache.metas.find((m) => m.id === pid);
+      const bank = st.loadedBanks[pid];
+      if (!meta || !bank) continue;
+
+      if (statusEl) {
+        statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Saving Chapter ${i + 1}/${idsToSave.length}: <b>${esc(meta.title)}</b>...</div>`;
+      }
+
+      const updatedMeta = { ...meta, totalQ: bank.length, updatedAt: Date.now() };
+      await savePyqToCloud(updatedMeta, bank);
+      savedChapters++;
+    }
+
+    // Remove saved mismatches & reset filled exp counters
+    const savedSet = new Set(idsToSave);
+    st.mismatches = st.mismatches.filter((x) => x.chosenAction === "keep" || !savedSet.has(x.pyqId));
+    idsToSave.forEach((pid) => {
+      delete st.expFilledByChapter[pid];
+    });
+
+    haptic(28);
+    showToast(`🔥 ${activeFixes.length} Answer Fixes (${savedChapters} Chapters) Cloud Par Save Ho Gaye!`, "success");
+    renderPyqBulkAuditScreen();
+  } catch (err) {
+    console.error(err);
+    if (statusEl) {
+      statusEl.innerHTML = `<div class="bulk-error-box">Save ${savedChapters}/${idsToSave.length} par ruk gaya. Internet check karke dobara dabao.</div>`;
+    }
+    if (btn) btn.disabled = false;
+    showToast("Cloud save me error aaya!", "warn");
   }
 }
