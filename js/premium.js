@@ -1104,9 +1104,7 @@ let aiSelectedFiles = [];
 let aiGeneratedPool = [];
 let aiCachedKeyRaw = null;
 let aiMode = "generate"; // 'generate' (Lucent/Notes) | 'extract' (PYQ Book)
-let aiLiveModelsCache = { key: "", tier1: [], tier2: [] };
-let aiLastGoodMainModel = "";
-let aiModelCooldown = {};
+// Model cache & per-(model,key) cooldowns managed by js/ai-engine.js
 
 async function getSharedAiKeyRaw() {
   if (aiCachedKeyRaw) return aiCachedKeyRaw;
@@ -1151,9 +1149,11 @@ async function saveSharedAiKey(rawKey) {
       });
       localStorage.setItem("cbt_gemini_key", cleanValue);
       aiCachedKeyRaw = cleanValue;
-      aiLiveModelsCache = { key: "", tier1: [], tier2: [] };
+      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [] };
       aiLastGoodMainModel = "";
       aiModelCooldown = {};
+      if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+      if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
       showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
       return true;
     } catch (cloudErr) {
@@ -1218,9 +1218,9 @@ async function openAiPhotoQuizModal() {
 
      <label class="ai-upload-zone" for="ai-file-input">
        <div style="font-size:22px;margin-bottom:3px;">📷</div>
-       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book ya Notes ke 1–4 Pages Chuno</div>
-       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera se khincho ya Gallery se select karo</div>
-       <input type="file" id="ai-file-input" accept="image/*" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
+       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book / Notes ke 1–4 Pages ya PDF Chuno</div>
+       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF file select karo</div>
+       <input type="file" id="ai-file-input" accept="image/*,application/pdf" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
      </label>
      <div id="ai-thumb-grid" class="ai-thumb-grid"></div>
 
@@ -1357,6 +1357,7 @@ function removeAiFile(idx) {
 
 function createSmallThumbDataUrl(file, maxDim = 200, quality = 0.62) {
   if (!file) return Promise.resolve("");
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name || "")) return Promise.resolve("__PDF__");
   if (file._thumbUrl) return Promise.resolve(file._thumbUrl);
   return new Promise((resolve) => {
     const objUrl = URL.createObjectURL(file);
@@ -1411,7 +1412,7 @@ async function renderAiThumbnails() {
       const src = urls[idx];
       return `
         <div class="ai-thumb-item">
-          ${src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
+          ${src === "__PDF__" ? `<div style="color:#fde68a;font-size:11px;font-weight:800;padding:10px 4px;text-align:center;word-break:break-word;">📄 PDF<br/>${esc((f.name||"").slice(0,12))}</div>` : src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
           <span class="ai-thumb-num">P${idx + 1}</span>
           <button type="button" class="ai-thumb-del" onclick="removeAiFile(${idx})">&times;</button>
         </div>`;
@@ -1615,253 +1616,7 @@ Return ONLY a valid JSON array with exact keys:
   return { systemPrompt, userPrompt };
 }
 
-async function getLiveGeminiModels(apiKey) {
-  if (aiLiveModelsCache.key === apiKey && (aiLiveModelsCache.tier1.length || aiLiveModelsCache.tier2.length)) {
-    return aiLiveModelsCache;
-  }
-
-  const fallback = {
-    key: apiKey,
-    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"],
-    tier2: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
-  };
-
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
-    if (!res.ok) return fallback;
-    const data = await res.json();
-    const rawModels = Array.isArray(data.models) ? data.models : [];
-
-    const usable = rawModels
-      .filter((m) => {
-        const name = (m.name || "").replace(/^models\//, "");
-        const methods = m.supportedGenerationMethods || [];
-        if (!methods.includes("generateContent")) return false;
-        if (!name.startsWith("gemini-")) return false;
-        if (!name.includes("hydrogen") && !name.includes("flash")) return false;
-        if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano)/i.test(name)) {
-          return false;
-        }
-        if (/^gemini-(1\.|2\.0)/i.test(name)) return false;
-        return true;
-      })
-      .map((m) => (m.name || "").replace(/^models\//, ""));
-
-    if (!usable.length) return fallback;
-
-    const unique = Array.from(new Set(usable));
-
-    // Tier 1: Gemini 4 Hydrogen #1, then 3.8-flash, 2.5-flash (NO lite)
-    const tier1 = unique
-      .filter((n) => !n.includes("lite"))
-      .sort((a, b) => {
-        const rank = (x) => {
-          let s = 0;
-          if (x === "gemini-4-hydrogen") s += 200;
-          else if (x.includes("4-hydrogen") || x.includes("4.0-hydrogen")) s += 190;
-          else if (x.includes("hydrogen")) s += 180;
-          else if (x === "gemini-3.8-flash") s += 150;
-          else if (x === "gemini-2.5-flash") s += 148;
-          else if (x.includes("3.8-flash")) s += 140;
-          else if (x.includes("2.5-flash")) s += 135;
-          else if (x.includes("3.6-flash")) s += 130;
-          else s += 100;
-          if (x.includes("preview") || x.includes("exp")) s -= 10;
-          return s;
-        };
-        return rank(b) - rank(a);
-      })
-      .slice(0, 3);
-
-    // Tier 2: Backup Flash-Lite Models (sirf jab Tier 1 bilkul down ho)
-    const tier2 = unique
-      .filter((n) => n.includes("lite"))
-      .sort((a, b) => {
-        const rank = (x) => (x.includes("3.5") ? 120 : x.includes("2.5") ? 115 : 100) - (x.includes("preview") ? 8 : 0);
-        return rank(b) - rank(a);
-      })
-      .slice(0, 2);
-
-    aiLiveModelsCache = {
-      key: apiKey,
-      tier1: tier1.length ? tier1 : fallback.tier1,
-      tier2: tier2.length ? tier2 : fallback.tier2
-    };
-    return aiLiveModelsCache;
-  } catch (_) {
-    return fallback;
-  }
-}
-
-async function callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, onModelSwitch) {
-  const { tier1, tier2 } = await getLiveGeminiModels(apiKeys[0]);
-  const now = Date.now();
-
-  const mainOrdered = [];
-  if (aiLastGoodMainModel && tier1.includes(aiLastGoodMainModel)) {
-    mainOrdered.push(aiLastGoodMainModel);
-  }
-  tier1.forEach((m) => {
-    if (!mainOrdered.includes(m)) mainOrdered.push(m);
-  });
-
-  const healthyMain = mainOrdered.filter((m) => !(aiModelCooldown[m] && aiModelCooldown[m] > now));
-  const cooledMain = mainOrdered.filter((m) => aiModelCooldown[m] && aiModelCooldown[m] > now);
-  const mainTryOrder = [...healthyMain, ...cooledMain];
-
-  const waitWithCountdown = async (totalSec, reasonLabel, nextModel) => {
-    const secs = Math.max(2, Math.round(totalSec));
-    for (let left = secs; left > 0; left--) {
-      if (typeof onModelSwitch === "function") {
-        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me auto-retry`);
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  };
-
-  let saw429 = false;
-  let saw503 = false;
-  let suggestedWaitSec = 0;
-
-  const tryModelsPass = async (modelList, passTag) => {
-    for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
-      const model = modelList[mIdx];
-      const isLite = model.includes("lite");
-
-      for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
-        const apiKey = apiKeys[kIdx];
-        if (typeof onModelSwitch === "function") {
-          const keyNote = apiKeys.length > 1 ? ` Key ${kIdx + 1}` : "";
-          onModelSwitch(model, `${isLite ? "Backup Lite" : passTag}${keyNote}`);
-        }
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-        try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const res = await fetch(url, {
-            method: "POST",
-            signal: controller.signal,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              system_instruction: { parts: [{ text: systemPrompt }] },
-              contents: [
-                {
-                  parts: [
-                    ...imageParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
-                    { text: userPrompt }
-                  ]
-                }
-              ],
-              generationConfig: {
-                temperature: 0.55,
-                maxOutputTokens: 16384,
-                responseMimeType: "application/json"
-              }
-            })
-          });
-
-          clearTimeout(timeoutId);
-
-          if (res.ok) {
-            const json = await res.json();
-            const parts =
-              json &&
-              json.candidates &&
-              json.candidates[0] &&
-              json.candidates[0].content &&
-              json.candidates[0].content.parts
-                ? json.candidates[0].content.parts
-                : [];
-            const outText = parts
-              .filter((p) => !p.thought)
-              .map((p) => p.text || "")
-              .join("\n");
-
-            const parsed = extractJsonArrayFromAiText(outText);
-            if (parsed.length > 0) {
-              if (!isLite) {
-                aiLastGoodMainModel = model;
-                delete aiModelCooldown[model];
-              }
-              return { questions: parsed, usedModel: model };
-            }
-            break;
-          }
-
-          const errData = await res.json().catch(() => ({}));
-          const rawMsg = (errData.error && errData.error.message) || "";
-
-          if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
-            if (kIdx < apiKeys.length - 1) continue;
-            throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
-          }
-
-          if (res.status === 429) {
-            saw429 = true;
-            const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
-            if (mWait) {
-              const secVal = Math.ceil(parseFloat(mWait[1]));
-              if (secVal > 0 && (suggestedWaitSec === 0 || secVal < suggestedWaitSec)) {
-                suggestedWaitSec = secVal;
-              }
-            }
-            if (kIdx < apiKeys.length - 1) continue; // Dusre dost ki key turant try karo
-            aiModelCooldown[model] = Date.now() + 25000;
-            break;
-          }
-
-          if (res.status === 503 || res.status === 500 || res.status === 404) {
-            if (res.status === 503) saw503 = true;
-            aiModelCooldown[model] = Date.now() + 25000;
-            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
-            break;
-          }
-        } catch (err) {
-          clearTimeout(timeoutId);
-          if (err && err.message && err.message.includes("API Key")) throw err;
-          break;
-        }
-      }
-    }
-    return null;
-  };
-
-  // Round 1: Sabhi Tier-1 models (2.5 / 3.8 Flash) turant try karo
-  let result = await tryModelsPass(mainTryOrder, "Main AI");
-  if (result) return result;
-
-  // Round 2: Smart cool-down wait (429 limit ya 503 spike ke hisaab se) phir auto-retry
-  const wait1 = saw429
-    ? Math.min(25, Math.max(10, (suggestedWaitSec || 12) + 1))
-    : 8;
-  await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic spike cool-down", mainTryOrder[0]);
-  result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Retry");
-  if (result) return result;
-
-  // Round 3: Strict me ek aakhiri 12s auto-retry; Auto me Lite backup
-  if (modelPref === "strict") {
-    await waitWithCountdown(12, "⏳ Final 4 Hydrogen retry", mainTryOrder[0]);
-    result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
-    if (result) return result;
-  } else if (tier2.length) {
-    result = await tryModelsPass(tier2, "Backup Lite");
-    if (result) return result;
-  }
-
-  if (saw429 && !saw503) {
-    throw new Error("1-minute Free API limit poori ho gayi thi. 20s baad try karo, ya ⚙️ API Key me 1–2 aur doston ki free keys comma (,) laga kar add kar do.");
-  }
-  if (saw503 || saw429) {
-    throw new Error(
-      modelPref === "strict"
-        ? "4 Hydrogen / Tier-1 server par abhi heavy traffic hai. 20s baad retry karo ya 'Auto' mode chuno."
-        : "Google Free AI abhi busy hai. 20s baad retry karo ya neeche '⚡ Gemini App (Pro) Import' use karo."
-    );
-  }
-  throw new Error("AI response nahi mila. Internet check karo ya neeche '⚡ Gemini App (Pro) Import' use karo.");
-}
+// getLiveGeminiModels & callGeminiVisionBatch are provided by js/ai-engine.js
 
 function buildSmartBatches(total) {
   if (total <= 25) return [total];
@@ -1912,7 +1667,7 @@ async function runAiPhotoGeneration() {
   const liveClock = setInterval(updateLiveBanner, 1000);
 
   try {
-    const imageParts = await Promise.all(aiSelectedFiles.map((f) => compressImageForAi(f)));
+    const imageParts = typeof prepareMediaPartsForAi === "function" ? await prepareMediaPartsForAi(aiSelectedFiles) : await Promise.all(aiSelectedFiles.map((f) => compressImageForAi(f)));
 
     if (aiMode === "extract") {
       const langRule = buildLanguageDirective(lang);
@@ -2368,9 +2123,9 @@ async function openPersonalQuizCreator() {
 
        <label class="ai-upload-zone" for="pq-file-in">
          <div style="font-size:21px;margin-bottom:2px;">📷</div>
-         <div style="font-weight:800;font-size:13px;color:var(--navy);">Aaj Padhe Hue 1–4 Pages Chuno</div>
-         <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera ya Gallery se select karo</div>
-         <input type="file" id="pq-file-in" accept="image/*" multiple class="hidden" onchange="handlePqFilesPicked(this)" />
+         <div style="font-weight:800;font-size:13px;color:var(--navy);">Aaj Padhe Hue 1–4 Pages ya PDF Chuno</div>
+         <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF select karo</div>
+         <input type="file" id="pq-file-in" accept="image/*,application/pdf" multiple class="hidden" onchange="handlePqFilesPicked(this)" />
        </label>
        <div id="pq-thumb-grid" class="ai-thumb-grid"></div>
 
@@ -2511,7 +2266,7 @@ async function renderPqThumbs() {
       const src = urls[idx];
       return `
         <div class="ai-thumb-item">
-          ${src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
+          ${src === "__PDF__" ? `<div style="color:#fde68a;font-size:11px;font-weight:800;padding:10px 4px;text-align:center;word-break:break-word;">📄 PDF<br/>${esc((f.name||"").slice(0,12))}</div>` : src ? `<img src="${src}" alt="Page ${idx + 1}" decoding="async" />` : `<div style="color:#fff;font-size:11px;padding:12px;text-align:center;">Page ${idx + 1}</div>`}
           <span class="ai-thumb-num">P${idx + 1}</span>
           <button type="button" class="ai-thumb-del" onclick="removePqFile(${idx})">&times;</button>
         </div>`;
@@ -2649,7 +2404,7 @@ async function runPersonalAiQuizGen() {
   const clock = setInterval(updateBanner, 1000);
 
   try {
-    const imageParts = await Promise.all(pqFiles.map((f) => compressImageForAi(f)));
+    const imageParts = typeof prepareMediaPartsForAi === "function" ? await prepareMediaPartsForAi(pqFiles) : await Promise.all(pqFiles.map((f) => compressImageForAi(f)));
     let collected = [];
 
     if (pqCreatorMode === "extract") {
