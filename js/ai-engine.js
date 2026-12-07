@@ -20,6 +20,7 @@ let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
 let aiNoThinkCfgModels = {};     // model -> true if thinkingConfig rejected
 let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
+let aiNoSearchModels = {};       // model -> true if google_search tool rejected
 
 /* =========================================================
    1. STRICT JSON SCHEMAS (OPENAPI / GEMINI STRUCTURED OUTPUT)
@@ -58,7 +59,7 @@ const CBT_AI_SCHEMAS = {
       properties: {
         idx: { type: "INTEGER" },
         analysis: { type: "STRING" },
-        status: { type: "STRING", enum: ["ok", "bad_question", "bad_options", "outdated"] },
+        status: { type: "STRING", enum: ["ok", "bad_question", "bad_options", "outdated", "verify_web"] },
         correct: { type: "STRING", enum: ["A", "B", "C", "D", ""] },
         whyWrong: { type: "STRING" },
         explanation: { type: "STRING" }
@@ -285,6 +286,7 @@ async function cbtCallGeminiUnified({
   userPrompt,
   modelPref = "smart",
   useJudgeTier = false,
+  useGoogleSearch = false,
   responseSchema = null,
   thinkingBudget = 1024,
   temperature = 0.15,
@@ -332,7 +334,7 @@ async function cbtCallGeminiUnified({
   let suggestedWaitSec = 0;
   const attemptLogs = [];
 
-  const sendRequest = async (model, apiKey, useThinkCap, useSchema) => {
+  const sendRequest = async (model, apiKey, useThinkCap, useSchema, useSearch) => {
     const genCfg = {
       temperature,
       maxOutputTokens,
@@ -350,6 +352,15 @@ async function cbtCallGeminiUnified({
       { text: userPrompt }
     ];
 
+    const bodyPayload = {
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ parts: reqParts }],
+      generationConfig: genCfg
+    };
+    if (useSearch && !aiNoSearchModels[model]) {
+      bodyPayload.tools = [{ google_search: {} }];
+    }
+
     const controller = new AbortController();
     const tId = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -358,11 +369,7 @@ async function cbtCallGeminiUnified({
         method: "POST",
         signal: controller.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ parts: reqParts }],
-          generationConfig: genCfg
-        })
+        body: JSON.stringify(bodyPayload)
       });
       clearTimeout(tId);
       return res;
@@ -390,19 +397,32 @@ async function cbtCallGeminiUnified({
         }
 
         try {
-          let res = await sendRequest(model, apiKey, true, true);
+          const wantSearch = Boolean(useGoogleSearch && !aiNoSearchModels[model]);
+          let res = await sendRequest(model, apiKey, true, true, wantSearch);
 
-          // Auto-recover if model rejects thinkingConfig or responseSchema with 400
+          // Auto-recover if model rejects thinkingConfig, schema+search combo, or google_search with 400
           if (!res.ok && res.status === 400) {
             const chkErr = await res.clone().json().catch(() => ({}));
             const chkMsg = (chkErr.error && chkErr.error.message) || "";
             if (/think|budget/i.test(chkMsg) && !aiNoThinkCfgModels[model]) {
               aiNoThinkCfgModels[model] = true;
-              res = await sendRequest(model, apiKey, false, true);
+              res = await sendRequest(model, apiKey, false, true, wantSearch);
             }
-            if (!res.ok && res.status === 400 && /schema|property|enum/i.test(chkMsg) && !aiNoSchemaModels[model]) {
+            if (!res.ok && res.status === 400 && wantSearch) {
+              const chkErr2 = await res.clone().json().catch(() => ({}));
+              const chkMsg2 = (chkErr2.error && chkErr2.error.message) || "";
+              // Try keeping Google Search ON without responseSchema first
+              if (/schema|mime|json|tool|controlled/i.test(chkMsg2)) {
+                res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false, true);
+              }
+              // If Google Search itself is unsupported on this model/key, gracefully fall back to offline Judge
+              if (!res.ok && (res.status === 400 || res.status === 403)) {
+                aiNoSearchModels[model] = true;
+                res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], !aiNoSchemaModels[model], false);
+              }
+            } else if (!res.ok && res.status === 400 && /schema|property|enum/i.test(chkMsg) && !aiNoSchemaModels[model]) {
               aiNoSchemaModels[model] = true;
-              res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false);
+              res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false, wantSearch);
             }
           }
 
@@ -412,6 +432,20 @@ async function cbtCallGeminiUnified({
             const finReason = (cand && cand.finishReason) || "";
             if (finReason === "MAX_TOKENS") sawMaxTokens = true;
 
+            const rawChunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+            const seenUris = new Set();
+            const groundingSources = [];
+            rawChunks.forEach((ch) => {
+              const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
+              if (!uri || seenUris.has(uri)) return;
+              seenUris.add(uri);
+              groundingSources.push({
+                title: String((ch.web && ch.web.title) || "Google Source").trim(),
+                uri
+              });
+            });
+            const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
+
             const parts = (cand && cand.content && cand.content.parts) || [];
             const nonThoughtText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n").trim();
             const rawOut = nonThoughtText || parts.map((p) => p.text || "").join("\n").trim();
@@ -420,7 +454,7 @@ async function cbtCallGeminiUnified({
             if (items.length > 0 || rawOut === "[]") {
               if (!isLite && !useJudgeTier) aiLastGoodMainModel = model;
               delete aiModelKeyCooldown[pk];
-              return { items, rawOut, usedModel: model, finishReason: finReason };
+              return { items, rawOut, usedModel: model, finishReason: finReason, groundingSources: groundingSources.slice(0, 6), webSearchQueries };
             }
 
             attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
@@ -859,6 +893,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     userPrompt,
     modelPref: modelPref || "smart",
     useJudgeTier: Boolean(opts.useJudgeTier),
+    useGoogleSearch: Boolean(opts.useGoogleSearch),
     responseSchema: opts.responseSchema || null,
     thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 1024,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
@@ -867,5 +902,107 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     keyStartOffset,
     onModelSwitch
   });
-  return { items: res.items, usedModel: res.usedModel, finishReason: res.finishReason };
+  return {
+    items: res.items,
+    usedModel: res.usedModel,
+    finishReason: res.finishReason,
+    groundingSources: res.groundingSources || [],
+    webSearchQueries: res.webSearchQueries || []
+  };
+}
+
+/* =========================================================
+   9. ANTI-GUESS RANDOMIZER (BALANCED A/B/C/D + QUESTION ORDER)
+   - Stops AI's B/C answer bias & top-to-bottom page sequence
+   - Protects "All/None of the above" & "Both A and B" options
+   - Guarantees even A/B/C/D spread with zero 3-in-a-row streaks
+========================================================= */
+function cbtHasLetterRefOption(opts) {
+  const vals = [opts.A, opts.B, opts.C, opts.D].map((v) => String(v || ""));
+  return vals.some((v) =>
+    /(?:\bboth\s*\(?[a-d]\)?|\beither\s*\(?[a-d]\)?|\bneither\s*\(?[a-d]\)?|\boption\s*[a-d]\b|\b[a-d]\s*(?:and|&|or)\s*[a-d]\b|[a-d]\s*(?:और|तथा|एवं|या)\s*[a-d]|उपर्युक्त\s*दोनों|उपरोक्त\s*दोनों)/i.test(v)
+  );
+}
+
+function cbtIsFixedTailOption(val) {
+  return /(?:all of the above|none of the above|all of these|none of these|उपर्युक्त\s*सभी|उपरोक्त\s*सभी|इनमें\s*से\s*कोई\s*नहीं|उपरोक्त\s*में\s*से\s*कोई\s*नहीं|उपर्युक्त\s*में\s*से\s*कोई\s*नहीं|इनमें\s*से\s*सभी)/i.test(
+    String(val || "")
+  );
+}
+
+function cbtFisherYates(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function cbtBuildBalancedKeys(count) {
+  const keys = ["A", "B", "C", "D"];
+  const pool = [];
+  while (pool.length < count) {
+    pool.push(...cbtFisherYates(keys));
+  }
+  const result = pool.slice(0, count);
+  // Prevent 3 identical answer letters in a row
+  for (let i = 2; i < result.length; i++) {
+    if (result[i] === result[i - 1] && result[i] === result[i - 2]) {
+      const alt = keys.find((k) => k !== result[i] && k !== result[i + 1]);
+      if (alt) result[i] = alt;
+    }
+  }
+  return result;
+}
+
+function cbtRandomizeGeneratedQuiz(questions, opts = {}) {
+  if (!Array.isArray(questions) || !questions.length) return questions;
+  const shuffleOrder = opts.shuffleOrder !== false;
+  const balanceOptions = opts.balanceOptions !== false;
+
+  // 1. Shuffle question order so Q1..Q25 don't follow top-to-bottom book sequence
+  const list = shuffleOrder ? cbtFisherYates(questions) : questions.slice();
+  if (!balanceOptions) return list;
+
+  // 2. Balanced A/B/C/D option placement
+  const targetKeys = cbtBuildBalancedKeys(list.length);
+  const allKeys = ["A", "B", "C", "D"];
+
+  return list.map((q, idx) => {
+    if (!q || !q.options || !allKeys.includes(q.correct)) return q;
+    const o = q.options;
+    if (cbtHasLetterRefOption(o)) return q; // Keep "Both A and B" intact
+
+    const tailFixedD = cbtIsFixedTailOption(o.D);
+    if (tailFixedD && q.correct === "D") {
+      // Keep D fixed as "All/None of the above", shuffle A/B/C among themselves
+      const abc = cbtFisherYates([o.A, o.B, o.C]);
+      return { ...q, options: { A: abc[0], B: abc[1], C: abc[2], D: o.D }, correct: "D" };
+    }
+
+    const movableKeys = tailFixedD ? ["A", "B", "C"] : ["A", "B", "C", "D"];
+    let desiredKey = targetKeys[idx];
+    if (!movableKeys.includes(desiredKey)) {
+      desiredKey = movableKeys[Math.floor(Math.random() * movableKeys.length)];
+    }
+
+    const correctText = o[q.correct];
+    const wrongTexts = cbtFisherYates(
+      movableKeys.filter((k) => k !== q.correct).map((k) => o[k])
+    );
+
+    const nextOpts = tailFixedD ? { D: o.D } : {};
+    let wPtr = 0;
+    movableKeys.forEach((k) => {
+      if (k === desiredKey) nextOpts[k] = correctText;
+      else nextOpts[k] = wrongTexts[wPtr++];
+    });
+
+    return {
+      ...q,
+      options: { A: nextOpts.A, B: nextOpts.B, C: nextOpts.C, D: nextOpts.D },
+      correct: desiredKey
+    };
+  });
 }
