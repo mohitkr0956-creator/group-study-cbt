@@ -3473,9 +3473,14 @@ function renderPyqStatsWidget(containerId) {
 /* =========================================================
    9. 1-CLICK AI EXPLANATION ENGINE (SAME 3-KEY + LIVE TIMER)
 ========================================================= */
-async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0) {
+let pyqNoThinkCfgModels = {}; // Auto-learns if a model rejects thinkingConfig
+
+async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0, opts = {}) {
   const { tier1, tier2 } = await getLiveGeminiModels(apiKeys[0]);
   const now = Date.now();
+  const thinkBudget = typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 1024;
+  const maxOut = opts.maxOutputTokens || 32768;
+  const timeoutMs = opts.timeoutMs || 55000;
 
   const mainOrdered = [];
   if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel && tier1.includes(aiLastGoodMainModel)) {
@@ -3490,32 +3495,51 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   const cooledMain = mainOrdered.filter((m) => cooldownMap[m] && cooldownMap[m] > now);
   const mainTryOrder = [...healthyMain, ...cooledMain];
 
-  // Rotate starting key across batches (Batch 1 -> Key 1, Batch 2 -> Key 2, Batch 3 -> Key 3) for maximum speed!
+  // Rotate starting key across batches (Batch 1 -> Key 1, Batch 2 -> Key 2, Batch 3 -> Key 3)
   const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
+
+  const unwrapArray = (val) => {
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === "object") {
+      const arrVal = Object.values(val).find((v) => Array.isArray(v) && v.length > 0);
+      if (arrVal) return arrVal;
+      if (val.idx !== undefined || val.correct !== undefined || val.verdict !== undefined || val.explanation !== undefined) {
+        return [val];
+      }
+    }
+    return [];
+  };
 
   const parseExpArray = (rawText) => {
     const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
-    let parsed = null;
+    if (!cleaned) return [];
     try {
-      parsed = JSON.parse(cleaned);
-    } catch (_) {
-      const s = cleaned.indexOf("[");
-      const e = cleaned.lastIndexOf("]");
-      if (s !== -1 && e > s) {
-        try { parsed = JSON.parse(cleaned.slice(s, e + 1)); } catch (__) {}
-      }
-      if (!parsed && typeof recoverPartialJsonObjects === "function") {
-        parsed = recoverPartialJsonObjects(cleaned);
-      }
+      const parsed = JSON.parse(cleaned);
+      const unwrapped = unwrapArray(parsed);
+      if (unwrapped.length) return unwrapped;
+    } catch (_) {}
+
+    const s = cleaned.indexOf("[");
+    const e = cleaned.lastIndexOf("]");
+    if (s !== -1 && e > s) {
+      try {
+        const parsed = JSON.parse(cleaned.slice(s, e + 1));
+        const unwrapped = unwrapArray(parsed);
+        if (unwrapped.length) return unwrapped;
+      } catch (__) {}
     }
-    return Array.isArray(parsed) ? parsed : [];
+    if (typeof recoverPartialJsonObjects === "function") {
+      const rec = recoverPartialJsonObjects(cleaned);
+      if (Array.isArray(rec) && rec.length) return rec;
+    }
+    return [];
   };
 
   const waitWithCountdown = async (totalSec, reasonLabel, nextModel) => {
     const secs = Math.max(2, Math.round(totalSec));
     for (let left = secs; left > 0; left--) {
       if (typeof onModelSwitch === "function") {
-        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me auto-retry`);
+        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me retry`);
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -3523,7 +3547,41 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
 
   let saw429 = false;
   let saw503 = false;
+  let sawTimeout = false;
   let suggestedWaitSec = 0;
+  const attemptLogs = [];
+
+  const sendRequest = async (model, apiKey, useThinkCap) => {
+    const genCfg = {
+      temperature: 0.1,
+      maxOutputTokens: maxOut,
+      responseMimeType: "application/json"
+    };
+    if (useThinkCap && thinkBudget > 0 && !pyqNoThinkCfgModels[model]) {
+      genCfg.thinkingConfig = { thinkingBudget: thinkBudget };
+    }
+
+    const controller = new AbortController();
+    const tId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ parts: [{ text: userPrompt }] }],
+          generationConfig: genCfg
+        })
+      });
+      clearTimeout(tId);
+      return res;
+    } catch (err) {
+      clearTimeout(tId);
+      throw err;
+    }
+  };
 
   const tryModelsPass = async (modelList, passTag) => {
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
@@ -3538,31 +3596,27 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
           onModelSwitch(model, `${isLite ? "Backup Lite" : passTag}${keyNote}`);
         }
 
-        const controller = new AbortController();
-        const tId = setTimeout(() => controller.abort(), 90000);
         try {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          const res = await fetch(url, {
-            method: "POST",
-            signal: controller.signal,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              system_instruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ parts: [{ text: userPrompt }] }],
-              generationConfig: {
-                temperature: 0.1,
-                maxOutputTokens: 16384,
-                responseMimeType: "application/json"
-              }
-            })
-          });
-          clearTimeout(tId);
+          let res = await sendRequest(model, apiKey, true);
+
+          // Agar koi model thinkingConfig reject kare (HTTP 400), bina thinkingConfig ke turant retry karo
+          if (!res.ok && res.status === 400 && !pyqNoThinkCfgModels[model]) {
+            const chkErr = await res.clone().json().catch(() => ({}));
+            const chkMsg = (chkErr.error && chkErr.error.message) || "";
+            if (/think|budget|config/i.test(chkMsg)) {
+              pyqNoThinkCfgModels[model] = true;
+              res = await sendRequest(model, apiKey, false);
+            }
+          }
 
           if (res.ok) {
             const json = await res.json();
-            const parts = (json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts) || [];
-            const outText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n");
-            const arr = parseExpArray(outText);
+            const cand = json.candidates && json.candidates[0];
+            const parts = (cand && cand.content && cand.content.parts) || [];
+            const nonThoughtText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n").trim();
+            const fallbackText = nonThoughtText || parts.map((p) => p.text || "").join("\n").trim();
+            const arr = parseExpArray(fallbackText);
+
             if (arr.length > 0) {
               if (!isLite && typeof aiLastGoodMainModel !== "undefined") {
                 aiLastGoodMainModel = model;
@@ -3570,6 +3624,10 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
               }
               return { items: arr, usedModel: model };
             }
+
+            const finReason = (cand && cand.finishReason) || "EMPTY";
+            attemptLogs.push(`${model}: Empty JSON (${finReason})`);
+            cooldownMap[model] = Date.now() + 20000;
             break;
           }
 
@@ -3577,12 +3635,14 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
           const rawMsg = (errData.error && errData.error.message) || "";
 
           if (res.status === 403 || (res.status === 400 && /api[\s_-]?key/i.test(rawMsg))) {
+            attemptLogs.push(`${model} K${kIdx + 1}: Invalid Key`);
             if (pos < keyOrder.length - 1) continue;
             throw new Error("API Key galat ya restricted hai. ⚙️ API Key check karo.");
           }
 
           if (res.status === 429) {
             saw429 = true;
+            attemptLogs.push(`${model} K${kIdx + 1}: 429 Limit`);
             const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
             if (mWait) {
               const secVal = Math.ceil(parseFloat(mWait[1]));
@@ -3590,22 +3650,32 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
                 suggestedWaitSec = secVal;
               }
             }
-            if (pos < keyOrder.length - 1) continue; // Agli key turant try karo
+            if (pos < keyOrder.length - 1) continue;
             cooldownMap[model] = Date.now() + 25000;
             break;
           }
 
-          if (res.status === 503 || res.status === 500 || res.status === 404) {
+          attemptLogs.push(`${model}: HTTP ${res.status}${rawMsg ? ` (${rawMsg.slice(0, 45)})` : ""}`);
+          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
             if (res.status === 503) saw503 = true;
-            cooldownMap[model] = Date.now() + 25000;
+            cooldownMap[model] = Date.now() + 30000;
             if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel === model) {
               aiLastGoodMainModel = "";
             }
             break;
           }
         } catch (err) {
-          clearTimeout(tId);
           if (err && err.message && err.message.includes("API Key")) throw err;
+          if (err && err.name === "AbortError") {
+            sawTimeout = true;
+            attemptLogs.push(`${model}: Timeout (${Math.round(timeoutMs / 1000)}s)`);
+            cooldownMap[model] = Date.now() + 40000;
+            if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel === model) {
+              aiLastGoodMainModel = "";
+            }
+          } else {
+            attemptLogs.push(`${model}: ${(err && err.message) || "Network error"}`);
+          }
           break;
         }
       }
@@ -3613,32 +3683,37 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     return null;
   };
 
-  // Round 1: Sabhi Tier-1 models (3.8 / 2.5 Flash) + Multi-Key turant try karo
-  let result = await tryModelsPass(mainTryOrder, "Main AI");
+  // Round 1: Sabhi Tier-1 models (4 Hydrogen -> 3.8 -> 2.5 Flash) turant try karo
+  let result = await tryModelsPass(mainTryOrder, "Tier-1 AI");
   if (result) return result;
 
-  // Round 2: Smart cool-down wait phir auto-retry
-  const wait1 = saw429
-    ? Math.min(25, Math.max(8, (suggestedWaitSec || 10) + 1))
-    : 6;
-  await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic spike cool-down", mainTryOrder[0]);
-  result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Retry");
-  if (result) return result;
+  // Round 2: Sirf 429 ya 503 par chhota wait karke 1 smart retry (timeout par 200s waste mat karo!)
+  if (saw429 || saw503) {
+    const wait1 = saw429
+      ? Math.min(18, Math.max(6, (suggestedWaitSec || 8) + 1))
+      : 5;
+    await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic cool-down", mainTryOrder[0]);
+    const retryModels = mainTryOrder.filter((m) => !attemptLogs.some((lg) => lg.startsWith(`${m}: Timeout`)));
+    if (retryModels.length) {
+      result = await tryModelsPass(retryModels.slice(0, 2), "Tier-1 Retry");
+      if (result) return result;
+    }
+  }
 
-  // Round 3: Strict me ek aakhiri retry; Auto me Lite backup
-  if (modelPref === "strict") {
-    await waitWithCountdown(10, "⏳ Final 4 Hydrogen retry", mainTryOrder[0]);
-    result = await tryModelsPass(mainTryOrder.slice(0, 2), "Main AI Final");
-    if (result) return result;
-  } else if (tier2.length) {
+  // Round 3: Auto mode me Lite backup
+  if (modelPref !== "strict" && tier2.length) {
     result = await tryModelsPass(tier2, "Backup Lite");
     if (result) return result;
   }
 
+  const diagTail = attemptLogs.length ? ` [${attemptLogs.slice(-3).join(" | ")}]` : "";
   if (saw429 && !saw503) {
-    throw new Error("1-minute Free API limit poori ho gayi thi. 15s baad bache hue questions par phir click karo.");
+    throw new Error(`Free API 1-min limit full ho gayi.${diagTail} 20s baad try karo.`);
   }
-  throw new Error("AI abhi busy hai. 15s baad dobara try karo.");
+  if (sawTimeout) {
+    throw new Error(`Model response slow/timeout ho gaya.${diagTail} 'Auto' mode ya 1-2 chapters select karke try karo.`);
+  }
+  throw new Error(`AI respond nahi kar paya.${diagTail}`);
 }
 
 function buildPyqBlindVerifyPrompts(lang) {
@@ -3674,7 +3749,7 @@ function buildPyqBlindVerifyUserPrompt(items) {
     .join("\n");
 
   return `Read each MCQ carefully word-by-word (watch for NOT / नहीं / गलत).
-First write a concise 1-line factual "analysis", then set "status" ("ok" | "bad_question" | "bad_options" | "outdated"), then "correct" ("A"|"B"|"C"|"D" or "" if bad_question/bad_options), and a crisp 2-line student-friendly "explanation" (20–40 words: proof + 1 extra exam fact; if bad_question/bad_options, state clearly what is wrong and what the real answer is).
+First write a super-short factual "analysis" (max 12 words), then set "status" ("ok" | "bad_question" | "bad_options" | "outdated"), then "correct" ("A"|"B"|"C"|"D" or "" if bad_question/bad_options), and a crisp 2-line student-friendly "explanation" (20–40 words: proof + 1 extra exam fact; if bad_question/bad_options, state clearly what is wrong and what the real answer is).
 
 Questions:
 ${payloadText}
@@ -3944,7 +4019,7 @@ async function generateMissingPyqExplanations(mode = "all") {
   const liveClock = setInterval(updateLiveBanner, 1000);
 
   const { sysPrompt } = buildPyqBlindVerifyPrompts(lang);
-  const batchSize = 20;
+  const batchSize = 10;
   const totalBatches = Math.ceil(targetIndices.length / batchSize);
   let checkedTotal = 0;
   let expAddedTotal = 0;
@@ -3968,7 +4043,8 @@ async function generateMissingPyqExplanations(mode = "all") {
           statusText = `🛡️ Pass 1/2 (${model} ${tag})${bTag} • ${checkedTotal}/${targetIndices.length} checked...`;
           updateLiveBanner();
         },
-        b
+        b,
+        { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 55000 }
       );
 
       lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -4040,7 +4116,8 @@ async function generateMissingPyqExplanations(mode = "all") {
               statusText = `⚖️ Pass 2/2 Strict Judge (${model} ${tag}) • ${jb * judgeBatchSize + 1}–${Math.min(suspects.length, (jb + 1) * judgeBatchSize)}/${suspects.length} suspects...`;
               updateLiveBanner();
             },
-            jb
+            jb,
+            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 55000 }
           );
 
           jRes.items.forEach((jItem, pos) => {
@@ -4193,6 +4270,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       loadedBanks: {},
       expFilledByChapter: {},
       dirtyEditedChapters: {}, // pyqId -> true (when admin edits/deletes Q directly or rewrites exp)
+      lastError: "",
       mismatches: []
     };
 
@@ -4634,6 +4712,7 @@ function renderPyqBulkAuditScreen() {
     </div>
 
     ${runningHtml}
+    ${!st.running && st.lastError ? `<div class="bulk-error-box anim-in" style="margin-bottom:12px;"><b>⚠️ Error Details:</b> ${esc(st.lastError)}</div>` : ""}
     ${resultsHtml}
     ${pickerHtml}
   `;
@@ -4672,6 +4751,7 @@ async function runPyqBulkAuditScan() {
   st.loadedBanks = {};
   st.expFilledByChapter = {};
   st.dirtyEditedChapters = {};
+  st.lastError = "";
   st.mismatches = [];
 
   renderPyqBulkAuditScreen();
@@ -4691,7 +4771,7 @@ async function runPyqBulkAuditScan() {
   const liveClock = setInterval(updateBanner, 1000);
 
   const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
-  const batchSize = 20;
+  const batchSize = 10;
   let globalBatchCounter = 0;
   const pass1Suspects = [];
 
@@ -4726,7 +4806,8 @@ async function runPyqBulkAuditScan() {
             statusText = `🛡️ Pass 1/2: Ch ${cIdx + 1}/${picked.length} (${meta.title.slice(0, 16)}) • ${model} (${tag}) • ${st.scannedQsCount}/${st.totalTargetQs} Qs`;
             updateBanner();
           },
-          globalBatchCounter++
+          globalBatchCounter++,
+          { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 55000 }
         );
 
         st.usedModel = resObj.usedModel || st.usedModel;
@@ -4802,7 +4883,8 @@ async function runPyqBulkAuditScan() {
               statusText = `⚖️ Pass 2/2 Strict Judge (${model} ${tag}) • Re-checking ${jb * judgeBatchSize + 1}–${Math.min(pass1Suspects.length, (jb + 1) * judgeBatchSize)}/${pass1Suspects.length} suspects...`;
               updateBanner();
             },
-            globalBatchCounter++
+            globalBatchCounter++,
+            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 55000 }
           );
 
           jRes.items.forEach((jItem, pos) => {
@@ -4901,11 +4983,12 @@ async function runPyqBulkAuditScan() {
     }
   } catch (err) {
     console.error(err);
+    st.lastError = (err && err.message) || "AI Audit me network/limit issue aaya.";
     st.scannedDone = st.scannedQsCount > 0;
     showToast(
       st.mismatches.length > 0
         ? `Audit ruk gaya par ab tak ${st.mismatches.length} verified issues safe hain.`
-        : err.message || "AI Audit me network/limit issue aaya.",
+        : st.lastError,
       "warn"
     );
   } finally {
