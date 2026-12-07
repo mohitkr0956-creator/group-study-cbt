@@ -3544,15 +3544,17 @@ function buildPyqBlindVerifyPrompts(lang) {
 
   const sysPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert and strict question-paper auditor.
 ${langRule}
-CRITICAL ACCURACY RULES:
-1. READ EVERY SINGLE WORD carefully before answering — especially negative words like "नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "incorrect", "apart from", exact years, articles, units, and qualifiers.
-2. Think step-by-step through the verified NCERT / Lucent / Standard Static GK / Science fact FIRST in the "analysis" field (20–35 words) BEFORE choosing "status" and "correct".
-3. DETECT BROKEN QUESTIONS & OPTIONS:
-   - "ok": Question is valid and exactly ONE option (A/B/C/D) is factually right.
-   - "bad_question": Question text itself is incomplete, garbled, has a critical printing typo, or is factually wrong/nonsensical. Explain clearly in "whyWrong".
-   - "bad_options": NONE of the 4 options contains the real answer, OR 2+ options are equally correct/duplicate. Explain clearly in "whyWrong" and state the real answer.
-   - "outdated": Time-sensitive current-affairs question without a specific year whose answer has changed. Explain in "whyWrong".
-   - "verify_web": Use this for ANY Current Affairs question (2023–2026 appointments, awards, sports winners, indices, budgets, schemes) OR any tricky date/number/article you are NOT 100% certain about — Pass 2 will verify it LIVE on Google Search instead of guessing!
+ZERO-FALSE-ALARM AUDIT RULES (INNOCENT UNTIL 100% PROVEN WRONG):
+1. These are official Indian exam PYQs (SSC / RRB / Lucent / NCERT) where 95%+ of SavedAns are ALREADY CORRECT. Your #1 job is ZERO FALSE ALARMS!
+2. READ EVERY WORD carefully — especially negative words ("नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "सिवाय"), exact years, units, and qualifiers.
+3. Think step-by-step in "analysis" (20–35 words) BEFORE choosing "status", "correct", and "confidence" (0–100).
+4. CHOOSE STATUS STRICTLY:
+   - "ok": SavedAns is CORRECT (or acceptable as standard in SSC/RRB/Lucent exams). If there is ANY minor wording quirk or textbook ambiguity where SavedAns is reasonably defensible, ALWAYS set "status": "ok" and "correct" equal to SavedAns!
+   - "bad_question": ONLY if the question text is clearly broken/incomplete/nonsensical (confidence >= 92). Explain in "whyWrong".
+   - "bad_options": ONLY if NONE of A/B/C/D has the true answer or 2 options are literally identical (confidence >= 92). Explain in "whyWrong".
+   - "outdated": ONLY if a current-affairs question has no year and its answer has definitely changed (confidence >= 92).
+   - "verify_web": Use for ANY recent Current Affairs (2023–2026 awards, appointments, sports, indices, schemes, budgets) OR if you strongly suspect SavedAns might be wrong and want Pass 2 to verify it LIVE on Google Search!
+5. ONLY return a different "correct" option than SavedAns if you are 95–100% undeniably certain (confidence >= 90) with a solid mathematical/factual proof.
 4. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \text{}, \times, \theta, or \frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
 Return ONLY a valid JSON array matching the schema.`;
 
@@ -3564,7 +3566,7 @@ function buildPyqBlindVerifyUserPrompt(items) {
     .map(({ idx, q }) => {
       const o = q.options || {};
       const qTxt = String(q.text || "").replace(/\n/g, " \\n ");
-      return `idx:${idx} | Q: ${qTxt} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}`;
+      return `idx:${idx} | Q: ${qTxt} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""} | SavedAns: ${q.correct}`;
     })
     .join("\n");
 
@@ -3616,8 +3618,9 @@ YOUR MISSION: You have LIVE Google Search enabled! ALWAYS search Google to fact-
 STRICT JUDGING RULES:
 1. Re-read the question word-by-word from scratch — check carefully for "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय".
 2. Verify against NCERT, Lucent GK, and official Indian exam answer-key standards inside "reasoning" BEFORE picking "verdict".
-3. Choose ONE exact "verdict":
-   - "old_correct": Saved Key is ACTUALLY CORRECT (1st pass was a false alarm). Set "issueNote": "" and write a crisp 1–2 line "explanation" proving Saved Key.
+3. ZERO-FALSE-ALARM PRINCIPLE: Treat Saved Key as INNOCENT UNTIL 100% PROVEN WRONG! Set "confidence" (0–100). If Google Search or NCERT/Lucent does NOT prove with >= 90% certainty that Saved Key is undeniably wrong, ALWAYS choose "old_correct"!
+4. Choose ONE exact "verdict":
+   - "old_correct": Saved Key is CORRECT or acceptable in Indian SSC/RRB exams (1st pass was a false alarm or minor ambiguity). Set "issueNote": "" and write a crisp 1–2 line "explanation" proving Saved Key.
    - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write a crisp 1–2 line real solution in "explanation".
    - "bad_question": Question text itself is incomplete, has a printing error, or is factually wrong/unanswerable. Clearly explain WHY the question is wrong and how to fix it in "issueNote".
    - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY options are wrong and state the actual real answer in "issueNote".
@@ -3865,7 +3868,8 @@ async function reverifyStudioFlaggedOnly() {
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-          if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === q.correct)) {
+          const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
             delete q._aiMismatch;
             q._aiVerified = true;
             if (jExp && (!q.explanation || !q.explanation.trim())) q.explanation = jExp;
@@ -4039,9 +4043,10 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
 
           checkedTotal++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
 
           if (isFault || needsWeb || isMismatch) {
             suspects.push({
@@ -4107,7 +4112,8 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-              if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === q.correct)) {
+              const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
                 delete q._aiMismatch;
                 q._aiVerified = true;
                 if (mode === "audit_and_exp" && jExp && (!q.explanation || !q.explanation.trim())) {
@@ -4140,18 +4146,9 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                 q._aiVerified = true;
               }
             });
-          } catch (_) {
-            jChunk.forEach((sup) => {
-              const q = pyqStudio && pyqStudio.questions[sup.qIdx];
-              if (!q) return;
-              if (["bad_question", "bad_options", "outdated"].includes(sup.firstStatus)) {
-                q._aiMismatch = { issueType: sup.firstStatus, aiCorrect: "", aiExp: sup.firstExp, issueNote: sup.firstAnalysis };
-                confirmedIssues++;
-              } else if (sup.firstAiAns && sup.firstAiAns !== q.correct) {
-                q._aiMismatch = { issueType: "wrong_answer", aiCorrect: sup.firstAiAns, aiExp: sup.firstExp, issueNote: sup.firstAnalysis };
-                confirmedIssues++;
-              }
-            });
+          } catch (jErr) {
+            console.warn("Studio Pass-2 Judge skipped batch due to API limit:", jErr);
+            showToast("⚠️ Pass 2 Google Judge limit par ruk gaya — unverified guesses ko galat mark nahi kiya.", "warn");
           }
         }
       });
@@ -4510,7 +4507,8 @@ async function reverifyBulkAuditFlaggedOnly() {
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-          if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+          const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
             cleared++;
             const bank = st.loadedBanks[sup.pyqId];
             const qRef = bank && bank[sup.qIndex];
@@ -5074,9 +5072,10 @@ async function runPyqBulkAuditScan() {
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
 
           st.scannedQsCount++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
 
           if (isFault || needsWeb || isMismatch) {
             pass1Suspects.push({
@@ -5143,7 +5142,8 @@ async function runPyqBulkAuditScan() {
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-              if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+              const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
                 st.clearedFalseAlarms++;
                 const bank = st.loadedBanks[sup.pyqId];
                 const qRef = bank && bank[sup.qIndex];
@@ -5187,25 +5187,9 @@ async function runPyqBulkAuditScan() {
                 });
               }
             });
-          } catch (_) {
-            jChunk.forEach((sup) => {
-              const isF = ["bad_question", "bad_options", "outdated"].includes(sup.firstStatus);
-              st.mismatches.push({
-                uid: sup.uid,
-                pyqId: sup.pyqId,
-                chapterTitle: sup.chapterTitle,
-                qIndex: sup.qIndex,
-                qId: sup.qId,
-                text: sup.text,
-                options: sup.options,
-                oldCorrect: sup.oldCorrect,
-                issueType: isF ? sup.firstStatus : "wrong_answer",
-                issueNote: sup.firstAnalysis || "",
-                aiCorrect: isF ? "" : sup.firstAiAns,
-                aiExp: sup.firstExp,
-                chosenAction: isF ? "keep" : "ai"
-              });
-            });
+          } catch (jErr) {
+            console.warn("Bulk Pass-2 Judge skipped batch due to API limit:", jErr);
+            st.lastError = "Pass 2 (Google Judge) API limit par ruk gaya: " + ((jErr && jErr.message) || "429") + " — isliye kacche Pass-1 guesses ko galat nahi dikhaya gaya.";
           }
 
           progressPct = Math.min(99, 75 + Math.round((judgedSoFar / Math.max(1, pass1Suspects.length)) * 24));
@@ -5750,7 +5734,7 @@ async function verifySingleStudioQWithGoogle(qIdx) {
       firstAnalysis: "Admin requested live Google Search fact-check"
     };
     const { sysPrompt, usrPrompt } = buildPyqStrictJudgePrompts(pyqStudio.expLang || "Hindi", [sup]);
-    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, pyqStudio.expModelPref || "strict", null, 0, {
+    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, "smart", null, 0, {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
@@ -5768,12 +5752,13 @@ async function verifySingleStudioQWithGoogle(qIdx) {
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
 
-    if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === q.correct)) {
+    const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
       delete q._aiMismatch;
       q._aiVerified = true;
       if (jExp) q.explanation = jExp;
       haptic(18);
-      showToast(`🌐 Google Verified: Q#${qIdx + 1} ka Saved Answer (${q.correct}) 100% SAHI hai!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
+      showToast(`🌐 Google Verified (${jRes.usedModel || "AI"}): Q#${qIdx + 1} ka Saved Answer (${q.correct}) 100% SAHI hai!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp, sources };
       q._aiVerified = false;
@@ -5819,7 +5804,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
       firstAnalysis: mm.issueNote || mm.aiExp || "Admin requested live Google Search fact-check"
     };
     const { sysPrompt, usrPrompt } = buildPyqStrictJudgePrompts(st.lang || "Hindi", [sup]);
-    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref || "strict", null, 0, {
+    const jRes = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, "smart", null, 0, {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
@@ -5837,7 +5822,8 @@ async function verifySingleAuditQWithGoogle(uidVal) {
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
 
-    if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
+    const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+    if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
       const bank = st.loadedBanks[mm.pyqId];
       const qRef = bank && bank[mm.qIndex];
       if (qRef && jExp) {
@@ -5847,7 +5833,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
       st.mismatches.splice(mmIdx, 1);
       st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
       haptic(18);
-      showToast(`🌐 Google Verified: Q${mm.qIndex + 1} ka Purana Answer (${mm.oldCorrect}) SAHI tha — list se hata diya!`, "success");
+      showToast(`🌐 Google Verified (${jRes.usedModel || "AI"}): Q${mm.qIndex + 1} ka Purana Answer (${mm.oldCorrect}) SAHI tha — list se hata diya!`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       st.mismatches[mmIdx] = { ...mm, issueType: verdict, issueNote: jNote || jExp, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, sources, chosenAction: "keep" };
       haptic(18);
