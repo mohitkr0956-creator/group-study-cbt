@@ -2603,6 +2603,24 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                    : ""
                }
              </div>
+             <div style="margin-top:8px;">
+               <button type="button" class="btn btn-sm btn-outline btn-full" onclick="document.getElementById('ps-studio-pro-audit').classList.toggle('hidden')">
+                 ⚡ Free API 429 / Busy? Gemini App (Pro) Se 1-Click Audit Karo (Zero Limit)
+               </button>
+             </div>
+             <div id="ps-studio-pro-audit" class="ai-key-box hidden" style="margin-top:8px;margin-bottom:0;background:#fff;">
+               <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;color:var(--navy);">⚡ 100% Zero-Fail Pro App Audit</div>
+               <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
+                 1) Copy karo → 2) Gemini App me bhejo → 3) Reply JSON neeche paste karke <b>Load Audit</b> dabao (sirf galat sawal highlight honge!).
+               </p>
+               <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:7px;" onclick="copyStudioProAuditPrompt()">
+                 📋 Copy Audit Prompt + Sabhi ${pyqStudio.questions.length} Questions
+               </button>
+               <textarea id="ps-studio-pro-audit-in" style="min-height:80px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua Audit JSON yahan paste karo..."></textarea>
+               <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importStudioProAuditResult()">
+                 ✓ Load Audit Report & Highlight Mistakes
+               </button>
+             </div>
            </div>`
         : ""
     }
@@ -3480,7 +3498,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   const now = Date.now();
   const thinkBudget = typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 1024;
   const maxOut = opts.maxOutputTokens || 32768;
-  const timeoutMs = opts.timeoutMs || 55000;
+  const timeoutMs = opts.timeoutMs || 65000;
 
   const mainOrdered = [];
   if (typeof aiLastGoodMainModel !== "undefined" && aiLastGoodMainModel && tier1.includes(aiLastGoodMainModel)) {
@@ -3489,6 +3507,10 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   tier1.forEach((m) => {
     if (!mainOrdered.includes(m)) mainOrdered.push(m);
   });
+  // Ensure stable Tier-1 gemini-2.5-flash is ALWAYS available as a full-quality fallback (not Lite)
+  if (!mainOrdered.includes("gemini-2.5-flash")) {
+    mainOrdered.push("gemini-2.5-flash");
+  }
 
   const cooldownMap = typeof aiModelCooldown !== "undefined" ? aiModelCooldown : {};
   const healthyMain = mainOrdered.filter((m) => !(cooldownMap[m] && cooldownMap[m] > now));
@@ -3546,6 +3568,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   };
 
   let saw429 = false;
+  let sawMinute429 = false;
   let saw503 = false;
   let sawTimeout = false;
   let suggestedWaitSec = 0;
@@ -3642,16 +3665,18 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
 
           if (res.status === 429) {
             saw429 = true;
-            attemptLogs.push(`${model} K${kIdx + 1}: 429 Limit`);
+            const isDaily = /perday|daily|requestsperday|limit:\s*0/i.test(rawMsg);
+            if (!isDaily) sawMinute429 = true;
+            attemptLogs.push(`${model} K${kIdx + 1}: 429 ${isDaily ? "Daily" : "Limit"}`);
             const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
-            if (mWait) {
+            if (mWait && !isDaily) {
               const secVal = Math.ceil(parseFloat(mWait[1]));
               if (secVal > 0 && (suggestedWaitSec === 0 || secVal < suggestedWaitSec)) {
                 suggestedWaitSec = secVal;
               }
             }
             if (pos < keyOrder.length - 1) continue;
-            cooldownMap[model] = Date.now() + 25000;
+            cooldownMap[model] = Date.now() + (isDaily ? 300000 : 25000);
             break;
           }
 
@@ -3687,10 +3712,10 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   let result = await tryModelsPass(mainTryOrder, "Tier-1 AI");
   if (result) return result;
 
-  // Round 2: Sirf 429 ya 503 par chhota wait karke 1 smart retry (timeout par 200s waste mat karo!)
-  if (saw429 || saw503) {
-    const wait1 = saw429
-      ? Math.min(18, Math.max(6, (suggestedWaitSec || 8) + 1))
+  // Round 2: Sirf minute-429 ya 503 par chhota wait karke 1 smart retry (daily-limit ya timeout par time waste mat karo!)
+  if (sawMinute429 || saw503) {
+    const wait1 = sawMinute429
+      ? Math.min(15, Math.max(5, (suggestedWaitSec || 7) + 1))
       : 5;
     await waitWithCountdown(wait1, saw429 ? "⏳ Free limit cool-down" : "⏳ Traffic cool-down", mainTryOrder[0]);
     const retryModels = mainTryOrder.filter((m) => !attemptLogs.some((lg) => lg.startsWith(`${m}: Timeout`)));
@@ -4019,7 +4044,7 @@ async function generateMissingPyqExplanations(mode = "all") {
   const liveClock = setInterval(updateLiveBanner, 1000);
 
   const { sysPrompt } = buildPyqBlindVerifyPrompts(lang);
-  const batchSize = 10;
+  const batchSize = 20;
   const totalBatches = Math.ceil(targetIndices.length / batchSize);
   let checkedTotal = 0;
   let expAddedTotal = 0;
@@ -4044,7 +4069,7 @@ async function generateMissingPyqExplanations(mode = "all") {
           updateLiveBanner();
         },
         b,
-        { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 55000 }
+        { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 65000 }
       );
 
       lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -4117,7 +4142,7 @@ async function generateMissingPyqExplanations(mode = "all") {
               updateLiveBanner();
             },
             jb,
-            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 55000 }
+            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 65000 }
           );
 
           jRes.items.forEach((jItem, pos) => {
@@ -4271,6 +4296,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       expFilledByChapter: {},
       dirtyEditedChapters: {}, // pyqId -> true (when admin edits/deletes Q directly or rewrites exp)
       lastError: "",
+      proBoxOpen: false,
       mismatches: []
     };
 
@@ -4313,8 +4339,13 @@ function updatePyqAuditSelectionHeader() {
   const totalQs = picked.reduce((s, m) => s + (m.totalQ || 0), 0);
   const btn = document.getElementById("btn-audit-start");
   if (btn) {
-    btn.textContent = `🛡️ Start 2-Stage Strict Audit (${picked.length} Ch • ${totalQs} Qs)`;
+    btn.textContent = `🛡️ Start Free API Strict Audit (${picked.length} Ch • ${totalQs} Qs)`;
     btn.disabled = picked.length === 0;
+  }
+  const pBtn = document.getElementById("btn-audit-pro-copy");
+  if (pBtn) {
+    pBtn.textContent = `📋 Copy Audit Prompt (${picked.length} Ch • ${totalQs} Qs)`;
+    pBtn.disabled = picked.length === 0;
   }
   const cntEl = document.getElementById("audit-sel-summary");
   if (cntEl) cntEl.textContent = `${picked.length}/${pyqAuditState.chapters.length} Selected (${totalQs} Qs)`;
@@ -4527,8 +4558,29 @@ function renderPyqBulkAuditScreen() {
          </label>
 
          <button type="button" id="btn-audit-start" class="btn btn-ai-magic btn-full" ${pickedChapters.length === 0 ? "disabled" : ""} onclick="runPyqBulkAuditScan()">
-           🛡️ Start 2-Stage Strict Audit (${pickedChapters.length} Ch • ${pickedQs} Qs)
+           🛡️ Start Free API Strict Audit (${pickedChapters.length} Ch • ${pickedQs} Qs)
          </button>
+
+         <div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);">
+           <button type="button" class="btn btn-sm btn-primary btn-full" onclick="document.getElementById('audit-pro-box').classList.toggle('hidden')">
+             ⚡ Zero-Limit Pro App Audit (Gemini App → 1-Click Cloud Fix)
+           </button>
+           <div id="audit-pro-box" class="ai-key-box ${st.lastError || st.proBoxOpen ? "" : "hidden"}" style="margin-top:9px;margin-bottom:0;background:#f8fafc;">
+             <div style="font-size:12.5px;font-weight:800;color:var(--navy);margin-bottom:4px;">⚡ 100% Zero-Fail Audit (No 429 Limit • No Timeout)</div>
+             <p class="muted" style="font-size:11.5px;margin-bottom:8px;line-height:1.45;">
+               1) Upar 1–3 chapters tick karke <b>Copy Audit Prompt</b> dabao<br/>
+               2) <b>Gemini App</b> (4 Hydrogen Thinking / 4 Argon) me paste karke bhejo<br/>
+               3) Reply copy karke neeche paste karo → <b>Load Audit Report</b> → 1 click me Cloud par Save!
+             </p>
+             <button type="button" id="btn-audit-pro-copy" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" ${pickedChapters.length === 0 ? "disabled" : ""} onclick="copyBulkAuditProPrompt()">
+               📋 Copy Audit Prompt (${pickedChapters.length} Ch • ${pickedQs} Qs)
+             </button>
+             <textarea id="audit-pro-paste-in" style="min-height:88px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON reply yahan paste karo (e.g. [{&quot;c&quot;:0,&quot;q&quot;:4,...}] ya [])..."></textarea>
+             <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importBulkAuditProResult()">
+               ✓ Load Audit Report & Show Mistakes
+             </button>
+           </div>
+         </div>
        </div>`
     : "";
 
@@ -4771,7 +4823,7 @@ async function runPyqBulkAuditScan() {
   const liveClock = setInterval(updateBanner, 1000);
 
   const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
-  const batchSize = 10;
+  const batchSize = 20;
   let globalBatchCounter = 0;
   const pass1Suspects = [];
 
@@ -4807,7 +4859,7 @@ async function runPyqBulkAuditScan() {
             updateBanner();
           },
           globalBatchCounter++,
-          { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 55000 }
+          { thinkingBudget: 1024, maxOutputTokens: 24576, timeoutMs: 65000 }
         );
 
         st.usedModel = resObj.usedModel || st.usedModel;
@@ -4884,7 +4936,7 @@ async function runPyqBulkAuditScan() {
               updateBanner();
             },
             globalBatchCounter++,
-            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 55000 }
+            { thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 65000 }
           );
 
           jRes.items.forEach((jItem, pos) => {
@@ -5091,4 +5143,319 @@ async function savePyqBulkAuditFixes() {
     if (btn) btn.disabled = false;
     showToast("Cloud save me error aaya!", "warn");
   }
+}
+/* =========================================================
+   11. ZERO-LIMIT PRO APP AUDIT (GEMINI APP -> 1-CLICK CLOUD FIX)
+   - Works 100% even when Free API hits 429 or Timeout!
+   - Copies selected chapters + strict chief-examiner prompt
+   - Imports Gemini App's JSON directly into interactive Red/Amber
+     review cards -> 1-click Firestore Cloud Save!
+========================================================= */
+function buildProAppAuditPromptText(lang, chapterBlocks) {
+  const langRule =
+    lang === "English"
+      ? "Write all issueNote and explanation fields in crisp Indian competitive-exam English only."
+      : lang === "Hindi"
+      ? "Write all issueNote and explanation fields in pure, clear Hindi (Devanagari script) only."
+      : "Match the language of each question.";
+
+  const totalQs = chapterBlocks.reduce((s, b) => s + b.questions.length, 0);
+  const lines = [];
+  chapterBlocks.forEach((blk, cIdx) => {
+    lines.push(`=== CHAPTER c:${cIdx} (${blk.title}) ===`);
+    blk.questions.forEach((q, qIdx) => {
+      const o = q.options || {};
+      lines.push(
+        `[c:${cIdx},q:${qIdx}] Q: ${q.text} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""} | Saved:${q.correct}`
+      );
+    });
+  });
+
+  return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
+${langRule}
+
+TASK: Carefully audit ALL ${totalQs} MCQs below using verified NCERT, Lucent GK, and official Indian exam answer-key standards.
+STRICT RULES:
+1. Read EVERY word carefully — especially "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय". Zero false alarms!
+2. ONLY include a question in your JSON output if:
+   - "ai_correct": The Saved Key is DEFINITELY factually WRONG and one of A/B/C/D is 100% undeniably correct.
+   - "bad_question": The question text itself is broken, incomplete, or has a critical printing error.
+   - "bad_options": NONE of the 4 options contains the real answer, OR 2+ options are equally correct.
+   - "outdated": Time-sensitive current-affairs question without a specific year whose answer has changed.
+3. SKIP all questions where the Saved Key is already correct (do NOT include correct questions in the JSON!). If ALL questions are correct, return [].
+4. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O).
+
+Return ONLY a valid JSON array with exact keys:
+[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact flaw if broken/bad options else empty","explanation":"crisp 2-line proof + 1 extra exam fact"}]
+
+QUESTIONS TO AUDIT:
+${lines.join("\n")}`;
+}
+
+function parseProAuditJsonArray(rawText) {
+  const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
+  if (!cleaned) return null;
+  if (cleaned === "[]") return [];
+  try {
+    const p = JSON.parse(cleaned);
+    if (Array.isArray(p)) return p;
+    if (p && typeof p === "object") {
+      const arr = Object.values(p).find((v) => Array.isArray(v));
+      if (arr) return arr;
+    }
+  } catch (_) {}
+  const s = cleaned.indexOf("[");
+  const e = cleaned.lastIndexOf("]");
+  if (s !== -1 && e > s) {
+    try {
+      const p = JSON.parse(cleaned.slice(s, e + 1));
+      if (Array.isArray(p)) return p;
+    } catch (__) {}
+  }
+  if (typeof recoverPartialJsonObjects === "function") {
+    const rec = recoverPartialJsonObjects(cleaned);
+    if (Array.isArray(rec) && rec.length) return rec;
+  }
+  return null;
+}
+
+async function copyBulkAuditProPrompt() {
+  const st = pyqAuditState;
+  if (!st || st.running) return;
+  const picked = st.chapters.filter((m) => st.selectedIds[m.id]);
+  if (!picked.length) {
+    showToast("Kam se kam 1 chapter select karo!", "warn");
+    return;
+  }
+
+  setLoading(true, "Selected chapters prepare ho rahe hain...");
+  try {
+    const blocks = [];
+    st.proPickedIds = [];
+    await Promise.all(
+      picked.map(async (meta) => {
+        const origQs = await fetchPyqQuestions(meta.id, false);
+        if (origQs.length) {
+          st.loadedBanks[meta.id] = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
+        }
+      })
+    );
+
+    picked.forEach((meta) => {
+      const bank = st.loadedBanks[meta.id];
+      if (bank && bank.length) {
+        st.proPickedIds.push(meta.id);
+        blocks.push({ id: meta.id, title: meta.title, questions: bank });
+      }
+    });
+
+    if (!blocks.length) {
+      showToast("Selected chapters me koi questions nahi mile.", "warn");
+      return;
+    }
+
+    const totalQs = blocks.reduce((s, b) => s + b.questions.length, 0);
+    const promptText = buildProAppAuditPromptText(st.lang || "Hindi", blocks);
+    st.proBoxOpen = true;
+
+    try {
+      await navigator.clipboard.writeText(promptText);
+      haptic(18);
+      showToast(`📋 ${blocks.length} Ch (${totalQs} Qs) ka Audit Prompt copy ho gaya! Ab Gemini App me paste karke bhejo.`, "success");
+    } catch (_) {
+      const box = document.getElementById("audit-pro-paste-in");
+      if (box) {
+        box.value = promptText;
+        box.select();
+        showToast("Clipboard block hua — neeche box se Select All & Copy kar lo.");
+      }
+    }
+  } catch (err) {
+    console.error(err);
+    showToast("Chapters load karne me dikkat aayi.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function importBulkAuditProResult() {
+  const st = pyqAuditState;
+  if (!st) return;
+  const raw = ((document.getElementById("audit-pro-paste-in") && document.getElementById("audit-pro-paste-in").value) || "").trim();
+  if (!raw) {
+    showToast("Pehle Gemini App ka JSON reply yahan paste karo!", "warn");
+    return;
+  }
+
+  const arr = parseProAuditJsonArray(raw);
+  if (arr === null) {
+    showToast("Valid JSON nahi mila — Gemini App ka [...] wala reply poora copy karke paste karo.", "warn");
+    return;
+  }
+
+  const pickedIds = Array.isArray(st.proPickedIds) && st.proPickedIds.length
+    ? st.proPickedIds
+    : st.chapters.filter((m) => st.selectedIds[m.id] && st.loadedBanks[m.id]).map((m) => m.id);
+
+  if (!pickedIds.length) {
+    showToast("Pehle upar '📋 Copy Audit Prompt' dabakar chapters load karo!", "warn");
+    return;
+  }
+
+  st.mismatches = [];
+  st.lastError = "";
+  st.scannedDone = true;
+  st.usedModel = "Gemini App (Pro)";
+  st.scannedChaptersCount = pickedIds.length;
+  st.scannedQsCount = pickedIds.reduce((s, pid) => s + ((st.loadedBanks[pid] && st.loadedBanks[pid].length) || 0), 0);
+
+  const seenUids = new Set();
+  arr.forEach((item) => {
+    const cIdx = item.c !== undefined ? parseInt(item.c, 10) : 0;
+    const qIdx = item.q !== undefined ? parseInt(item.q, 10) : item.idx !== undefined ? parseInt(item.idx, 10) : NaN;
+    const pid = pickedIds[isNaN(cIdx) ? 0 : cIdx];
+    const bank = pid && st.loadedBanks[pid];
+    const meta = pid && pyqIndexCache.metas.find((m) => m.id === pid);
+    if (!bank || isNaN(qIdx) || !bank[qIdx]) return;
+
+    const q = bank[qIdx];
+    const uidKey = `${pid}_${qIdx}`;
+    if (seenUids.has(uidKey)) return;
+    seenUids.add(uidKey);
+
+    const verdict = String(item.verdict || "ai_correct").trim().toLowerCase();
+    const aiAns = String(item.correct || item.answer || item.ans || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-D]/g, "")
+      .slice(0, 1);
+    const aiExp = String(item.explanation || item.exp || item.trick || "").trim();
+    const issueNote = String(item.issueNote || item.note || item.reason || "").trim();
+
+    if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+      st.mismatches.push({
+        uid: uidKey,
+        pyqId: pid,
+        chapterTitle: (meta && meta.title) || "Chapter",
+        qIndex: qIdx,
+        qId: q.id,
+        text: q.text,
+        options: q.options,
+        oldCorrect: q.correct,
+        issueType: verdict,
+        issueNote: issueNote || aiExp,
+        aiCorrect: ["A", "B", "C", "D"].includes(aiAns) ? aiAns : "",
+        aiExp,
+        chosenAction: "keep"
+      });
+    } else if (["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct) {
+      st.mismatches.push({
+        uid: uidKey,
+        pyqId: pid,
+        chapterTitle: (meta && meta.title) || "Chapter",
+        qIndex: qIdx,
+        qId: q.id,
+        text: q.text,
+        options: q.options,
+        oldCorrect: q.correct,
+        issueType: "wrong_answer",
+        issueNote: "",
+        aiCorrect: aiAns,
+        aiExp,
+        chosenAction: "ai"
+      });
+    }
+  });
+
+  haptic(22);
+  if (st.mismatches.length > 0) {
+    showToast(`🚀 ${st.mismatches.length} Verified Issues load ho gaye! Check karke Cloud Save dabao.`, "success");
+  } else {
+    showToast(`✅ Sabhi ${st.scannedQsCount} Questions 100% Sahi Hain!`, "success");
+  }
+  renderPyqBulkAuditScreen();
+}
+
+async function copyStudioProAuditPrompt() {
+  if (!pyqStudio || !pyqStudio.questions.length) return;
+  syncPyqStudioFormFields();
+  const promptText = buildProAppAuditPromptText(pyqStudio.expLang || "Hindi", [
+    { id: pyqStudio.id, title: pyqStudio.title || "Current Chapter", questions: pyqStudio.questions }
+  ]);
+  try {
+    await navigator.clipboard.writeText(promptText);
+    haptic(18);
+    showToast(`📋 ${pyqStudio.questions.length} Qs ka Audit Prompt copy ho gaya! Gemini App me paste karo.`, "success");
+  } catch (_) {
+    const box = document.getElementById("ps-studio-pro-audit-in");
+    if (box) {
+      box.value = promptText;
+      box.select();
+      showToast("Box se Select All & Copy kar lo.");
+    }
+  }
+}
+
+function importStudioProAuditResult() {
+  if (!pyqStudio || !pyqStudio.questions.length) return;
+  const raw = ((document.getElementById("ps-studio-pro-audit-in") && document.getElementById("ps-studio-pro-audit-in").value) || "").trim();
+  if (!raw) {
+    showToast("Pehle Gemini App ka JSON reply yahan paste karo!", "warn");
+    return;
+  }
+
+  const arr = parseProAuditJsonArray(raw);
+  if (arr === null) {
+    showToast("Valid JSON nahi mila — Gemini App ka [...] reply paste karo.", "warn");
+    return;
+  }
+
+  pyqStudio.questions.forEach((q) => {
+    delete q._aiMismatch;
+    q._aiVerified = true;
+  });
+
+  let flagged = 0;
+  arr.forEach((item) => {
+    const qIdx = item.q !== undefined ? parseInt(item.q, 10) : item.idx !== undefined ? parseInt(item.idx, 10) : NaN;
+    if (isNaN(qIdx) || !pyqStudio.questions[qIdx]) return;
+    const q = pyqStudio.questions[qIdx];
+    const verdict = String(item.verdict || "ai_correct").trim().toLowerCase();
+    const aiAns = String(item.correct || item.answer || item.ans || "")
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-D]/g, "")
+      .slice(0, 1);
+    const aiExp = String(item.explanation || item.exp || item.trick || "").trim();
+    const issueNote = String(item.issueNote || item.note || item.reason || "").trim();
+
+    if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+      q._aiMismatch = {
+        issueType: verdict,
+        aiCorrect: ["A", "B", "C", "D"].includes(aiAns) ? aiAns : "",
+        aiExp,
+        issueNote: issueNote || aiExp
+      };
+      q._aiVerified = false;
+      flagged++;
+    } else if (["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct) {
+      q._aiMismatch = {
+        issueType: "wrong_answer",
+        aiCorrect: aiAns,
+        aiExp,
+        issueNote: ""
+      };
+      q._aiVerified = false;
+      flagged++;
+    }
+  });
+
+  haptic(20);
+  savePyqStudioDraft(true);
+  if (flagged > 0) {
+    showToast(`🚨 ${flagged} Verified Issues highlight ho gaye! Neeche review karke sahi kar lo.`, "warn");
+  } else {
+    showToast(`✅ Sabhi ${pyqStudio.questions.length} answers 100% sahi hain!`, "success");
+  }
+  renderPyqUploadStudio();
 }
