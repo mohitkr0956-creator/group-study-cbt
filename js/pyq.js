@@ -2344,48 +2344,75 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   const missingExpCount = pyqStudio.questions.filter((q) => !q.explanation || !q.explanation.trim()).length;
   const mismatchItems = pyqStudio.questions
     .map((q, idx) => ({ q, idx }))
-    .filter((x) => x.q && x.q._aiMismatch && x.q._aiMismatch.aiCorrect && x.q._aiMismatch.aiCorrect !== x.q.correct);
+    .filter((x) => {
+      const mm = x.q && x.q._aiMismatch;
+      if (!mm) return false;
+      const isFault = mm.issueType && mm.issueType !== "wrong_answer";
+      return isFault || (mm.aiCorrect && mm.aiCorrect !== x.q.correct);
+    });
+  const answerFixableCount = mismatchItems.filter(({ q }) => q._aiMismatch && (!q._aiMismatch.issueType || q._aiMismatch.issueType === "wrong_answer") && q._aiMismatch.aiCorrect && q._aiMismatch.aiCorrect !== q.correct).length;
 
   const mismatchPanelHtml = mismatchItems.length
     ? `<div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Galat / Mismatched Answers Mile!</strong>
+           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Double-Verified Issues Mile!</strong>
            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-             <button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ Sabhi ${mismatchItems.length} Sahi Karo</button>
+             ${answerFixableCount > 0 ? `<button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ ${answerFixableCount} Answers Sahi Karo</button>` : ""}
              <button type="button" class="btn btn-sm btn-outline" onclick="dismissAllStudioAiMismatches()">Ignore All</button>
            </div>
          </div>
          <div class="muted" style="font-size:11.5px;color:#9f1239;margin-bottom:10px;">
-           AI ne tumhara purana answer dekhe bina khud solve kiya. Neeche sirf gadbad wale questions hain — 1 click me sahi kar lo:
+           2-Stage Strict Judge ne false alarms hata diye hain. Neeche sirf pakke gadbad wale sawal/options hain:
          </div>
          ${mismatchItems
            .map(({ q, idx }) => {
              const mm = q._aiMismatch;
+             const isFault = mm.issueType && mm.issueType !== "wrong_answer";
+             const faultTitle =
+               mm.issueType === "bad_question"
+                 ? "⚠️ Sawal Galat / Adhura Hai"
+                 : mm.issueType === "bad_options"
+                 ? "⚠️ Options Galat Hain"
+                 : mm.issueType === "outdated"
+                 ? "⏳ Outdated Sawal"
+                 : "";
              const optsPreview = ["A", "B", "C", "D"]
                .map((k) => {
                  const isOld = k === q.correct;
-                 const isAi = k === mm.aiCorrect;
+                 const isAi = !isFault && k === mm.aiCorrect;
                  const bg = isAi ? "#ecfdf5" : isOld ? "#ffe4e6" : "#fff";
                  const bd = isAi ? "#6ee7b7" : isOld ? "#fda4af" : "var(--border)";
-                 const tag = isAi ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Purana ❌)</b>` : "";
+                 const tag = isAi ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
                  return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(q.options[k])}${tag}</div>`;
                })
                .join("");
              return `
-               <div class="card perf-card" style="padding:11px;margin-bottom:8px;border:1.5px solid #fda4af;background:#fff;">
+               <div class="card perf-card" style="padding:11px;margin-bottom:8px;border:1.5px solid ${isFault ? "#f59e0b" : "#fda4af"};background:#fff;">
                  <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
-                   <span class="q-num-badge" style="background:#ffe4e6;color:#be123c;">#${idx + 1}${q.section ? ` • ${esc(q.section)}` : ""}</span>
+                   <span class="q-num-badge" style="background:${isFault ? "#fef3c7" : "#ffe4e6"};color:${isFault ? "#b45309" : "#be123c"};">#${idx + 1}${q.section ? ` • ${esc(q.section)}` : ""}</span>
                    <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                     <span class="badge" style="background:var(--danger-bg);color:var(--danger);">Purana: ${q.correct}</span>
-                     <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>
+                     ${
+                       isFault
+                         ? `<span class="badge badge-draft">${faultTitle}</span>`
+                         : `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Purana: ${q.correct}</span>
+                            <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>`
+                     }
                    </div>
                  </div>
                  <div style="font-size:13px;font-weight:700;line-height:1.4;margin-bottom:7px;white-space:pre-wrap;">${esc(q.text)}</div>
                  ${optsPreview}
+                 ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Report:</b> ${esc(mm.issueNote)}</div>` : ""}
                  ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
                  <div class="btn-row" style="margin-top:8px;">
-                   <button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ AI Wala (${mm.aiCorrect}) Sahi Karo</button>
-                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx})">Purana (${q.correct}) Rakho</button>
+                   ${
+                     !isFault && mm.aiCorrect
+                       ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ AI Wala (${mm.aiCorrect}) Sahi Karo</button>`
+                       : ""
+                   }
+                   <button type="button" class="btn btn-sm btn-outline" onclick="openStudioEditQModal(${idx})">✏️ Edit Q</button>
+                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx}, true)">Purana (${q.correct}) + Exp</button>
+                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx}, false)">Ignore</button>
+                   ${isFault ? `<button type="button" class="btn btn-sm btn-danger-outline" onclick="removePyqStudioQ(${idx})">🗑️ Del</button>` : ""}
                  </div>
                </div>`;
            })
@@ -2415,19 +2442,26 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   const qListHtml = visibleQs.length
     ? shownQs
         .map(({ q, idx }) => {
-          const hasMm = Boolean(q._aiMismatch && q._aiMismatch.aiCorrect && q._aiMismatch.aiCorrect !== q.correct);
-          const cardStyle = hasMm
+          const mmObj = q._aiMismatch;
+          const hasFault = Boolean(mmObj && mmObj.issueType && mmObj.issueType !== "wrong_answer");
+          const hasMm = Boolean(hasFault || (mmObj && mmObj.aiCorrect && mmObj.aiCorrect !== q.correct));
+          const cardStyle = hasFault
+            ? "padding:11px;margin-bottom:8px;border:1.5px solid #f59e0b;background:#fffbeb;"
+            : hasMm
             ? "padding:11px;margin-bottom:8px;border:1.5px solid #fda4af;background:#fff5f7;"
             : "padding:11px;margin-bottom:8px;";
           return `
           <div class="card perf-card" style="${cardStyle}">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
-              <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
+              <div style="display:flex;gap:4px;flex-shrink:0;">
+                <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" onclick="openStudioEditQModal(${idx})">✏️</button>
+                <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
+              </div>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">
               A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
-              ${hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${q._aiMismatch.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
+              ${hasFault ? ` <span class="badge badge-draft" style="margin-left:4px;">⚠️ Q/Opt Galti</span>` : hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${mmObj.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
             </div>
             ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
           </div>`;
@@ -2543,7 +2577,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen Engine</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
-               AI tumhara saved answer dekhe bina har sawal khud solve karega — <b>galat answer red highlight</b> hoga aur ${missingExpCount > 0 ? `<b>${missingExpCount} missing explanations</b> bhi saath me jud jayengi.` : "sabhi answers 100% verify ho jayenge."}
+               <b>2-Stage Strict Judge:</b> Pehle blind solve, phir har suspect par deep cross-check (NOT/नहीं/Static GK traps + <b>galat sawal ya options</b> bhi pakdega)${missingExpCount > 0 ? ` + <b>${missingExpCount} missing explanations</b>.` : "."}
              </div>
              <div class="grid-2" style="margin-bottom:9px;">
                <select id="ps-exp-lang" style="padding:7px 10px;font-size:12.5px;">
@@ -3516,7 +3550,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
               system_instruction: { parts: [{ text: systemPrompt }] },
               contents: [{ parts: [{ text: userPrompt }] }],
               generationConfig: {
-                temperature: 0.4,
+                temperature: 0.1,
                 maxOutputTokens: 16384,
                 responseMimeType: "application/json"
               }
@@ -3615,10 +3649,17 @@ function buildPyqBlindVerifyPrompts(lang) {
       ? "Write all explanations in pure, clear, easy-to-understand Hindi (Devanagari script) only."
       : "Match the language of each question.";
 
-  const sysPrompt = `You are a top Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert and strict answer-key auditor.
+  const sysPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert and strict question-paper auditor.
 ${langRule}
-CRITICAL RULE: Solve EVERY MCQ independently from scratch using verified textbook facts (NCERT / Lucent / Standard Science & GK). Do NOT guess. Pick the single most factually accurate option among A, B, C, or D.
-FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Always write math/science formulas in clean plain Unicode symbols (like F = m × a, 4 m/s², θ = 180°, W = F s cos θ, H₂O, √2g, 1/2 mv²).
+CRITICAL ACCURACY RULES:
+1. READ EVERY SINGLE WORD carefully before answering — especially negative words like "नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "incorrect", "apart from", and exact qualifiers (first/last, state/central, year, unit).
+2. Think through the verified NCERT / Lucent / Standard Static GK / Science fact FIRST in the "analysis" field BEFORE choosing "status" and "correct".
+3. DETECT BROKEN QUESTIONS & OPTIONS:
+   - Set "status": "ok" if the question is valid and exactly ONE option (A/B/C/D) is factually right.
+   - Set "status": "bad_question" if the question text itself is incomplete, garbled, has a critical typo, or is factually nonsensical.
+   - Set "status": "bad_options" if NONE of the 4 options contains the real correct answer, OR if two or more options are equally correct/identical.
+   - Set "status": "outdated" ONLY if it is a time-sensitive current-affairs question (e.g. "Who is the current CM/Governor/Minister") whose answer has changed over time and no year is mentioned.
+4. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Always write math/science formulas in clean plain Unicode symbols (like F = m × a, 4 m/s², θ = 180°, W = F s cos θ, H₂O, √2g, 1/2 mv²).
 Return ONLY a valid JSON array.`;
 
   return { sysPrompt };
@@ -3632,16 +3673,151 @@ function buildPyqBlindVerifyUserPrompt(items) {
     })
     .join("\n");
 
-  return `Solve each MCQ independently and determine the 100% factually correct option ("A", "B", "C", or "D").
-Also write a crisp 2-line student-friendly "explanation" (20–40 words) giving:
-1) Clear concept/proof of why that option is correct, and
-2) 1 high-yield extra related exam fact/trick.
+  return `Read each MCQ carefully word-by-word (watch for NOT / नहीं / गलत).
+First write a concise 1-line factual "analysis", then set "status" ("ok" | "bad_question" | "bad_options" | "outdated"), then "correct" ("A"|"B"|"C"|"D" or "" if bad_question/bad_options), and a crisp 2-line student-friendly "explanation" (20–40 words: proof + 1 extra exam fact; if bad_question/bad_options, state clearly what is wrong and what the real answer is).
 
 Questions:
 ${payloadText}
 
-Return ONLY a valid JSON array with exact keys:
-[{"idx": 0, "correct": "B", "explanation": "..."}]`;
+Return ONLY a valid JSON array with exact keys in this exact order:
+[{"idx": 0, "analysis": "...", "status": "ok", "correct": "B", "explanation": "..."}]`;
+}
+
+/* --- STAGE-2 STRICT JUDGE (CROSS-CHECKS EVERY FLAGGED QUESTION ONE-BY-ONE IN SMALL BATCHES OF 5) --- */
+function buildPyqStrictJudgePrompts(lang, suspects) {
+  const langRule =
+    lang === "English"
+      ? "Write all explanations and notes in crisp Indian competitive-exam English only."
+      : lang === "Hindi"
+      ? "Write all explanations and notes in pure, clear Hindi (Devanagari script) only."
+      : "Match the language of each question.";
+
+  const sysPrompt = `You are the Chief Answer-Key Judge for SSC, RRB NTPC, Group D, and Static GK exams.
+${langRule}
+YOUR JOB: Eliminate false alarms! A first-pass AI flagged these questions as having a wrong saved answer OR a broken question/options. You must verify EACH question deeply and impartially using NCERT, Lucent GK, and official Indian exam answer-key standards.
+
+STRICT JUDGING RULES:
+1. Read the question word-by-word — check carefully for "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय". Many false alarms happen when first-pass AI misses a negative word or misreads Hindi phrasing!
+2. Compare the Saved Key vs First-Pass AI carefully in "reasoning" BEFORE choosing "verdict".
+3. Choose ONE exact "verdict":
+   - "old_correct": The Saved Key is ACTUALLY CORRECT (or accepted as standard in Indian SSC/RRB exams). Provide a crisp 2-line "explanation" proving why the Saved Key is right.
+   - "ai_correct": The Saved Key is DEFINITELY FACTUALLY WRONG, and one specific option in A/B/C/D is 100% undeniably correct. Set "correct" to that option and write a crisp 2-line "explanation" proving it.
+   - "bad_question": The question itself has a printing error, missing data, or is factually broken/unanswerable. Explain the exact flaw in "issueNote".
+   - "bad_options": None of the 4 options is right, OR 2+ options are equally correct. Explain what is wrong and state the actual real answer in "issueNote".
+   - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
+4. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean Unicode symbols only.
+Return ONLY a valid JSON array.`;
+
+  const payloadText = suspects
+    .map((s, i) => {
+      const o = s.options || {};
+      return `idx:${i}
+Q: ${s.text}
+A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}
+Saved Key: ${s.oldCorrect} (${o[s.oldCorrect] || ""})
+First-Pass Flag: status=${s.firstStatus}, aiAns=${s.firstAiAns || "none"}, note=${s.firstAnalysis || ""}`;
+    })
+    .join("\n---\n");
+
+  const usrPrompt = `Deeply verify each of these ${suspects.length} flagged questions. Do NOT blindly side with the First-Pass AI OR the Saved Key — judge purely on verified facts!
+
+${payloadText}
+
+Return ONLY a valid JSON array with exact keys in this exact order:
+[{"idx": 0, "reasoning": "step-by-step factual check", "verdict": "old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated", "correct": "A"|"B"|"C"|"D"|"", "issueNote": "", "explanation": "2-line proof + extra fact for the right answer"}]`;
+
+  return { sysPrompt, usrPrompt };
+}
+
+/* --- SINGLE-QUESTION EXPLANATION REWRITER (MATCHES USER'S EXACT CHOSEN OPTION) --- */
+async function generateSingleQuestionExplanation(qObj, targetCorrect, lang, modelPref) {
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) throw new Error("API Key set nahi hai.");
+
+  const langRule =
+    lang === "English"
+      ? "Write the explanation in crisp Indian competitive-exam English only."
+      : lang === "Hindi"
+      ? "Write the explanation in pure, clear Hindi (Devanagari script) only."
+      : "Match the language of the question.";
+
+  const sysPrompt = `You are an expert Indian competitive exam teacher. ${langRule} NEVER use LaTeX ($...$, \\frac, \\text{}). Use plain Unicode symbols only. Return ONLY a valid JSON array.`;
+  const o = qObj.options || {};
+  const usrPrompt = `Write a crisp 2-line student-friendly "explanation" (25–40 words) clearly explaining WHY Option ${targetCorrect} (${o[targetCorrect] || ""}) is the correct answer to the question below, plus 1 high-yield related exam fact.
+Q: ${qObj.text}
+A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}
+Correct Answer: Option ${targetCorrect} (${o[targetCorrect] || ""})
+
+Return ONLY: [{"idx": 0, "explanation": "..."}]`;
+
+  const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, modelPref || "smart", null, 0);
+  const first = resObj && resObj.items && resObj.items[0];
+  return String((first && (first.explanation || first.exp || first.trick)) || "").trim();
+}
+
+/* --- STUDIO EDIT QUESTION MODAL --- */
+function openStudioEditQModal(qIdx) {
+  if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+  const q = pyqStudio.questions[qIdx];
+  const o = q.options || {};
+  openModal(
+    `✏️ Edit Question #${qIdx + 1}`,
+    `<div class="form-group">
+       <label>Question Text</label>
+       <textarea id="st-ed-text" style="min-height:80px;line-height:1.45;">${esc(q.text)}</textarea>
+     </div>
+     <div class="grid-2">
+       <div class="form-group"><label>Option A</label><input type="text" id="st-ed-a" value="${esc(o.A || "")}" /></div>
+       <div class="form-group"><label>Option B</label><input type="text" id="st-ed-b" value="${esc(o.B || "")}" /></div>
+       <div class="form-group"><label>Option C</label><input type="text" id="st-ed-c" value="${esc(o.C || "")}" /></div>
+       <div class="form-group"><label>Option D</label><input type="text" id="st-ed-d" value="${esc(o.D || "")}" /></div>
+     </div>
+     <div class="form-group">
+       <label>Correct Option</label>
+       <select id="st-ed-ans">
+         ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${q.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
+       </select>
+     </div>
+     <div class="form-group">
+       <label>Explanation / Short Trick</label>
+       <textarea id="st-ed-exp" style="min-height:66px;line-height:1.4;">${esc(q.explanation || "")}</textarea>
+     </div>
+     <div class="btn-row">
+       <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveStudioEditQModal(${qIdx})">✓ Save Changes</button>
+     </div>`
+  );
+}
+
+function saveStudioEditQModal(qIdx) {
+  if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+  const text = (document.getElementById("st-ed-text").value || "").trim();
+  const A = (document.getElementById("st-ed-a").value || "").trim();
+  const B = (document.getElementById("st-ed-b").value || "").trim();
+  const C = (document.getElementById("st-ed-c").value || "").trim();
+  const D = (document.getElementById("st-ed-d").value || "").trim();
+  const correct = document.getElementById("st-ed-ans").value;
+  const explanation = (document.getElementById("st-ed-exp").value || "").trim();
+
+  if (!text || !A || !B || !C || !D) {
+    showToast("Question aur chaaro options bharo!", "warn");
+    return;
+  }
+  const q = pyqStudio.questions[qIdx];
+  q.text = text;
+  q.options = { A, B, C, D };
+  q.correct = correct;
+  if (explanation) q.explanation = explanation;
+  else delete q.explanation;
+  delete q._aiMismatch;
+  q._aiVerified = true;
+
+  closeModal();
+  haptic(14);
+  savePyqStudioDraft(true);
+  showToast(`Question #${qIdx + 1} update ho gaya!`, "success");
+  renderPyqUploadStudio();
 }
 
 function applyStudioAiFix(qIdx, newCorrect) {
@@ -3661,9 +3837,23 @@ function applyStudioAiFix(qIdx, newCorrect) {
   renderPyqUploadStudio();
 }
 
-function keepStudioOldAnswer(qIdx) {
+async function keepStudioOldAnswer(qIdx, regenerateExp = false) {
   if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
   const q = pyqStudio.questions[qIdx];
+
+  if (regenerateExp) {
+    setLoading(true, `Option ${q.correct} ke liye explanation ban rahi hai...`);
+    try {
+      const freshExp = await generateSingleQuestionExplanation(q, q.correct, pyqStudio.expLang || "Hindi", pyqStudio.expModelPref || "smart");
+      if (freshExp) q.explanation = freshExp;
+      showToast(`✓ Purana Option (${q.correct}) rakha + nayi explanation update ho gayi!`, "success");
+    } catch (err) {
+      showToast("Purana answer safe rakha (Exp abhi nahi ban payi).", "warn");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   delete q._aiMismatch;
   q._aiVerified = true;
   haptic(10);
@@ -3675,9 +3865,10 @@ function applyAllStudioAiFixes() {
   if (!pyqStudio) return;
   let fixed = 0;
   pyqStudio.questions.forEach((q) => {
-    if (q._aiMismatch && ["A", "B", "C", "D"].includes(q._aiMismatch.aiCorrect)) {
-      q.correct = q._aiMismatch.aiCorrect;
-      if (q._aiMismatch.aiExp) q.explanation = q._aiMismatch.aiExp;
+    const mm = q._aiMismatch;
+    if (mm && (!mm.issueType || mm.issueType === "wrong_answer") && ["A", "B", "C", "D"].includes(mm.aiCorrect) && mm.aiCorrect !== q.correct) {
+      q.correct = mm.aiCorrect;
+      if (mm.aiExp) q.explanation = mm.aiExp;
       delete q._aiMismatch;
       q._aiVerified = true;
       fixed++;
@@ -3695,7 +3886,7 @@ function dismissAllStudioAiMismatches() {
     delete q._aiMismatch;
   });
   savePyqStudioDraft();
-  showToast("Saare mismatch alerts hata diye gaye.");
+  showToast("Saare alerts hata diye gaye.");
   renderPyqUploadStudio();
 }
 
@@ -3734,7 +3925,7 @@ async function generateMissingPyqExplanations(mode = "all") {
   if (statusEl) statusEl.classList.remove("hidden");
 
   const startedMs = Date.now();
-  let statusText = "⏳ Blind AI answer verification shuru ho raha hai...";
+  let statusText = "⏳ Pass 1/2: Blind AI answer verification shuru ho raha hai...";
   let lastUsedModel = "";
 
   if (statusEl) {
@@ -3756,10 +3947,11 @@ async function generateMissingPyqExplanations(mode = "all") {
   const batchSize = 20;
   const totalBatches = Math.ceil(targetIndices.length / batchSize);
   let checkedTotal = 0;
-  let mismatchTotal = 0;
   let expAddedTotal = 0;
+  const suspects = []; // Flagged in Pass 1 -> sent to Stage-2 Strict Judge!
 
   try {
+    // PASS 1: Reason-First Blind Scan
     for (let b = 0; b < totalBatches; b++) {
       if (!pyqStudio) return;
       const chunkIndices = targetIndices.slice(b * batchSize, (b + 1) * batchSize);
@@ -3773,7 +3965,7 @@ async function generateMissingPyqExplanations(mode = "all") {
         modelPref,
         (model, tag) => {
           const bTag = totalBatches > 1 ? ` [Batch ${b + 1}/${totalBatches}]` : "";
-          statusText = `🛡️ ${model} (${tag})${bTag} • ${checkedTotal}/${targetIndices.length} checked (${mismatchTotal} galat)...`;
+          statusText = `🛡️ Pass 1/2 (${model} ${tag})${bTag} • ${checkedTotal}/${targetIndices.length} checked...`;
           updateLiveBanner();
         },
         b
@@ -3786,30 +3978,37 @@ async function generateMissingPyqExplanations(mode = "all") {
         if (isNaN(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
 
         const q = pyqStudio.questions[idxNum];
+        const stFlag = String(item.status || "ok").trim().toLowerCase();
         const aiAns = String(item.correct || item.answer || item.ans || "")
           .trim()
           .toUpperCase()
           .replace(/[^A-D]/g, "")
           .slice(0, 1);
         const expText = String(item.explanation || item.trick || item.exp || "").trim();
+        const analysisText = String(item.analysis || "").trim();
 
         checkedTotal++;
-        if (["A", "B", "C", "D"].includes(aiAns)) {
-          if (aiAns !== q.correct) {
-            q._aiMismatch = { aiCorrect: aiAns, aiExp: expText };
-            q._aiVerified = false;
-            mismatchTotal++;
-          } else {
-            delete q._aiMismatch;
-            q._aiVerified = true;
-            if (expText && (!q.explanation || !q.explanation.trim())) {
-              q.explanation = expText;
-              expAddedTotal++;
-            }
+        const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+        const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
+
+        if (isFault || isMismatch) {
+          suspects.push({
+            qIdx: idxNum,
+            text: q.text,
+            options: q.options,
+            oldCorrect: q.correct,
+            firstStatus: isFault ? stFlag : "mismatch",
+            firstAiAns: aiAns,
+            firstAnalysis: analysisText || expText,
+            firstExp: expText
+          });
+        } else {
+          delete q._aiMismatch;
+          q._aiVerified = true;
+          if (expText && (!q.explanation || !q.explanation.trim())) {
+            q.explanation = expText;
+            expAddedTotal++;
           }
-        } else if (expText && (!q.explanation || !q.explanation.trim())) {
-          q.explanation = expText;
-          expAddedTotal++;
         }
       });
 
@@ -3819,18 +4018,109 @@ async function generateMissingPyqExplanations(mode = "all") {
       }
     }
 
+    // PASS 2: Strict Judge Cross-Check ONLY on Pass-1 suspects (eliminates false alarms!)
+    let confirmedIssues = 0;
+    let clearedFalseAlarms = 0;
+
+    if (suspects.length > 0 && pyqStudio) {
+      const judgeBatchSize = 5;
+      const totalJB = Math.ceil(suspects.length / judgeBatchSize);
+      for (let jb = 0; jb < totalJB; jb++) {
+        if (!pyqStudio) return;
+        const jChunk = suspects.slice(jb * judgeBatchSize, (jb + 1) * judgeBatchSize);
+        const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(lang, jChunk);
+
+        try {
+          const jRes = await callGeminiTextJsonBatch(
+            apiKeys,
+            jSys,
+            jUsr,
+            modelPref,
+            (model, tag) => {
+              statusText = `⚖️ Pass 2/2 Strict Judge (${model} ${tag}) • ${jb * judgeBatchSize + 1}–${Math.min(suspects.length, (jb + 1) * judgeBatchSize)}/${suspects.length} suspects...`;
+              updateLiveBanner();
+            },
+            jb
+          );
+
+          jRes.items.forEach((jItem, pos) => {
+            let localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+            const sup = jChunk[localI] || jChunk[pos];
+            if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
+
+            const q = pyqStudio.questions[sup.qIdx];
+            const verdict = String(jItem.verdict || "").trim().toLowerCase();
+            const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+            const jExp = String(jItem.explanation || "").trim();
+            const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+
+            if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === q.correct)) {
+              // False alarm cleared!
+              delete q._aiMismatch;
+              q._aiVerified = true;
+              if (jExp && (!q.explanation || !q.explanation.trim())) {
+                q.explanation = jExp;
+                expAddedTotal++;
+              }
+              clearedFalseAlarms++;
+            } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+              q._aiMismatch = {
+                issueType: verdict,
+                aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
+                aiExp: jExp,
+                issueNote: jNote || jExp
+              };
+              q._aiVerified = false;
+              confirmedIssues++;
+            } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
+              q._aiMismatch = {
+                issueType: "wrong_answer",
+                aiCorrect: jAns,
+                aiExp: jExp || sup.firstExp,
+                issueNote: ""
+              };
+              q._aiVerified = false;
+              confirmedIssues++;
+            } else {
+              delete q._aiMismatch;
+              q._aiVerified = true;
+            }
+          });
+        } catch (_) {
+          // Fallback to Pass 1 result for this chunk if Judge call hits temporary limit
+          jChunk.forEach((sup) => {
+            const q = pyqStudio && pyqStudio.questions[sup.qIdx];
+            if (!q) return;
+            if (["bad_question", "bad_options", "outdated"].includes(sup.firstStatus)) {
+              q._aiMismatch = { issueType: sup.firstStatus, aiCorrect: "", aiExp: sup.firstExp, issueNote: sup.firstAnalysis };
+              confirmedIssues++;
+            } else if (sup.firstAiAns && sup.firstAiAns !== q.correct) {
+              q._aiMismatch = { issueType: "wrong_answer", aiCorrect: sup.firstAiAns, aiExp: sup.firstExp, issueNote: "" };
+              confirmedIssues++;
+            }
+          });
+        }
+      }
+    }
+
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(22);
-    if (mismatchTotal > 0) {
-      showToast(`🚨 ${mismatchTotal} Galat answers pakde gaye! (${checkedTotal} checked via ${lastUsedModel || "Gemini"} • ${totalSec}s)`, "warn");
+    if (confirmedIssues > 0) {
+      showToast(
+        `🚨 ${confirmedIssues} Pakke Issues Mile!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms auto-clear)` : ""} • ${totalSec}s`,
+        "warn"
+      );
     } else {
-      showToast(`✅ Sabhi ${checkedTotal} answers 100% sahi hain!${expAddedTotal ? ` (+${expAddedTotal} Exp)` : ""} (${totalSec}s)`, "success");
+      showToast(
+        `✅ Sabhi ${checkedTotal} Qs 100% Sahi Hain!${clearedFalseAlarms ? ` (${clearedFalseAlarms} doubtful auto-verified)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Exp)` : ""} • ${totalSec}s`,
+        "success"
+      );
     }
     renderPyqUploadStudio();
   } catch (err) {
     console.error(err);
     if (checkedTotal > 0) {
-      showToast(`✓ ${checkedTotal} Qs check ho gaye (${mismatchTotal} galat mile)! Bache hue par 15s baad retry karo.`, "warn");
+      showToast(`✓ ${checkedTotal} Qs check ho gaye! Bache hue par 15s baad retry karo.`, "warn");
       renderPyqUploadStudio();
     } else {
       if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
@@ -3844,11 +4134,11 @@ async function generateMissingPyqExplanations(mode = "all") {
 }
 
 /* =========================================================
-   10. SUBJECT / FULL-MOCK BULK AI AUDIT SCANNER (TARIKA A)
-   - Ek saath multiple already-uploaded chapters scan karo
-   - Blind AI check (saved answer hidden) -> ZERO bias!
-   - Sirf Mismatched / Galat answers ek screen par red highlight
-   - 1-Click Confirm & Bulk Save to Firestore Cloud!
+   10. 2-STAGE STRICT JUDGE BULK AI AUDIT SCANNER (TARIKA A)
+   - Pass 1: Reason-First Blind Check (20 Qs/batch, temp 0.1)
+   - Pass 2: Strict Chief-Examiner Judge on ONLY flagged Qs
+             (eliminates Static GK false alarms + catches bad Q/options!)
+   - Direct Edit Q/Options + Delete Broken Q + Rewrite Exp for Old Option!
 ========================================================= */
 async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
   if (!currentUser || currentUser.role !== "admin") {
@@ -3878,7 +4168,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       return;
     }
 
-    const defaultLimit = items.length <= 12 ? items.length : 10;
+    const defaultLimit = items.length <= 5 ? items.length : 3;
     const selectedIds = {};
     items.forEach((m, idx) => {
       selectedIds[m.id] = idx < defaultLimit;
@@ -3890,21 +4180,19 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       chapters: items,
       selectedIds,
       lang: "Hindi",
-      modelPref: "smart",
+      modelPref: "strict", // Default Strict Tier-1 (No Lite!) for Static GK accuracy
       fillMissingExp: true,
       running: false,
       abortRequested: false,
       scannedDone: false,
       scannedChaptersCount: 0,
       scannedQsCount: 0,
+      clearedFalseAlarms: 0,
       totalTargetQs: 0,
       usedModel: "",
-      // Map of pyqId -> cloned questions[] fetched during scan (for missing exp updates & saving)
       loadedBanks: {},
-      // Map of pyqId -> count of missing explanations filled automatically
       expFilledByChapter: {},
-      // Array of mismatch items: { uid, pyqId, chapterTitle, qIndex, qId, text, options, oldCorrect, aiCorrect, aiExp, chosenAction }
-      // chosenAction: 'ai' | 'keep' | 'A' | 'B' | 'C' | 'D'
+      dirtyEditedChapters: {}, // pyqId -> true (when admin edits/deletes Q directly or rewrites exp)
       mismatches: []
     };
 
@@ -3947,7 +4235,7 @@ function updatePyqAuditSelectionHeader() {
   const totalQs = picked.reduce((s, m) => s + (m.totalQ || 0), 0);
   const btn = document.getElementById("btn-audit-start");
   if (btn) {
-    btn.textContent = `🚀 Start Blind AI Audit (${picked.length} Ch • ${totalQs} Qs)`;
+    btn.textContent = `🛡️ Start 2-Stage Strict Audit (${picked.length} Ch • ${totalQs} Qs)`;
     btn.disabled = picked.length === 0;
   }
   const cntEl = document.getElementById("audit-sel-summary");
@@ -3966,8 +4254,138 @@ function setAuditMismatchAction(uidVal, action) {
 function setAllAuditMismatchesAction(action) {
   if (!pyqAuditState) return;
   pyqAuditState.mismatches.forEach((x) => {
+    if (action === "ai" && x.issueType && x.issueType !== "wrong_answer") return;
     x.chosenAction = action;
   });
+  haptic(12);
+  renderPyqBulkAuditScreen();
+}
+
+async function rewriteAuditExpForChosenOption(uidVal) {
+  const st = pyqAuditState;
+  if (!st) return;
+  const mm = st.mismatches.find((x) => x.uid === uidVal);
+  if (!mm) return;
+  const bank = st.loadedBanks[mm.pyqId];
+  const qObj = bank && bank.find((q) => q.id === mm.qId);
+  if (!qObj) return;
+
+  const targetOpt =
+    mm.chosenAction === "keep"
+      ? mm.oldCorrect
+      : mm.chosenAction === "ai"
+      ? mm.aiCorrect
+      : mm.chosenAction;
+
+  if (!["A", "B", "C", "D"].includes(targetOpt)) {
+    showToast("Pehle koi valid option (A-D) select karo.", "warn");
+    return;
+  }
+
+  setLoading(true, `Option ${targetOpt} ke liye nayi 2-line explanation ban rahi hai...`);
+  try {
+    const freshExp = await generateSingleQuestionExplanation(qObj, targetOpt, st.lang || "Hindi", st.modelPref || "strict");
+    if (!freshExp) throw new Error("Explanation generate nahi ho payi.");
+    mm.customExp = freshExp;
+    mm.customExpForOpt = targetOpt;
+    qObj.explanation = freshExp;
+    st.dirtyEditedChapters[mm.pyqId] = true;
+    haptic(16);
+    showToast(`✓ Option ${targetOpt} ke hisaab se nayi explanation ready! Save dabao.`, "success");
+    renderPyqBulkAuditScreen();
+  } catch (err) {
+    showToast(err.message || "Explanation rewrite fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function openAuditEditQuestionModal(uidVal) {
+  const st = pyqAuditState;
+  if (!st) return;
+  const mm = st.mismatches.find((x) => x.uid === uidVal);
+  if (!mm) return;
+  const bank = st.loadedBanks[mm.pyqId];
+  const qObj = bank && bank.find((q) => q.id === mm.qId);
+  if (!qObj) return;
+
+  const o = qObj.options || {};
+  openModal(
+    `✏️ Edit Sawal • ${esc(mm.chapterTitle)} (Q${mm.qIndex + 1})`,
+    `${mm.issueNote ? `<div class="bulk-error-box" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Note:</b> ${esc(mm.issueNote)}</div>` : ""}
+     <div class="form-group">
+       <label>Question Text</label>
+       <textarea id="au-ed-text" style="min-height:80px;line-height:1.45;">${esc(qObj.text)}</textarea>
+     </div>
+     <div class="grid-2">
+       <div class="form-group"><label>Option A</label><input type="text" id="au-ed-a" value="${esc(o.A || "")}" /></div>
+       <div class="form-group"><label>Option B</label><input type="text" id="au-ed-b" value="${esc(o.B || "")}" /></div>
+       <div class="form-group"><label>Option C</label><input type="text" id="au-ed-c" value="${esc(o.C || "")}" /></div>
+       <div class="form-group"><label>Option D</label><input type="text" id="au-ed-d" value="${esc(o.D || "")}" /></div>
+     </div>
+     <div class="form-group">
+       <label>Correct Option</label>
+       <select id="au-ed-ans">
+         ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${qObj.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
+       </select>
+     </div>
+     <div class="form-group">
+       <label>Explanation / Solution</label>
+       <textarea id="au-ed-exp" style="min-height:66px;line-height:1.4;">${esc(qObj.explanation || "")}</textarea>
+     </div>
+     <div class="btn-row">
+       <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveAuditEditQuestionModal('${uidVal}')">✓ Update & Mark Ready</button>
+     </div>`
+  );
+}
+
+function saveAuditEditQuestionModal(uidVal) {
+  const st = pyqAuditState;
+  if (!st) return;
+  const mm = st.mismatches.find((x) => x.uid === uidVal);
+  if (!mm) return;
+  const bank = st.loadedBanks[mm.pyqId];
+  const qObj = bank && bank.find((q) => q.id === mm.qId);
+  if (!qObj) return;
+
+  const text = (document.getElementById("au-ed-text").value || "").trim();
+  const A = (document.getElementById("au-ed-a").value || "").trim();
+  const B = (document.getElementById("au-ed-b").value || "").trim();
+  const C = (document.getElementById("au-ed-c").value || "").trim();
+  const D = (document.getElementById("au-ed-d").value || "").trim();
+  const correct = document.getElementById("au-ed-ans").value;
+  const explanation = (document.getElementById("au-ed-exp").value || "").trim();
+
+  if (!text || !A || !B || !C || !D) {
+    showToast("Question aur chaaro options bharo!", "warn");
+    return;
+  }
+
+  qObj.text = text;
+  qObj.options = { A, B, C, D };
+  qObj.correct = correct;
+  if (explanation) qObj.explanation = explanation;
+  else delete qObj.explanation;
+
+  mm.text = text;
+  mm.options = { A, B, C, D };
+  mm.oldCorrect = correct;
+  mm.chosenAction = "edited";
+  st.dirtyEditedChapters[mm.pyqId] = true;
+
+  closeModal();
+  haptic(16);
+  showToast("Sawal edit ho gaya! Neeche Cloud Save button dabao.", "success");
+  renderPyqBulkAuditScreen();
+}
+
+function markAuditQuestionDeleted(uidVal) {
+  const st = pyqAuditState;
+  if (!st) return;
+  const mm = st.mismatches.find((x) => x.uid === uidVal);
+  if (!mm) return;
+  mm.chosenAction = mm.chosenAction === "delete" ? "keep" : "delete";
   haptic(12);
   renderPyqBulkAuditScreen();
 }
@@ -3980,15 +4398,15 @@ function renderPyqBulkAuditScreen() {
   const pickedQs = pickedChapters.reduce((s, m) => s + (m.totalQ || 0), 0);
   const scopeTitle = st.scopeType === "full" ? (st.scopeKey && st.scopeKey !== "all" ? st.scopeKey : "PYQ Full Mocks") : st.scopeKey;
 
-  const activeFixesCount = st.mismatches.filter((x) => x.chosenAction !== "keep").length;
+  const activeFixesCount = st.mismatches.filter((x) => !["keep"].includes(x.chosenAction)).length;
+  const dirtyManualCount = Object.keys(st.dirtyEditedChapters || {}).length;
   const totalExpFilled = Object.values(st.expFilledByChapter || {}).reduce((a, b) => a + b, 0);
 
-  // Chapter picker card (collapsed neatly once mismatches are shown)
   const pickerHtml = !st.running
     ? `<div class="card anim-in" style="padding:13px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
            <div>
-             <strong style="font-size:13.5px;">1. Chapters Chuno (Blind Check Ke Liye)</strong>
+             <strong style="font-size:13.5px;">1. Chapters Chuno (Recommended: 2–3 Ch ek baar me)</strong>
              <div id="audit-sel-summary" class="muted" style="font-size:11.5px;">${pickedChapters.length}/${st.chapters.length} Selected (${pickedQs} Qs)</div>
            </div>
            <div style="display:flex;gap:5px;">
@@ -4020,27 +4438,26 @@ function renderPyqBulkAuditScreen() {
              <option value="Same as question" ${st.lang === "Same as question" ? "selected" : ""}>Same as Question</option>
            </select>
            <select id="audit-model" style="padding:7px 10px;font-size:12.5px;" onchange="if(pyqAuditState) pyqAuditState.modelPref=this.value;">
-             <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Backup ON)</option>
-             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen</option>
+             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen / Tier-1 (Best Accuracy)</option>
+             <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Lite Backup ON)</option>
            </select>
          </div>
 
          <label class="single-opt-check" style="margin-bottom:10px;">
            <input type="checkbox" id="audit-fill-exp" ${st.fillMissingExp ? "checked" : ""} onchange="if(pyqAuditState) pyqAuditState.fillMissingExp=this.checked;" />
-           <span>Jis question me explanation nahi hai, usme AI ki 2-line explanation bhi saath me bhar do</span>
+           <span>Jis sahi question me explanation nahi hai, usme AI ki 2-line explanation bhi saath me bhar do</span>
          </label>
 
          <button type="button" id="btn-audit-start" class="btn btn-ai-magic btn-full" ${pickedChapters.length === 0 ? "disabled" : ""} onclick="runPyqBulkAuditScan()">
-           🚀 Start Blind AI Audit (${pickedChapters.length} Ch • ${pickedQs} Qs)
+           🛡️ Start 2-Stage Strict Audit (${pickedChapters.length} Ch • ${pickedQs} Qs)
          </button>
        </div>`
     : "";
 
-  // Live running progress card
   const runningHtml = st.running
     ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#a5b4fc;padding:14px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-           <strong style="font-size:14px;color:#312e81;">🛡️ Blind AI Audit Chal Raha Hai...</strong>
+           <strong style="font-size:14px;color:#312e81;">🛡️ 2-Stage Strict AI Audit Chal Raha Hai...</strong>
            <button type="button" class="btn btn-sm btn-danger-outline" onclick="stopPyqBulkAuditEarly()">⏹ Stop & Review</button>
          </div>
          <div class="mastery-bar-track" style="height:8px;margin-bottom:8px;">
@@ -4050,25 +4467,24 @@ function renderPyqBulkAuditScreen() {
        </div>`
     : "";
 
-  // Results / Mismatch Review Panel
   let resultsHtml = "";
-  if (!st.running && (st.scannedDone || st.mismatches.length > 0 || totalExpFilled > 0)) {
-    const affectedChapSet = new Set(st.mismatches.filter((x) => x.chosenAction !== "keep").map((x) => x.pyqId));
-    const saveBtnLabel =
-      activeFixesCount > 0 && totalExpFilled > 0 && st.fillMissingExp
-        ? `☁️ ${activeFixesCount} Answer Fixes + ${totalExpFilled} Exp Cloud Par Save Karo`
-        : activeFixesCount > 0
-        ? `☁️ ${activeFixesCount} Answer Fixes (${affectedChapSet.size} Ch) Cloud Par Save Karo`
-        : totalExpFilled > 0 && st.fillMissingExp
-        ? `☁️ ${totalExpFilled} Nayi Explanations Cloud Par Save Karo`
-        : "";
+  if (!st.running && (st.scannedDone || st.mismatches.length > 0 || totalExpFilled > 0 || dirtyManualCount > 0)) {
+    const hasAnythingToSave = activeFixesCount > 0 || (totalExpFilled > 0 && st.fillMissingExp) || dirtyManualCount > 0;
+    const affectedChapSet = new Set([
+      ...st.mismatches.filter((x) => x.chosenAction !== "keep").map((x) => x.pyqId),
+      ...Object.keys(st.dirtyEditedChapters || {})
+    ]);
+    const saveBtnLabel = hasAnythingToSave
+      ? `☁️ Sabhi Changes (${affectedChapSet.size || 1} Ch${activeFixesCount ? ` • ${activeFixesCount} Fixes` : ""}${totalExpFilled && st.fillMissingExp ? ` • +${totalExpFilled} Exp` : ""}) Cloud Par Save Karo`
+      : "";
 
     if (!st.mismatches.length) {
       resultsHtml = `
         <div class="card anim-in" style="border-color:#6ee7b7;background:#ecfdf5;padding:15px;">
-          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! Koi Galat Answer Nahi Mila</h3>
+          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! Koi Galat Answer Ya Sawal Nahi Mila</h3>
           <div class="muted" style="font-size:12.5px;color:#047857;margin-top:4px;">
-            Total <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters) blind-check hue${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
+            Total <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters) 2-stage verify hue${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
+            ${st.clearedFalseAlarms > 0 ? `<br/>⚖️ Judge ne <b>${st.clearedFalseAlarms}</b> false alarms khud filter kar diye.` : ""}
             ${totalExpFilled > 0 && st.fillMissingExp ? `<br/>✨ <b>${totalExpFilled}</b> missing explanations ready hain save karne ke liye.` : ""}
           </div>
           ${
@@ -4081,54 +4497,94 @@ function renderPyqBulkAuditScreen() {
     } else {
       const cards = st.mismatches
         .map((mm, i) => {
+          const isFault = mm.issueType && mm.issueType !== "wrong_answer";
           const isKeep = mm.chosenAction === "keep";
-          const targetOpt = mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
+          const isDelete = mm.chosenAction === "delete";
+          const isEdited = mm.chosenAction === "edited";
+          const targetOpt = mm.chosenAction === "ai" ? mm.aiCorrect : ["A", "B", "C", "D"].includes(mm.chosenAction) ? mm.chosenAction : mm.oldCorrect;
+
+          const faultLabel =
+            mm.issueType === "bad_question"
+              ? "⚠️ Sawal Galat / Adhura Hai"
+              : mm.issueType === "bad_options"
+              ? "⚠️ Options Galat Hain"
+              : mm.issueType === "outdated"
+              ? "⏳ Outdated Sawal"
+              : "";
+
           const optsHtml = ["A", "B", "C", "D"]
             .map((k) => {
               const isOld = k === mm.oldCorrect;
-              const isAi = k === mm.aiCorrect;
-              const isManualSel = !isKeep && k === targetOpt && !isAi;
+              const isAi = !isFault && k === mm.aiCorrect;
+              const isManualSel = !isKeep && !isDelete && !isEdited && k === targetOpt && !isAi;
               const bg = isAi ? "#ecfdf5" : isManualSel ? "#eef2ff" : isOld ? "#ffe4e6" : "#fff";
               const bd = isAi ? "#6ee7b7" : isManualSel ? "#818cf8" : isOld ? "#fda4af" : "var(--border)";
               const lbl = isAi
                 ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>`
                 : isOld
-                ? ` <b style="color:var(--danger);">(Purana ❌)</b>`
+                ? ` <b style="color:var(--danger);">(Purana${isEdited ? " Updated" : ""})</b>`
                 : "";
               return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(mm.options[k])}${lbl}</div>`;
             })
             .join("");
 
+          const borderCol = isDelete ? "#e11d48" : isEdited ? "#10b981" : isKeep ? "var(--border)" : isFault ? "#f59e0b" : "#fda4af";
+          const cardBg = isDelete ? "#fff1f2" : isEdited ? "#ecfdf5" : isKeep ? "#f8fafc" : "#fff";
+
           return `
-            <div class="card perf-card" style="padding:12px;margin-bottom:9px;border:1.5px solid ${isKeep ? "var(--border)" : "#fda4af"};background:${isKeep ? "#f8fafc" : "#fff"};opacity:${isKeep ? "0.75" : "1"};">
+            <div class="card perf-card" style="padding:12px;margin-bottom:9px;border:1.5px solid ${borderCol};background:${cardBg};opacity:${isKeep ? "0.8" : "1"};">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
                 <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
-                  <span class="q-num-badge" style="background:#ffe4e6;color:#be123c;">#${i + 1}</span>
+                  <span class="q-num-badge" style="background:${isFault ? "#fef3c7" : "#ffe4e6"};color:${isFault ? "#b45309" : "#be123c"};">#${i + 1}</span>
                   <span class="badge badge-completed">${esc(mm.chapterTitle)} • Q${mm.qIndex + 1}</span>
                 </div>
-                <div style="display:flex;gap:5px;">
-                  <span class="badge" style="background:var(--danger-bg);color:var(--danger);">Old: ${mm.oldCorrect}</span>
-                  <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  ${
+                    isDelete
+                      ? `<span class="badge" style="background:var(--danger);color:#fff;">🗑️ Marked For Delete</span>`
+                      : isEdited
+                      ? `<span class="badge badge-live">✓ Manually Edited</span>`
+                      : isFault
+                      ? `<span class="badge badge-draft">${faultLabel}</span>`
+                      : `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Old: ${mm.oldCorrect}</span>
+                         <span class="badge badge-live">⚖️ Judge AI: ${mm.aiCorrect}</span>`
+                  }
                 </div>
               </div>
               <div style="font-size:13.5px;font-weight:700;line-height:1.45;margin-bottom:8px;white-space:pre-wrap;">${esc(mm.text)}</div>
               ${optsHtml}
-              ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
+              ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Judge Report:</b> ${esc(mm.issueNote)}</div>` : ""}
+              ${mm.aiExp && !mm.customExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof (${mm.aiCorrect || "Note"}):</b> ${esc(mm.aiExp)}</div>` : ""}
+              ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Exp (Option ${mm.customExpForOpt}):</b> ${esc(mm.customExp)}</div>` : ""}
               <div class="btn-row" style="margin-top:8px;align-items:center;">
-                <button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
-                  ${mm.chosenAction === "ai" ? "✓ Selected: " : ""}AI Wala (${mm.aiCorrect})
-                </button>
+                ${
+                  !isFault && mm.aiCorrect
+                    ? `<button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
+                         ${mm.chosenAction === "ai" ? "✓ " : ""}AI Wala (${mm.aiCorrect})
+                       </button>`
+                    : ""
+                }
                 <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${mm.uid}', 'keep')">
                   ${isKeep ? "✓ " : ""}Purana (${mm.oldCorrect}) Rakho
                 </button>
-                <select style="width:auto;padding:6px 8px;font-size:12px;border-radius:10px;" onchange="setAuditMismatchAction('${mm.uid}', this.value)">
-                  <option value="ai" ${mm.chosenAction === "ai" ? "selected" : ""}>Fix: ${mm.aiCorrect}</option>
-                  ${["A", "B", "C", "D"]
-                    .filter((k) => k !== mm.aiCorrect && k !== mm.oldCorrect)
-                    .map((k) => `<option value="${k}" ${mm.chosenAction === k ? "selected" : ""}>Manual: ${k}</option>`)
-                    .join("")}
-                  <option value="keep" ${isKeep ? "selected" : ""}>Skip (${mm.oldCorrect})</option>
-                </select>
+                <button type="button" class="btn btn-sm btn-outline" onclick="openAuditEditQuestionModal('${mm.uid}')">✏️ Edit Q</button>
+                ${
+                  isKeep || ["A", "B", "C", "D"].includes(mm.chosenAction)
+                    ? `<button type="button" class="btn btn-sm btn-primary" onclick="rewriteAuditExpForChosenOption('${mm.uid}')">✨ Opt ${targetOpt} Exp Banao</button>`
+                    : ""
+                }
+                ${
+                  isFault
+                    ? `<button type="button" class="btn btn-sm ${isDelete ? "btn-warn" : "btn-danger-outline"}" onclick="markAuditQuestionDeleted('${mm.uid}')">${isDelete ? "↩ Undo Del" : "🗑️ Del Q"}</button>`
+                    : `<select style="width:auto;padding:6px 8px;font-size:12px;border-radius:10px;" onchange="setAuditMismatchAction('${mm.uid}', this.value)">
+                         <option value="ai" ${mm.chosenAction === "ai" ? "selected" : ""}>Fix: ${mm.aiCorrect}</option>
+                         ${["A", "B", "C", "D"]
+                           .filter((k) => k !== mm.aiCorrect && k !== mm.oldCorrect)
+                           .map((k) => `<option value="${k}" ${mm.chosenAction === k ? "selected" : ""}>Manual: ${k}</option>`)
+                           .join("")}
+                         <option value="keep" ${isKeep ? "selected" : ""}>Skip (${mm.oldCorrect})</option>
+                       </select>`
+                }
               </div>
             </div>`;
         })
@@ -4138,9 +4594,9 @@ function renderPyqBulkAuditScreen() {
         <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <div>
-              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Galat / Mismatched Answers Mile!</strong>
+              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Double-Verified Issues Mile!</strong>
               <div class="muted" style="font-size:11.5px;color:#9f1239;">
-                Scanned: ${st.scannedQsCount} Qs (${st.scannedChaptersCount} Ch)${st.usedModel ? ` • ${esc(st.usedModel)}` : ""}
+                Scanned: ${st.scannedQsCount} Qs (${st.scannedChaptersCount} Ch)${st.clearedFalseAlarms ? ` • ⚖️ ${st.clearedFalseAlarms} false alarms auto-removed` : ""}${st.usedModel ? ` • ${esc(st.usedModel)}` : ""}
               </div>
             </div>
             <div style="display:flex;gap:5px;">
@@ -4152,7 +4608,7 @@ function renderPyqBulkAuditScreen() {
           ${
             saveBtnLabel
               ? `<button type="button" id="btn-audit-save" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>`
-              : `<div class="muted" style="font-size:12px;">Kisi mismatch par "AI Wala" select karo save karne ke liye.</div>`
+              : `<div class="muted" style="font-size:12px;">Koi fix, edit ya explanation select karo save karne ke liye.</div>`
           }
         </div>
         ${cards}
@@ -4169,12 +4625,12 @@ function renderPyqBulkAuditScreen() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="exitPyqBulkAudit()">&larr; Back</button>
-      <span class="ai-status-pill ai-ready">⚡ 4 Hydrogen Blind Audit</span>
+      <span class="ai-status-pill ai-ready">⚖️ 2-Stage Judge Audit</span>
     </div>
 
     <div class="card hero-result-card anim-in" style="padding:15px;">
-      <h3 style="font-size:16.5px;">🛡️ ${esc(scopeTitle)} — Bulk Answer Audit</h3>
-      <div class="hero-sub">Already uploaded chapters ka automatic blind check • Sirf galat answers highlight honge</div>
+      <h3 style="font-size:16.5px;">🛡️ ${esc(scopeTitle)} — Strict 2-Stage Audit</h3>
+      <div class="hero-sub">Pass 1 Blind Check + Pass 2 Chief-Examiner Judge • Galat Answers, Broken Qs & Wrong Options sab pakdega</div>
     </div>
 
     ${runningHtml}
@@ -4211,24 +4667,25 @@ async function runPyqBulkAuditScan() {
   st.scannedDone = false;
   st.scannedChaptersCount = 0;
   st.scannedQsCount = 0;
+  st.clearedFalseAlarms = 0;
   st.totalTargetQs = picked.reduce((s, m) => s + (m.totalQ || 0), 0);
   st.loadedBanks = {};
   st.expFilledByChapter = {};
+  st.dirtyEditedChapters = {};
   st.mismatches = [];
 
   renderPyqBulkAuditScreen();
 
   const startedMs = Date.now();
   let statusText = "⏳ Chapters cloud se load ho rahe hain...";
+  let progressPct = 4;
+
   const updateBanner = () => {
     const sec = Math.floor((Date.now() - startedMs) / 1000);
     const el = document.getElementById("audit-live-banner");
     if (el) el.textContent = `${statusText} (${sec}s)`;
     const bar = document.getElementById("audit-prog-bar");
-    if (bar && st.totalTargetQs > 0) {
-      const pct = Math.max(4, Math.min(100, Math.round((st.scannedQsCount / st.totalTargetQs) * 100)));
-      bar.style.width = `${pct}%`;
-    }
+    if (bar) bar.style.width = `${Math.max(4, Math.min(100, progressPct))}%`;
   };
   updateBanner();
   const liveClock = setInterval(updateBanner, 1000);
@@ -4236,8 +4693,10 @@ async function runPyqBulkAuditScan() {
   const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
   const batchSize = 20;
   let globalBatchCounter = 0;
+  const pass1Suspects = [];
 
   try {
+    // PASS 1: Reason-First Blind Check (20 Qs/batch, temp 0.1)
     for (let cIdx = 0; cIdx < picked.length; cIdx++) {
       if (!pyqAuditState || st.abortRequested) break;
       const meta = picked[cIdx];
@@ -4247,7 +4706,6 @@ async function runPyqBulkAuditScan() {
       const origQs = await fetchPyqQuestions(meta.id, false);
       if (!origQs.length) continue;
 
-      // Clone questions for safe local mutation before explicit cloud save
       const clonedQs = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
       st.loadedBanks[meta.id] = clonedQs;
 
@@ -4265,7 +4723,7 @@ async function runPyqBulkAuditScan() {
           usrPrompt,
           st.modelPref,
           (model, tag) => {
-            statusText = `🛡️ Ch ${cIdx + 1}/${picked.length} (${meta.title.slice(0, 18)}) • ${model} (${tag}) • ${st.scannedQsCount}/${st.totalTargetQs} Qs • 🚨 ${st.mismatches.length}`;
+            statusText = `🛡️ Pass 1/2: Ch ${cIdx + 1}/${picked.length} (${meta.title.slice(0, 16)}) • ${model} (${tag}) • ${st.scannedQsCount}/${st.totalTargetQs} Qs`;
             updateBanner();
           },
           globalBatchCounter++
@@ -4279,17 +4737,21 @@ async function runPyqBulkAuditScan() {
           if (isNaN(idxNum) || !clonedQs[idxNum]) return;
 
           const q = clonedQs[idxNum];
+          const stFlag = String(item.status || "ok").trim().toLowerCase();
           const aiAns = String(item.correct || item.answer || item.ans || "")
             .trim()
             .toUpperCase()
             .replace(/[^A-D]/g, "")
             .slice(0, 1);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
+          const analysisText = String(item.analysis || "").trim();
 
           st.scannedQsCount++;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag);
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct;
 
-          if (["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct) {
-            st.mismatches.push({
+          if (isFault || isMismatch) {
+            pass1Suspects.push({
               uid: `${meta.id}_${idxNum}`,
               pyqId: meta.id,
               chapterTitle: meta.title,
@@ -4298,9 +4760,10 @@ async function runPyqBulkAuditScan() {
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
-              aiCorrect: aiAns,
-              aiExp: expText,
-              chosenAction: "ai"
+              firstStatus: isFault ? stFlag : "mismatch",
+              firstAiAns: aiAns,
+              firstAnalysis: analysisText || expText,
+              firstExp: expText
             });
           } else if (st.fillMissingExp && expText && (!q.explanation || !q.explanation.trim())) {
             q.explanation = expText;
@@ -4308,6 +4771,7 @@ async function runPyqBulkAuditScan() {
           }
         });
 
+        progressPct = Math.round((st.scannedQsCount / Math.max(1, st.totalTargetQs)) * 78);
         updateBanner();
         if (b < totalBatches - 1 || cIdx < picked.length - 1) {
           const gapMs = apiKeys.length > 1 ? 250 : 800;
@@ -4318,20 +4782,129 @@ async function runPyqBulkAuditScan() {
       if (!st.abortRequested) st.scannedChaptersCount++;
     }
 
+    // PASS 2: STRICT JUDGE CROSS-CHECK ONLY ON PASS-1 SUSPECTS (5 Qs/batch!)
+    if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
+      const judgeBatchSize = 5;
+      const totalJB = Math.ceil(pass1Suspects.length / judgeBatchSize);
+
+      for (let jb = 0; jb < totalJB; jb++) {
+        if (!pyqAuditState || st.abortRequested) break;
+        const jChunk = pass1Suspects.slice(jb * judgeBatchSize, (jb + 1) * judgeBatchSize);
+        const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(st.lang, jChunk);
+
+        try {
+          const jRes = await callGeminiTextJsonBatch(
+            apiKeys,
+            jSys,
+            jUsr,
+            st.modelPref,
+            (model, tag) => {
+              statusText = `⚖️ Pass 2/2 Strict Judge (${model} ${tag}) • Re-checking ${jb * judgeBatchSize + 1}–${Math.min(pass1Suspects.length, (jb + 1) * judgeBatchSize)}/${pass1Suspects.length} suspects...`;
+              updateBanner();
+            },
+            globalBatchCounter++
+          );
+
+          jRes.items.forEach((jItem, pos) => {
+            const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+            const sup = jChunk[localI] || jChunk[pos];
+            if (!sup) return;
+
+            const verdict = String(jItem.verdict || "").trim().toLowerCase();
+            const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+            const jExp = String(jItem.explanation || "").trim();
+            const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+
+            if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+              st.clearedFalseAlarms++;
+              const bank = st.loadedBanks[sup.pyqId];
+              const qRef = bank && bank[sup.qIndex];
+              if (st.fillMissingExp && qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
+                qRef.explanation = jExp;
+                st.expFilledByChapter[sup.pyqId] = (st.expFilledByChapter[sup.pyqId] || 0) + 1;
+              }
+            } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+              st.mismatches.push({
+                uid: sup.uid,
+                pyqId: sup.pyqId,
+                chapterTitle: sup.chapterTitle,
+                qIndex: sup.qIndex,
+                qId: sup.qId,
+                text: sup.text,
+                options: sup.options,
+                oldCorrect: sup.oldCorrect,
+                issueType: verdict,
+                issueNote: jNote || jExp,
+                aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
+                aiExp: jExp,
+                chosenAction: "keep" // Broken Q needs explicit Edit or Delete by Admin
+              });
+            } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
+              st.mismatches.push({
+                uid: sup.uid,
+                pyqId: sup.pyqId,
+                chapterTitle: sup.chapterTitle,
+                qIndex: sup.qIndex,
+                qId: sup.qId,
+                text: sup.text,
+                options: sup.options,
+                oldCorrect: sup.oldCorrect,
+                issueType: "wrong_answer",
+                issueNote: "",
+                aiCorrect: jAns,
+                aiExp: jExp || sup.firstExp,
+                chosenAction: "ai"
+              });
+            }
+          });
+        } catch (_) {
+          // If Judge pass hits limit, keep Pass 1 suspects safely for user review
+          jChunk.forEach((sup) => {
+            const isF = ["bad_question", "bad_options", "outdated"].includes(sup.firstStatus);
+            st.mismatches.push({
+              uid: sup.uid,
+              pyqId: sup.pyqId,
+              chapterTitle: sup.chapterTitle,
+              qIndex: sup.qIndex,
+              qId: sup.qId,
+              text: sup.text,
+              options: sup.options,
+              oldCorrect: sup.oldCorrect,
+              issueType: isF ? sup.firstStatus : "wrong_answer",
+              issueNote: isF ? sup.firstAnalysis : "",
+              aiCorrect: isF ? "" : sup.firstAiAns,
+              aiExp: sup.firstExp,
+              chosenAction: isF ? "keep" : "ai"
+            });
+          });
+        }
+
+        progressPct = Math.min(99, 78 + Math.round(((jb + 1) / totalJB) * 21));
+        updateBanner();
+      }
+    }
+
     st.scannedDone = true;
+    progressPct = 100;
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(25);
     if (st.mismatches.length > 0) {
-      showToast(`🚨 Audit Complete (${totalSec}s): ${st.mismatches.length} galat answers mile! Review karke Save dabao.`, "warn");
+      showToast(
+        `🚨 ${st.mismatches.length} Double-Verified Issues Mile!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms removed)` : ""} • ${totalSec}s`,
+        "warn"
+      );
     } else {
-      showToast(`✅ Audit Complete (${totalSec}s): Sabhi ${st.scannedQsCount} answers bilkul sahi hain!`, "success");
+      showToast(
+        `✅ Sabhi ${st.scannedQsCount} Qs 100% Sahi Hain!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms auto-clear)` : ""} • ${totalSec}s`,
+        "success"
+      );
     }
   } catch (err) {
     console.error(err);
     st.scannedDone = st.scannedQsCount > 0;
     showToast(
       st.mismatches.length > 0
-        ? `Audit ruk gaya par ab tak ${st.mismatches.length} mismatches safe hain — pehle inhe save kar lo.`
+        ? `Audit ruk gaya par ab tak ${st.mismatches.length} verified issues safe hain.`
         : err.message || "AI Audit me network/limit issue aaya.",
       "warn"
     );
@@ -4348,17 +4921,31 @@ async function savePyqBulkAuditFixes() {
   const st = pyqAuditState;
   if (!st || st.running) return;
 
-  const dirtyIds = new Set();
-  const activeFixes = st.mismatches.filter((x) => x.chosenAction !== "keep");
+  const dirtyIds = new Set(Object.keys(st.dirtyEditedChapters || {}));
+  const deleteIdsByChap = {};
+  const activeFixes = st.mismatches.filter((x) => !["keep", "edited"].includes(x.chosenAction));
 
   activeFixes.forEach((mm) => {
     const bank = st.loadedBanks[mm.pyqId];
-    if (!bank || !bank[mm.qIndex]) return;
+    if (!bank) return;
+
+    if (mm.chosenAction === "delete") {
+      if (!deleteIdsByChap[mm.pyqId]) deleteIdsByChap[mm.pyqId] = new Set();
+      deleteIdsByChap[mm.pyqId].add(mm.qId);
+      dirtyIds.add(mm.pyqId);
+      return;
+    }
+
+    const qObj = bank.find((q) => q.id === mm.qId);
+    if (!qObj) return;
     const newAns = mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
     if (["A", "B", "C", "D"].includes(newAns)) {
-      bank[mm.qIndex].correct = newAns;
-      if (mm.aiExp && (mm.chosenAction === "ai" || !bank[mm.qIndex].explanation)) {
-        bank[mm.qIndex].explanation = mm.aiExp;
+      qObj.correct = newAns;
+      // STRICT RULE: AI ki explanation SIRF tab save karo jab user ne AI wala option accept kiya ho (ya customExp banwayi ho)!
+      if (mm.customExp && mm.customExpForOpt === newAns) {
+        qObj.explanation = mm.customExp;
+      } else if (mm.chosenAction === "ai" && mm.aiExp) {
+        qObj.explanation = mm.aiExp;
       }
       dirtyIds.add(mm.pyqId);
     }
@@ -4386,8 +4973,13 @@ async function savePyqBulkAuditFixes() {
     for (let i = 0; i < idsToSave.length; i++) {
       const pid = idsToSave[i];
       const meta = pyqIndexCache.metas.find((m) => m.id === pid);
-      const bank = st.loadedBanks[pid];
+      let bank = st.loadedBanks[pid];
       if (!meta || !bank) continue;
+
+      if (deleteIdsByChap[pid] && deleteIdsByChap[pid].size > 0) {
+        bank = bank.filter((q) => !deleteIdsByChap[pid].has(q.id));
+        st.loadedBanks[pid] = bank;
+      }
 
       if (statusEl) {
         statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Saving Chapter ${i + 1}/${idsToSave.length}: <b>${esc(meta.title)}</b>...</div>`;
@@ -4398,15 +4990,15 @@ async function savePyqBulkAuditFixes() {
       savedChapters++;
     }
 
-    // Remove saved mismatches & reset filled exp counters
     const savedSet = new Set(idsToSave);
     st.mismatches = st.mismatches.filter((x) => x.chosenAction === "keep" || !savedSet.has(x.pyqId));
     idsToSave.forEach((pid) => {
       delete st.expFilledByChapter[pid];
+      delete st.dirtyEditedChapters[pid];
     });
 
     haptic(28);
-    showToast(`🔥 ${activeFixes.length} Answer Fixes (${savedChapters} Chapters) Cloud Par Save Ho Gaye!`, "success");
+    showToast(`🔥 Changes (${savedChapters} Chapters) Cloud Par Save Ho Gaye!`, "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
     console.error(err);
