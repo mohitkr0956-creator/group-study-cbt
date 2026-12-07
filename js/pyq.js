@@ -4074,14 +4074,19 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
     // PASS 2: 2ND-TIME DEEP RE-ANALYSIS ONLY ON FLAGGED QUESTIONS!
     let confirmedIssues = 0;
     let clearedFalseAlarms = 0;
+    let studioPass2Skipped = 0;
 
     if (suspects.length > 0 && pyqStudio) {
+      statusText = `⏳ Pass 1 done (${suspects.length} doubtful) • 4s me Pass 2 (Google Judge) shuru...`;
+      updateLiveBanner();
+      await new Promise((r) => setTimeout(r, 4000));
+
       const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 4500, 5);
       let judgedCount = 0;
 
       await cbtRunParallelBatches({
         batches: judgeBatches,
-        concurrency: Math.min(apiKeys.length, 2),
+        concurrency: 1,
         shouldAbort: () => !pyqStudio,
         bisectBatchFn: true,
         processBatch: async (jChunk, jbIdx) => {
@@ -4148,7 +4153,8 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
             });
           } catch (jErr) {
             console.warn("Studio Pass-2 Judge skipped batch due to API limit:", jErr);
-            showToast("⚠️ Pass 2 Google Judge limit par ruk gaya — unverified guesses ko galat mark nahi kiya.", "warn");
+            studioPass2Skipped += jChunk.length;
+            showToast(`⚠️ Pass 2 limit par ruk gaya (${jChunk.length} Qs pending) — 20s baad retry karo.`, "warn");
           }
         }
       });
@@ -4247,6 +4253,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       proPack: null,
       proCopiedParts: {},
       proMergedBatches: 0,
+      pendingPass2Suspects: [],
       mismatches: []
     };
 
@@ -4726,7 +4733,28 @@ function renderPyqBulkAuditScreen() {
       ? `☁️ Sabhi Changes (${affectedChapSet.size || 1} Ch${activeFixesCount ? ` • ${activeFixesCount} Fixes` : ""}${totalExpFilled ? ` • +${totalExpFilled} Short Lines` : ""}) Cloud Par Save Karo`
       : "";
 
-    if (!st.mismatches.length) {
+    const pendingP2Count = Array.isArray(st.pendingPass2Suspects) ? st.pendingPass2Suspects.length : 0;
+    const pendingP2CardHtml = pendingP2Count > 0
+      ? `<div class="card anim-in" style="border:1.5px solid #f59e0b;background:#fffbeb;padding:14px;">
+           <h3 style="color:#92400e;font-size:15px;">⏸️ Pass 2 Pending (${pendingP2Count} Doubtful Qs Baki Hain)</h3>
+           <div class="muted" style="font-size:12px;color:#b45309;margin-top:4px;">
+             Pass 1 (${st.scannedQsCount} Qs) complete ho gaya tha, par API 1-min limit ki wajah se in <b>${pendingP2Count} sawalon</b> ka Google Judge check baki hai. 20s ruk kar neeche button dabao — Pass 1 dubara nahi chalega!
+           </div>
+           <div class="btn-row" style="margin-top:10px;">
+             <button type="button" class="btn btn-warn btn-sm" style="flex:1;" onclick="retryPendingBulkPass2()">🔄 Retry Pass 2 Only (${pendingP2Count} Qs)</button>
+             <button type="button" class="btn btn-outline btn-sm" onclick="copyPendingPass2Prompt()">📋 Copy for Gemini App</button>
+           </div>
+         </div>`
+      : "";
+
+    if (!st.mismatches.length && pendingP2Count > 0) {
+      resultsHtml = pendingP2CardHtml + (saveBtnLabel
+        ? `<div class="card anim-in" style="padding:12px;">
+             <div id="audit-save-status" class="hidden" style="margin-bottom:8px;"></div>
+             <button type="button" id="btn-audit-save" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>
+           </div>`
+        : "");
+    } else if (!st.mismatches.length && !st.lastError) {
       resultsHtml = `
         <div class="card anim-in" style="border-color:#6ee7b7;background:#ecfdf5;padding:15px;">
           <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! Koi Galat Answer Ya Sawal Nahi Mila</h3>
@@ -4840,7 +4868,7 @@ function renderPyqBulkAuditScreen() {
         })
         .join("");
 
-      resultsHtml = `
+      resultsHtml = pendingP2CardHtml + `
         <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <div>
@@ -4933,6 +4961,7 @@ async function runPyqBulkAuditScan() {
   st.expFilledByChapter = {};
   st.dirtyEditedChapters = {};
   st.lastError = "";
+  st.pendingPass2Suspects = [];
   st.mismatches = [];
 
   renderPyqBulkAuditScreen();
@@ -5107,12 +5136,16 @@ async function runPyqBulkAuditScan() {
 
     // PASS 2: 2ND-TIME DEEP RE-ANALYSIS ONLY ON FLAGGED QUESTIONS!
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
+      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} doubtful) • 4s cool-down ke baad Pass 2 (Google Judge)...`;
+      updateBanner();
+      await new Promise((r) => setTimeout(r, 4000));
+
       const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 4500, 5);
       let judgedSoFar = 0;
 
       await cbtRunParallelBatches({
         batches: judgeBatches,
-        concurrency: Math.min(apiKeys.length, 2),
+        concurrency: 1,
         shouldAbort: () => !pyqAuditState || st.abortRequested,
         bisectBatchFn: true,
         processBatch: async (jChunk, jbIdx) => {
@@ -5189,7 +5222,8 @@ async function runPyqBulkAuditScan() {
             });
           } catch (jErr) {
             console.warn("Bulk Pass-2 Judge skipped batch due to API limit:", jErr);
-            st.lastError = "Pass 2 (Google Judge) API limit par ruk gaya: " + ((jErr && jErr.message) || "429") + " — isliye kacche Pass-1 guesses ko galat nahi dikhaya gaya.";
+            st.pendingPass2Suspects.push(...jChunk);
+            st.lastError = "Pass 2 (Google Judge) API limit par ruk gaya: " + ((jErr && jErr.message) || "429") + " — neeche 1-Click 'Retry Pass 2 Only' se sirf bache hue sawal verify kar lo.";
           }
 
           progressPct = Math.min(99, 75 + Math.round((judgedSoFar / Math.max(1, pass1Suspects.length)) * 24));
@@ -5202,7 +5236,12 @@ async function runPyqBulkAuditScan() {
     progressPct = 100;
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(25);
-    if (st.mismatches.length > 0) {
+    if (st.pendingPass2Suspects && st.pendingPass2Suspects.length > 0) {
+      showToast(
+        `⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs baki hain (20s baad 'Retry Pass 2 Only' dabao).`,
+        "warn"
+      );
+    } else if (st.mismatches.length > 0) {
       showToast(
         `🚨 2-Stage Final: ${st.mismatches.length} Pakke Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
         "warn"
@@ -5848,5 +5887,134 @@ async function verifySingleAuditQWithGoogle(uidVal) {
     showToast(err.message || "Google Verify fail ho gaya.", "warn");
   } finally {
     setLoading(false);
+  }
+}
+
+
+/* =========================================================
+   13. 1-CLICK RETRY PASS 2 ONLY (NO NEED TO RE-RUN PASS 1!)
+========================================================= */
+async function retryPendingBulkPass2() {
+  const st = pyqAuditState;
+  if (!st || st.running || !Array.isArray(st.pendingPass2Suspects) || !st.pendingPass2Suspects.length) return;
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("API Key nahi mili!", "warn");
+    return;
+  }
+
+  const queue = st.pendingPass2Suspects.slice();
+  st.pendingPass2Suspects = [];
+  st.lastError = "";
+  const mode = st.auditMode || "audit_and_exp";
+
+  setLoading(true, `⚖️ Retrying Pass 2 Google Judge (${queue.length} Qs)...`);
+  try {
+    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 4500, 5);
+    const existingUids = new Set(st.mismatches.map((x) => x.uid));
+
+    await cbtRunParallelBatches({
+      batches: judgeBatches,
+      concurrency: 1,
+      bisectBatchFn: true,
+      processBatch: async (jChunk, jbIdx) => {
+        if (jbIdx > 0) await new Promise((r) => setTimeout(r, 1500));
+        const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(st.lang || "Hindi", jChunk);
+        try {
+          const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, "smart", null, jbIdx, {
+            useJudgeTier: true,
+            useGoogleSearch: true,
+            responseSchema: CBT_AI_SCHEMAS.pass2Judge,
+            thinkingBudget: 3072,
+            maxOutputTokens: 24576,
+            timeoutMs: 90000
+          });
+          st.usedModel = jRes.usedModel || st.usedModel;
+
+          jRes.items.forEach((jItem, pos) => {
+            const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+            const sup = jChunk[localI] || jChunk[pos];
+            if (!sup) return;
+
+            const verdict = String(jItem.verdict || "").trim().toLowerCase();
+            const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+            const jExp = String(jItem.explanation || "").trim();
+            const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+            const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+
+            if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+              st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
+              const bank = st.loadedBanks[sup.pyqId];
+              const qRef = bank && bank[sup.qIndex];
+              if (mode === "audit_and_exp" && qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
+                qRef.explanation = jExp;
+                st.expFilledByChapter[sup.pyqId] = (st.expFilledByChapter[sup.pyqId] || 0) + 1;
+              }
+            } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+              if (!existingUids.has(sup.uid)) {
+                existingUids.add(sup.uid);
+                st.mismatches.push({
+                  uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+                  text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+                  issueType: verdict, issueNote: jNote || jExp,
+                  aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp,
+                  sources: jRes.groundingSources || [], chosenAction: "keep"
+                });
+              }
+            } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
+              if (!existingUids.has(sup.uid)) {
+                existingUids.add(sup.uid);
+                st.mismatches.push({
+                  uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+                  text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+                  issueType: "wrong_answer", issueNote: jNote,
+                  aiCorrect: jAns, aiExp: jExp || sup.firstExp,
+                  sources: jRes.groundingSources || [], chosenAction: "ai"
+                });
+              }
+            }
+          });
+        } catch (jErr) {
+          st.pendingPass2Suspects.push(...jChunk);
+          st.lastError = "Pass 2 retry limit par ruk gaya: " + ((jErr && jErr.message) || "429");
+        }
+      }
+    });
+
+    haptic(22);
+    if (st.pendingPass2Suspects.length > 0) {
+      showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs abhi bhi pending hain — 20s baad retry karo.`, "warn");
+    } else if (st.mismatches.length > 0) {
+      showToast(`⚖️ Pass 2 Complete (${st.usedModel || "AI"}): ${st.mismatches.length} Pakke Issues!`, "warn");
+    } else {
+      showToast(`✅ Pass 2 Complete (${st.usedModel || "AI"}): Sabhi Questions 100% Sahi Hain!`, "success");
+    }
+    renderPyqBulkAuditScreen();
+  } finally {
+    setLoading(false);
+  }
+}
+
+async function copyPendingPass2Prompt() {
+  const st = pyqAuditState;
+  if (!st || !Array.isArray(st.pendingPass2Suspects) || !st.pendingPass2Suspects.length) return;
+  const formatted = st.pendingPass2Suspects.map((s) => ({
+    text: s.text,
+    options: s.options,
+    oldCorrect: s.oldCorrect,
+    issueType: s.firstStatus || "verify_web",
+    aiCorrect: s.firstAiAns || "",
+    issueNote: s.firstAnalysis || ""
+  }));
+  const txt = cbtBuildProPass2ReverifyPrompt(st.lang || "Hindi", formatted);
+  try {
+    await navigator.clipboard.writeText(txt);
+    haptic(16);
+    showToast(`📋 ${formatted.length} Pending Qs ka Google-Verify Prompt copy ho gaya! Gemini App me paste karo.`, "success");
+  } catch (_) {
+    cbtDownloadTextFile(`Pending_Pass2_${formatted.length}Qs.txt`, txt);
+    showToast("📁 Pending Qs ki .txt file download ho gayi!", "success");
   }
 }
