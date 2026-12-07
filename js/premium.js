@@ -1607,7 +1607,7 @@ ANTI-REPETITION & QUALITY RULES:
 1. Scan the page systematically from top to bottom so EVERY question tests a DIFFERENT fact/line — NEVER ask two questions on the same fact in different words.
 2. Vary your sentence openings (Who / When / What / Under which / Identify the incorrect pair / Consider the following statements / Arrange in chronological order). NEVER start more than 2 questions in a row with the same opening phrase.
 3. Make the 3 wrong options realistic and close to the right answer.
-4. Put a crisp 1-line memory fact or exam trick in "explanation".
+4. Put a crisp 1-line memory fact or exam trick in "explanation" using the actual answer word/concept (NEVER write "Option A/B/C/D" in explanation). Distribute correct answers randomly across A, B, C, and D.
 5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines}
 
 Return ONLY a valid JSON array with exact keys:
@@ -1729,6 +1729,9 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 
     if (!aiGeneratedPool.length) {
       throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
+    }
+    if (aiMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
+      aiGeneratedPool = cbtRandomizeGeneratedQuiz(aiGeneratedPool, { shuffleOrder: true, balanceOptions: true });
     }
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
@@ -2455,6 +2458,9 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 
     if (!collected.length) {
       throw new Error("Photo clear nahi padh paya. Saaf photo ke saath dobara try karo.");
+    }
+    if (pqCreatorMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
+      collected = cbtRandomizeGeneratedQuiz(collected, { shuffleOrder: true, balanceOptions: true });
     }
 
     statusText = "☁️ Private cloud me save ho raha hai...";
