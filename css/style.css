@@ -45,7 +45,7 @@ body {
     var(--bg);
   color: var(--text);
   min-height: 100vh;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -1390,10 +1390,13 @@ textarea { resize: vertical; min-height: 78px; }
 }
 
 @media (max-width: 600px) {
+  body { background: var(--bg); }
+  .anim-in { animation: none !important; }
   .container { padding: 12px 11px calc(98px + env(safe-area-inset-bottom, 0px)); }
   .exam-body { padding: 10px 11px; }
-  .card { padding: 13px; border-radius: 16px; margin-bottom: 11px; box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05); transition: none; }
-  .card-interactive { transition: transform 0.14s var(--ease); }
+  .card { padding: 13px; border-radius: 16px; margin-bottom: 11px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.045); transition: none; }
+  .card-interactive { transition: transform 0.12s ease-out; }
+  .folder-card, .rank-row, .breakdown-card, .q-list-item, .mastery-row, .option-btn, .filter-pill, .friend-pill, .nav-item { transition: transform 0.12s ease-out, background-color 0.12s ease-out, border-color 0.12s ease-out; }
   .q-topbar { margin-bottom: 9px; padding-bottom: 8px; }
   .q-num-badge { font-size: 11.5px; padding: 4px 9px; }
   .mark-toggle { font-size: 11.5px; padding: 5px 9px; }
@@ -1416,25 +1419,38 @@ textarea { resize: vertical; min-height: 78px; }
 }
 
 /* =========================================================
-   11. 60FPS LONG-LIST & SCROLL PERFORMANCE OPTIMIZATIONS
+   11. 60FPS ZERO-JHATKA SCROLL & TAP PERFORMANCE
 ========================================================= */
-.perf-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 140px;
-  contain: layout style paint;
-}
-
-.perf-card-lg {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 250px;
-  contain: layout style paint;
-}
-
+/* Avoid content-visibility:auto height-guessing jumps on mobile scroll */
+.perf-card,
+.perf-card-lg,
 .ai-q-check-item,
 .q-list-item,
 .vault-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 110px;
+  contain: style;
+}
+
+/* Instant zero-delay taps on mobile */
+button,
+.card-interactive,
+.folder-card,
+.rank-row,
+.breakdown-card,
+.option-btn,
+.filter-pill,
+.friend-pill,
+.quick-pill,
+.nav-item {
+  touch-action: manipulation;
+}
+
+/* Smooth GPU-composited sticky/fixed bars (zero jitter during swipe) */
+.topbar,
+.exam-header,
+.bottom-nav,
+.exam-footer {
+  transform: translateZ(0);
+  backface-visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1444,9 +1460,9 @@ textarea { resize: vertical; min-height: 78px; }
 /* =========================================================
    12. MOBILE TOPBAR FIT + LEITNER STRIP + COMPLETE DARK MODE
 ========================================================= */
-html,
+/* Native GPU scrolling + intact position:sticky (never put overflow-x:hidden on html!) */
 body {
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .topbar {
