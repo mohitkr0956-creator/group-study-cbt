@@ -645,7 +645,7 @@ function cbtStopBlitzMode() {
 function cbtRenderBlitzLauncherHtml() {
   if (!currentUser) return "";
   return `
-    <div class="card cbt-blitz-card anim-in" style="background:linear-gradient(135deg,#0f172a,#1e1b4b);border-color:#4338ca;color:#fff;padding:14px;">
+    <div class="card cbt-blitz-card" style="background:linear-gradient(135deg,#0f172a,#1e1b4b);border-color:#4338ca;color:#fff;padding:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div style="min-width:0;flex:1;">
           <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 10 Random Qs</span>
@@ -679,13 +679,16 @@ function cbtInjectBlitzLauncherIfNeeded() {
   const pyqWidget = document.getElementById("pyq-stats-widget");
   if (isStatsHome && pyqWidget && pyqWidget.parentNode) {
     pyqWidget.parentNode.insertBefore(card, pyqWidget.nextSibling);
-  } else {
-    const firstCard = view.querySelector(".history-group-banner, .card");
-    if (firstCard && firstCard.parentNode) {
-      firstCard.parentNode.insertBefore(card, firstCard);
+  } else if (isAllTestsHome) {
+    // Keep original All Test top layout intact (Group -> Self Quiz -> PYQ Full Mocks -> Blitz -> Subjects)
+    const pyqFullSlot = document.getElementById("alltests-pyq-full-slot");
+    if (pyqFullSlot && pyqFullSlot.parentNode) {
+      pyqFullSlot.parentNode.insertBefore(card, pyqFullSlot.nextSibling);
     } else {
-      view.prepend(card);
+      view.appendChild(card);
     }
+  } else {
+    view.appendChild(card);
   }
 }
 
