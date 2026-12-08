@@ -3444,6 +3444,21 @@ window.startLeitnerDueQuiz = function () {
       }
     }
 
+    // Sync header Practice button count when 'due' filter is active
+    const headerPracBtn = anchor.querySelector("button");
+    if (vaultFilter === "due") {
+      if (dueItems.length > 0) {
+        if (headerPracBtn) {
+          headerPracBtn.textContent = `▶ Practice (${Math.min(dueItems.length, 25)})`;
+          headerPracBtn.style.display = "";
+        }
+      } else if (headerPracBtn) {
+        headerPracBtn.style.display = "none";
+      }
+    } else if (headerPracBtn) {
+      headerPracBtn.style.display = "";
+    }
+
     // If 'due' filter is active, re-render the vault cards strictly to dueItems with Box badges
     const existingCards = document.querySelectorAll("#main-view .vault-card");
     if (vaultFilter === "due") {
