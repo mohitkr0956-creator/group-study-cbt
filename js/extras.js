@@ -1,7 +1,7 @@
 /* =========================================================
    EXTRAS ADD-ON MODULE (js/extras.js)
    100% Client-Side • Zero External Libraries • Zero New API Calls
-   1. Comfort UI Controls: Dark Mode Toggle + A-/A+ Font Scaler
+   1. Compact Dark Mode Toggle (Mobile Topbar Safe — No A-/A+)
    2. Active Exam Keyboard Shortcuts (Live, PYQ, Personal, Blitz)
    3. WhatsApp Scorecard PNG Generator (HTML5 Canvas + Web Share)
    4. Daily 10-Q Blitz Timed Mini-Quiz (6 Min + Streak Credit)
@@ -9,12 +9,8 @@
 
 const CBT_PREF_THEME_KEY = "cbt_pref_theme_v1";
 const CBT_PREF_FONT_KEY = "cbt_pref_font_scale_v1";
-const CBT_FONT_MIN = 0.85;
-const CBT_FONT_MAX = 1.32;
-const CBT_FONT_STEP = 0.08;
 
 let cbtExTheme = "light";
-let cbtExFontScale = 1.0;
 
 // Daily 10-Q Blitz State
 let cbtBlitzActive = false;
@@ -27,21 +23,20 @@ let cbtScLastBlob = null;
 let cbtScLastFilename = "GapShap_Scorecard.png";
 
 /* =========================================================
-   1. COMFORT UI CONTROLS (DARK MODE + FONT SIZE SCALER)
+   1. DARK MODE TOGGLE (MOBILE FIT — NO A-/A+ OVERFLOW)
 ========================================================= */
 function cbtExLoadPrefs() {
   try {
+    // Purana saved font scale reset kar do taaki layout 100% normal rahe
+    localStorage.removeItem(CBT_PREF_FONT_KEY);
+    document.documentElement.style.removeProperty("--cbt-font-scale");
+
     const savedTheme = localStorage.getItem(CBT_PREF_THEME_KEY);
     if (savedTheme === "dark" || savedTheme === "light") {
       cbtExTheme = savedTheme;
     }
-    const savedScale = parseFloat(localStorage.getItem(CBT_PREF_FONT_KEY));
-    if (!isNaN(savedScale) && savedScale >= CBT_FONT_MIN && savedScale <= CBT_FONT_MAX) {
-      cbtExFontScale = Math.round(savedScale * 100) / 100;
-    }
   } catch (_) {}
   cbtExApplyTheme(cbtExTheme, false);
-  cbtExApplyFontScale(cbtExFontScale, false);
 }
 
 function cbtExApplyTheme(mode, persist = true) {
@@ -70,43 +65,25 @@ function cbtExToggleTheme() {
   }
 }
 
-function cbtExApplyFontScale(scale, persist = true) {
-  const clamped = Math.max(CBT_FONT_MIN, Math.min(CBT_FONT_MAX, Math.round(scale * 100) / 100));
-  cbtExFontScale = clamped;
-  document.documentElement.style.setProperty("--cbt-font-scale", String(clamped));
-  if (persist) {
-    try { localStorage.setItem(CBT_PREF_FONT_KEY, String(clamped)); } catch (_) {}
-  }
-}
-
-function cbtExChangeFont(delta) {
-  if (typeof haptic === "function") haptic(8);
-  const next = cbtExFontScale + delta;
-  if (next < CBT_FONT_MIN - 0.001) {
-    if (typeof showToast === "function") showToast("Font size sabse chhota hai");
-    return;
-  }
-  if (next > CBT_FONT_MAX + 0.001) {
-    if (typeof showToast === "function") showToast("Font size sabse bada hai");
-    return;
-  }
-  cbtExApplyFontScale(next, true);
-  const pct = Math.round(cbtExFontScale * 100);
-  if (typeof showToast === "function") showToast(`Text Size: ${pct}%`);
-}
-
 function cbtExInjectTopbarControls() {
   const actions = document.querySelector("#app-topbar .topbar-actions");
-  if (!actions || document.getElementById("btn-cbt-theme")) return;
+  if (!actions) return;
 
-  const ctrlWrap = document.createElement("div");
-  ctrlWrap.className = "cbt-comfort-group";
-  ctrlWrap.innerHTML = `
-    <button type="button" id="btn-cbt-font-dec" class="btn btn-sm btn-glass cbt-comfort-btn" title="Font Chhota Karo" onclick="cbtExChangeFont(-CBT_FONT_STEP)">A-</button>
-    <button type="button" id="btn-cbt-font-inc" class="btn btn-sm btn-glass cbt-comfort-btn" title="Font Bada Karo" onclick="cbtExChangeFont(CBT_FONT_STEP)">A+</button>
-    <button type="button" id="btn-cbt-theme" class="btn btn-sm btn-glass cbt-comfort-btn" title="${cbtExTheme === "dark" ? "Light Mode" : "Dark Mode"}" onclick="cbtExToggleTheme()">${cbtExTheme === "dark" ? "☀️" : "🌙"}</button>
-  `;
-  actions.insertBefore(ctrlWrap, actions.firstChild);
+  // Agar purana A-/A+ wrapper kahin dikhe to hata do
+  const oldWrap = actions.querySelector(".cbt-comfort-group");
+  if (oldWrap) oldWrap.remove();
+
+  if (document.getElementById("btn-cbt-theme")) return;
+
+  const themeBtn = document.createElement("button");
+  themeBtn.type = "button";
+  themeBtn.id = "btn-cbt-theme";
+  themeBtn.className = "btn btn-sm btn-glass cbt-theme-btn";
+  themeBtn.title = cbtExTheme === "dark" ? "Light Mode" : "Dark Mode";
+  themeBtn.textContent = cbtExTheme === "dark" ? "☀️" : "🌙";
+  themeBtn.onclick = cbtExToggleTheme;
+
+  actions.insertBefore(themeBtn, actions.firstChild);
 }
 
 /* =========================================================
@@ -202,7 +179,7 @@ function cbtExHandleExamKeydown(ev) {
     "4": "D", d: "D", D: "D"
   };
 
-  // Note: 'c' / 'C' is reserved for Clear as requested!
+  // 'c' / 'C' is reserved for Clear
   if (key === "c" || key === "C") {
     ev.preventDefault();
     if (ctx.kind === "live" && typeof clearAnswer === "function") clearAnswer(ctx.qId);
@@ -689,7 +666,6 @@ function cbtInjectBlitzLauncherIfNeeded() {
   const view = document.getElementById("main-view");
   if (!view || view.querySelector(".cbt-blitz-card")) return;
 
-  // Inject on All Tests Home (no folder/pyq open) or My Stats dashboard
   const isAllTestsHome = activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive);
   const isStatsHome = activeTab === "stats" && !(typeof revQuizActive !== "undefined" && revQuizActive);
 
@@ -731,7 +707,6 @@ function cbtCollectLocalBlitzPool() {
     });
   };
 
-  // 1. Mistake & Star Vault (if available in memory)
   if (typeof collectMyVaultAndStats === "function") {
     try {
       const vData = collectMyVaultAndStats();
@@ -739,7 +714,6 @@ function cbtCollectLocalBlitzPool() {
     } catch (_) {}
   }
 
-  // 2. Already-cached PYQ banks
   if (typeof pyqBankCache !== "undefined" && pyqBankCache) {
     Object.entries(pyqBankCache).forEach(([pid, qs]) => {
       const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pid);
@@ -748,14 +722,12 @@ function cbtCollectLocalBlitzPool() {
     });
   }
 
-  // 3. Personal self-quizzes already in cache
   if (typeof pqCache !== "undefined" && pqCache && Array.isArray(pqCache.list)) {
     pqCache.list.forEach((qz) => {
       (qz.questions || []).forEach((q) => pushQ(q, `Self • ${qz.category || "Quiz"}`));
     });
   }
 
-  // 4. Submitted/completed test sets already in memory
   if (typeof db !== "undefined" && db.sets) {
     Object.values(db.sets).forEach((sObj) => {
       if (!sObj || !Array.isArray(sObj.questions)) return;
@@ -775,7 +747,6 @@ async function cbtStartDailyBlitz() {
 
   let pool = cbtCollectLocalBlitzPool();
 
-  // If local cache has fewer than 10 Qs, pull 1–2 existing PYQ chapters (0 writes, minimal read)
   if (pool.length < 10 && typeof loadPyqIndex === "function" && typeof fetchPyqQuestions === "function") {
     setLoading(true, "⚡ 10-Q Blitz ready ho raha hai...");
     try {
@@ -794,7 +765,6 @@ async function cbtStartDailyBlitz() {
     return;
   }
 
-  // Fisher-Yates shuffle and pick up to 10 Qs
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -812,7 +782,7 @@ async function cbtStartDailyBlitz() {
     qIdx: 0,
     answers: {},
     startedAt: Date.now(),
-    durationSec: 360, // 6 minutes
+    durationSec: 360,
     finished: false,
     result: null,
     sourceLabel: "PYQ + Mistake Vault Mix"
@@ -845,7 +815,6 @@ function cbtBlitzSelectAnswer(qId, opt) {
   if (cbtBlitzRun.answers[qId] === opt) delete cbtBlitzRun.answers[qId];
   else cbtBlitzRun.answers[qId] = opt;
 
-  // Fast zero-flicker DOM patch
   const btns = document.querySelectorAll("#main-view .option-btn");
   const sel = cbtBlitzRun.answers[qId] || null;
   btns.forEach((b) => {
