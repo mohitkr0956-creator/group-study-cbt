@@ -4,10 +4,11 @@
 ========================================================= */
 
 let statsLoadedForUid = null;
-let statsScopeFilter = "all";     // 'all' | 'group' | 'single'
-let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | ...
-let vaultFilter = "all";          // 'all' | 'wrong' | 'starred' | 'skipped'
-let vaultSubjectFilter = "all";   // 'all' | specific subId
+let statsScopeFilter = "all";     // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
+let vaultSourceFilter = "all";    // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
+let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | 'NTPC' | ...
+let vaultFilter = "all";          // 'all' | 'due' | 'wrong' | 'starred' | 'skipped' | 'box1'..'box4'
+let vaultSubjectFilter = "all";   // 'all' | specific test/chapter key
 let vaultShowAnswers = false;
 
 // Mini Revision & Re-Attempt Quiz State (Local practice only, cloud data untouched)
@@ -16,7 +17,81 @@ let revQuizItems = [];
 let revQuizIdx = 0;
 let revQuizAnswers = {};
 let revQuizFinished = false;
+let revQuizStreakCredited = false;
 let revQuizMeta = { title: "Revision Practice", backToSubId: null };
+
+// Leitner Box Spaced Repetition Constants (100% localStorage, zero Firestore writes)
+const CBT_LEITNER_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14 };
+const CBT_DAY_MS = 24 * 60 * 60 * 1000;
+
+function cbtLeitnerKey() {
+  return currentUser ? `cbt_leitner_v1_${currentUser.id}` : "";
+}
+
+function cbtLeitnerLoadMap() {
+  const k = cbtLeitnerKey();
+  if (!k) return {};
+  try {
+    const obj = JSON.parse(localStorage.getItem(k) || "{}");
+    return obj && typeof obj === "object" ? obj : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function cbtLeitnerSaveMap(map) {
+  const k = cbtLeitnerKey();
+  if (!k) return;
+  try {
+    localStorage.setItem(k, JSON.stringify(map));
+  } catch (_) {}
+}
+
+function cbtLeitnerGetState(uidKey, mapRef = null) {
+  const map = mapRef || cbtLeitnerLoadMap();
+  const entry = map[uidKey];
+  if (!entry || !entry.box) {
+    return { box: 1, nextDue: 0, isDue: true, isMastered: false, daysLeft: 0 };
+  }
+  const now = Date.now();
+  const box = Math.max(1, Math.min(4, Number(entry.box) || 1));
+  const nextDue = Number(entry.nextDue) || 0;
+  const isDue = nextDue <= now;
+  const daysLeft = isDue ? 0 : Math.max(1, Math.ceil((nextDue - now) / CBT_DAY_MS));
+  return {
+    box,
+    nextDue,
+    isDue,
+    isMastered: box >= 4 && !isDue,
+    daysLeft
+  };
+}
+
+function cbtLeitnerRecordOutcome(uidKey, isCorrect) {
+  if (!currentUser || !uidKey) return;
+  const map = cbtLeitnerLoadMap();
+  const prev = map[uidKey];
+  const prevBox = prev && prev.box ? Math.max(1, Math.min(4, Number(prev.box))) : 1;
+  const nextBox = isCorrect ? Math.min(4, prevBox + 1) : 1;
+  const waitDays = CBT_LEITNER_DAYS[nextBox] || 1;
+  map[uidKey] = {
+    box: nextBox,
+    lastAt: Date.now(),
+    nextDue: Date.now() + waitDays * CBT_DAY_MS
+  };
+  cbtLeitnerSaveMap(map);
+}
+
+function cbtLeitnerFormatBadgeHtml(st) {
+  if (!st) return "";
+  if (st.isMastered) {
+    return `<span class="badge badge-live">✅ Box 4 • Mastered</span>`;
+  }
+  if (st.isDue) {
+    return `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">📦 Box ${st.box} • Due</span>`;
+  }
+  return `<span class="badge badge-completed">📦 Box ${st.box} • ${st.daysLeft}d</span>`;
+}
 
 /* =========================================================
    1. SMART BULK QUESTION PARSER (10-25 Qs EK SAATH)
@@ -226,72 +301,113 @@ async function saveBulkQuestions() {
 }
 
 /* =========================================================
-   2. MY STATS TAB: SUBJECT MASTERY + GROUP/SUBJECT FILTER + VAULT
+   2. MY STATS TAB: UNIFIED PYQ + FULL MOCKS + GROUP ANALYSIS & VAULT
+   - Includes: PYQ Subject Chapters, PYQ Full Mocks, Group & Admin Tests
+   - Strictly excludes Personal Self-Quiz
+   - Integrated Interactive Leitner Box (Box 1-4) + Zero Extra Writes
 ========================================================= */
 async function renderStatsTab(forceReload = false) {
   revQuizActive = false;
-  const view = document.getElementById("main-view");
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
-
-  if (!nonDraftSubs.length) {
-    view.innerHTML = `
-      <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
-      <div id="pyq-stats-widget"></div>
-      <div class="card muted anim-in">Abhi koi Group Test complete nahi hua hai. Jaise hi tum pehla Live Test doge, tumhara Group analysis aur Mistake/Star revision vault yahan ban jayega.</div>`;
-    if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
-    return;
-  }
-
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
-  if (forceReload || statsLoadedForUid !== currentUser.id) {
-    setLoading(true, "Loading your performance record...");
-    try {
-      await Promise.all(
-        mySubmittedSubs.map(async (sub) => {
-          const attKey = `${sub.id}_${currentUser.id}`;
-          if (!db.attempts[attKey]) {
-            const d = await fs.collection("attempts").doc(attKey).get();
-            if (d.exists) db.attempts[attKey] = d.data();
-          }
+  const needGroupLoad = forceReload || statsLoadedForUid !== currentUser.id;
+  const needPyqIndexLoad =
+    typeof loadPyqIndex === "function" &&
+    (forceReload || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
 
-          const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
-          await Promise.all(
-            authorIds.map(async (aid) => {
-              const sKey = `${sub.id}_${aid}`;
-              if (!db.sets[sKey]) {
-                const sd = await fs.collection("sets").doc(sKey).get();
-                if (sd.exists) db.sets[sKey] = sd.data();
-              }
-            })
-          );
-        })
+  if (needGroupLoad || needPyqIndexLoad) {
+    setLoading(true, "Loading your performance record...");
+  }
+
+  try {
+    const tasks = [];
+
+    if (needGroupLoad) {
+      tasks.push(
+        Promise.all(
+          mySubmittedSubs.map(async (sub) => {
+            const attKey = `${sub.id}_${currentUser.id}`;
+            if (forceReload || !db.attempts[attKey]) {
+              const d = await fs.collection("attempts").doc(attKey).get();
+              if (d.exists) db.attempts[attKey] = d.data();
+            }
+            const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
+            await Promise.all(
+              authorIds.map(async (aid) => {
+                const sKey = `${sub.id}_${aid}`;
+                if (!db.sets[sKey]) {
+                  const sd = await fs.collection("sets").doc(sKey).get();
+                  if (sd.exists) db.sets[sKey] = sd.data();
+                }
+              })
+            );
+          })
+        )
       );
-      statsLoadedForUid = currentUser.id;
-    } catch (err) {
-      console.error(err);
-      showToast("Stats load karne me network dikkat aayi.", "warn");
-    } finally {
-      setLoading(false);
     }
+
+    if (typeof loadPyqIndex === "function") {
+      tasks.push(loadPyqIndex(forceReload));
+    }
+
+    if (tasks.length) await Promise.all(tasks);
+
+    // Fetch pyqBank ONLY for attempted PYQs not yet cached in pyqBankCache
+    if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts && typeof fetchPyqQuestions === "function") {
+      const attemptedPyqIds = Object.values(pyqIndexCache.attempts)
+        .filter((a) => a && a.pyqId && a.lastAttempt && a.lastAttempt.result)
+        .map((a) => a.pyqId);
+
+      const missingPyqBanks = attemptedPyqIds.filter((pid) => !(typeof pyqBankCache !== "undefined" && pyqBankCache[pid]));
+      if (missingPyqBanks.length) {
+        if (!needGroupLoad && !needPyqIndexLoad) {
+          setLoading(true, "Syncing attempted PYQ mistakes...");
+        }
+        await Promise.all(missingPyqBanks.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])));
+      }
+    }
+
+    statsLoadedForUid = currentUser.id;
+  } catch (err) {
+    console.error(err);
+    showToast("Stats load karne me network dikkat aayi.", "warn");
+  } finally {
+    setLoading(false);
   }
 
   renderStatsDashboard();
 }
 
+function getStatsFolderMeta(folderKey, sourceType = "") {
+  if (sourceType === "pyq_full" && typeof getExamGroupMeta === "function") {
+    return getExamGroupMeta(folderKey);
+  }
+  if (typeof getPyqSubjectMeta === "function") {
+    const pm = getPyqSubjectMeta(folderKey);
+    if (pm) return pm;
+  }
+  return getSubjectMeta(folderKey);
+}
+
 function collectMyVaultAndStats() {
-  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const testRecords = [];
   const vaultItems = [];
-  const categoryMap = {};
 
+  // 1. GROUP & ADMIN TESTS (Non-draft submitted attempts)
+  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   nonDraftSubs.forEach((sub) => {
     const att = getAttempt(sub.id, currentUser.id);
     if (!att || !att.submittedAt || !att.result) return;
 
     const r = att.result;
     const single = isSingleTest(sub);
-    const folderKey = typeof getTestSubjectKey === "function" ? getTestSubjectKey(sub) : (single && sub.category ? sub.category : "Group Test");
+    const folderKey =
+      typeof getTestSubjectKey === "function"
+        ? getTestSubjectKey(sub)
+        : single && sub.category
+        ? sub.category
+        : "Group Test";
 
     const sets = getEligibleSetsForUser(sub.id, currentUser.id);
     const markedMap = att.marked || {};
@@ -317,6 +433,8 @@ function collectMyVaultAndStats() {
         if (isWrong || isStarred || isSkipped) {
           vaultItems.push({
             uidKey: `${sub.id}_${q.id}`,
+            sourceType: "group",
+            sourceBadge: single ? "👑 Admin" : "👥 Group",
             subId: sub.id,
             subTitle: getTestDisplayTitle(sub),
             folderKey,
@@ -333,53 +451,151 @@ function collectMyVaultAndStats() {
     });
 
     testRecords.push({
-      sub,
+      id: sub.id,
+      rawId: sub.id,
+      title: sub.title,
+      displayTitle: getTestDisplayTitle(sub),
+      sourceType: "group",
       folderKey,
       isSingle: single,
       result: r,
       dateStr: formatExamDate(sub),
+      submittedAt: att.submittedAt || sub.createdAt || 0,
       timeSec: testTimeSec,
       timedCount: testTimedCount,
       starCount: testStarCount
     });
-
-    if (!categoryMap[folderKey]) {
-      categoryMap[folderKey] = {
-        key: folderKey,
-        isSingle: single,
-        testsCount: 0,
-        attempted: 0,
-        correct: 0,
-        wrong: 0,
-        skipped: 0,
-        pctSum: 0
-      };
-    }
-    const cm = categoryMap[folderKey];
-    cm.testsCount++;
-    cm.attempted += r.attempted || 0;
-    cm.correct += r.correct || 0;
-    cm.wrong += r.wrong || 0;
-    cm.skipped += r.skipped || 0;
-    cm.pctSum += Number(r.percent) || 0;
   });
 
-  const categories = Object.values(categoryMap).map((c) => ({
-    ...c,
-    accuracy: c.attempted > 0 ? Math.round((c.correct / c.attempted) * 100) : 0,
-    avgScore: c.testsCount > 0 ? round2(c.pctSum / c.testsCount) : 0
-  }));
+  // 2. ATTEMPTED PYQ SUBJECT CHAPTERS & PYQ FULL MOCKS (NO PERSONAL SELF-QUIZ)
+  if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts) {
+    const metaById = new Map((pyqIndexCache.metas || []).map((m) => [m.id, m]));
 
-  return { testRecords, vaultItems, categories };
+    Object.values(pyqIndexCache.attempts).forEach((attDoc) => {
+      if (!attDoc || !attDoc.pyqId || !attDoc.lastAttempt || !attDoc.lastAttempt.result) return;
+      const meta = metaById.get(attDoc.pyqId) || null;
+      const lastAtt = attDoc.lastAttempt;
+      const r = lastAtt.result;
+      const isFull = (attDoc.type || (meta && meta.type)) === "full";
+      const sourceType = isFull ? "pyq_full" : "pyq_subject";
+      const folderKey = isFull
+        ? (attDoc.examType || (meta && meta.examType) || "Full Mocks")
+        : (attDoc.subject || (meta && meta.subject) || "Other");
+      const title = attDoc.title || (meta && meta.title) || "PYQ Test";
+      const namespacedSubId = `pyq_${attDoc.pyqId}`;
+
+      const answersMap = lastAtt.answers || {};
+      const markedMap = lastAtt.marked || {};
+      const qTimes = lastAtt.qTimes || {};
+      const questions =
+        typeof pyqBankCache !== "undefined" && Array.isArray(pyqBankCache[attDoc.pyqId])
+          ? pyqBankCache[attDoc.pyqId]
+          : [];
+
+      let testStarCount = Object.values(markedMap).filter(Boolean).length;
+      let testTimeSec = Number(r.totalTimeSec) || 0;
+      let testTimedCount = 0;
+
+      if (questions.length) {
+        testStarCount = 0;
+        let calcTime = 0;
+        questions.forEach((q) => {
+          const chosen = answersMap[q.id] || null;
+          const isStarred = Boolean(markedMap[q.id]);
+          const isWrong = Boolean(chosen && chosen !== q.correct);
+          const isSkipped = !chosen;
+
+          if (isStarred) testStarCount++;
+          if (qTimes[q.id]) {
+            calcTime += qTimes[q.id];
+            testTimedCount++;
+          }
+
+          if (isWrong || isStarred || isSkipped) {
+            vaultItems.push({
+              uidKey: `pyq_${attDoc.pyqId}_${q.id}`,
+              sourceType,
+              sourceBadge: isFull ? "🎯 Full Mock" : "📚 PYQ",
+              subId: namespacedSubId,
+              subTitle: title,
+              folderKey,
+              isSingle: true,
+              authorName: "",
+              q,
+              chosen,
+              isWrong,
+              isStarred,
+              isSkipped
+            });
+          }
+        });
+        if (!testTimeSec && calcTime > 0) testTimeSec = calcTime;
+      } else {
+        testTimedCount = Object.keys(qTimes).length || Number(r.attempted) || 0;
+      }
+
+      const submittedAt = attDoc.lastSubmittedAt || lastAtt.submittedAt || 0;
+      const dateStr = submittedAt
+        ? new Date(submittedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+        : "";
+
+      testRecords.push({
+        id: namespacedSubId,
+        rawId: attDoc.pyqId,
+        title,
+        displayTitle: `${folderKey} — ${title}`,
+        sourceType,
+        folderKey,
+        isSingle: true,
+        result: r,
+        dateStr,
+        submittedAt,
+        timeSec: testTimeSec,
+        timedCount: testTimedCount || Number(r.attempted) || 0,
+        starCount: testStarCount
+      });
+    });
+  }
+
+  testRecords.sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
+
+  return { testRecords, vaultItems };
 }
 
-function selectStatsCategoryForVault(folderKey) {
+function openStatsChartRecord(sourceType, rawId) {
   haptic(10);
+  if (sourceType === "group") {
+    openHistorySubject(rawId);
+  } else if (typeof openPyqReview === "function") {
+    openPyqReview(rawId);
+  }
+}
+
+function selectStatsCategoryForVault(folderKey, sourceType = "") {
+  haptic(10);
+  vaultSourceFilter =
+    sourceType && ["pyq_subject", "pyq_full", "group"].includes(sourceType)
+      ? sourceType
+      : statsScopeFilter !== "all"
+      ? statsScopeFilter
+      : "all";
   vaultCategoryFilter = folderKey;
   vaultSubjectFilter = "all";
   renderStatsDashboard();
   const el = document.getElementById("vault-section-anchor");
   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function toggleLeitnerBoxFilter(boxNum) {
+  haptic(8);
+  const target = `box${boxNum}`;
+  vaultFilter = vaultFilter === target ? "all" : target;
+  renderStatsDashboard();
+}
+
+function startLeitnerDueQuiz() {
+  vaultFilter = "due";
+  startRevisionQuiz();
 }
 
 function renderStatsDashboard() {
@@ -388,21 +604,28 @@ function renderStatsDashboard() {
 
   if (!data.testRecords.length) {
     view.innerHTML = `
-      <div class="section-title" style="margin-top:0;">My Performance & Revision Vault</div>
+      <div class="section-title" style="margin-top:0;">
+        <span>My Performance & Analysis</span>
+        <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
+      </div>
       <div id="pyq-stats-widget"></div>
-      <div class="card muted anim-in">Tumne abhi tak koi Group / Admin Live Test submit nahi kiya hai. Test dete hi yahan tumhara Group analysis aur Mistake Notebook dikhega.</div>`;
+      <div class="card muted anim-in">Abhi tumne koi PYQ Chapter, Full Mock ya Group Test submit nahi kiya hai. Pehla test dete hi yahan tumhara Subject Analysis aur Leitner Mistake Vault ban jayega.</div>`;
     if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
 
-  const groupTestsCount = data.testRecords.filter((t) => !t.isSingle).length;
-  const singleTestsCount = data.testRecords.filter((t) => t.isSingle).length;
+  // Normalize legacy filter value if any
+  if (!["all", "pyq_subject", "pyq_full", "group"].includes(statsScopeFilter)) {
+    statsScopeFilter = "all";
+  }
 
-  // Scope filtered records for Hero & Score Chart
+  const pyqSubCount = data.testRecords.filter((t) => t.sourceType === "pyq_subject").length;
+  const pyqFullCount = data.testRecords.filter((t) => t.sourceType === "pyq_full").length;
+  const groupCount = data.testRecords.filter((t) => t.sourceType === "group").length;
+
   const scopedRecords = data.testRecords.filter((t) => {
-    if (statsScopeFilter === "group") return !t.isSingle;
-    if (statsScopeFilter === "single") return t.isSingle;
-    return true;
+    if (statsScopeFilter === "all") return true;
+    return t.sourceType === statsScopeFilter;
   });
 
   let totalSolved = 0, totalCorrect = 0, totalWrong = 0, totalStars = 0, totalTimeSec = 0, timedQCount = 0;
@@ -421,33 +644,65 @@ function renderStatsDashboard() {
     ? round2(scopedRecords.reduce((s, r) => s + (Number(r.result.percent) || 0), 0) / scopedRecords.length)
     : 0;
 
-  // Subject-Wise Mastery & Weakness Detector (weakest subject highlighted)
-  const masteryList = data.categories
-    .filter((c) => {
-      if (statsScopeFilter === "group") return c.key === "Group Test";
-      if (statsScopeFilter === "single") return c.key !== "Group Test";
-      return true;
-    })
+  // Build Subject-Wise Analysis for current scope (Weakest First)
+  const catMap = {};
+  scopedRecords.forEach((rec) => {
+    const mapKey = `${rec.sourceType}::${rec.folderKey}`;
+    if (!catMap[mapKey]) {
+      catMap[mapKey] = {
+        key: rec.folderKey,
+        sourceType: rec.sourceType,
+        testsCount: 0,
+        attempted: 0,
+        correct: 0,
+        wrong: 0,
+        skipped: 0,
+        pctSum: 0
+      };
+    }
+    const cm = catMap[mapKey];
+    cm.testsCount++;
+    cm.attempted += rec.result.attempted || 0;
+    cm.correct += rec.result.correct || 0;
+    cm.wrong += rec.result.wrong || 0;
+    cm.skipped += rec.result.skipped || 0;
+    cm.pctSum += Number(rec.result.percent) || 0;
+  });
+
+  const masteryList = Object.values(catMap)
+    .map((c) => ({
+      ...c,
+      accuracy: c.attempted > 0 ? Math.round((c.correct / c.attempted) * 100) : 0,
+      avgScore: c.testsCount > 0 ? round2(c.pctSum / c.testsCount) : 0
+    }))
     .sort((a, b) => a.accuracy - b.accuracy);
 
   const masteryHtml = masteryList.length
     ? masteryList
         .map((c) => {
-          const meta = getSubjectMeta(c.key);
+          const meta = getStatsFolderMeta(c.key, c.sourceType);
           const level =
             c.accuracy >= 75
               ? { lbl: "Strong", col: "#059669", bg: "#ecfdf5" }
               : c.accuracy >= 55
               ? { lbl: "Average", col: "#d97706", bg: "#fffbeb" }
               : { lbl: "Focus Needed", col: "#e11d48", bg: "#fff1f2" };
+          const srcTag =
+            statsScopeFilter === "all"
+              ? c.sourceType === "pyq_subject"
+                ? "PYQ"
+                : c.sourceType === "pyq_full"
+                ? "Mock"
+                : "Group"
+              : "";
 
           return `
-            <div class="mastery-row" onclick="selectStatsCategoryForVault('${esc(c.key)}')">
+            <div class="mastery-row" onclick="selectStatsCategoryForVault('${escJs(c.key)}', '${c.sourceType}')">
               <div class="mastery-top">
                 <div style="display:flex;align-items:center;gap:7px;min-width:0;">
                   <span style="font-size:16px;">${meta.icon}</span>
-                  <strong style="font-size:13.5px;">${esc(c.key)}</strong>
-                  <span class="muted" style="font-size:11.5px;">(${c.testsCount} ${c.testsCount === 1 ? "Test" : "Tests"})</span>
+                  <strong style="font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.key)}</strong>
+                  <span class="muted" style="font-size:11px;flex-shrink:0;">(${c.testsCount}${srcTag ? ` ${srcTag}` : c.testsCount === 1 ? " Test" : " Tests"})</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                   <span style="font-size:12px;font-weight:800;color:${level.col};">${c.accuracy}% Acc</span>
@@ -472,9 +727,9 @@ function renderStatsDashboard() {
     ? recentTests
         .map((item) => {
           const pct = Math.max(4, Math.min(100, Math.round(item.result.percent)));
-          const shortTitle = item.sub.title.length > 10 ? item.sub.title.slice(0, 10) + ".." : item.sub.title;
+          const shortTitle = item.title.length > 10 ? item.title.slice(0, 10) + ".." : item.title;
           return `
-            <div class="chart-col" onclick="openHistorySubject('${item.sub.id}')">
+            <div class="chart-col" onclick="openStatsChartRecord('${item.sourceType}', '${escJs(item.rawId)}')">
               <div class="chart-pct">${Math.round(item.result.percent)}%</div>
               <div class="chart-track">
                 <div class="chart-fill" style="height:${pct}%"></div>
@@ -485,38 +740,62 @@ function renderStatsDashboard() {
         .join("")
     : `<div class="muted" style="font-size:13px;padding:12px 0;">Is filter me abhi koi test nahi hai.</div>`;
 
-  // Category & Test Dropdowns for Mistake Vault
-  const usedFolderKeys = Array.from(new Set(data.testRecords.map((t) => t.folderKey)));
+  // =========================================================
+  // MISTAKE NOTEBOOK & INTERACTIVE LEITNER BOX VAULT
+  // =========================================================
+  if (!["all", "pyq_subject", "pyq_full", "group"].includes(vaultSourceFilter)) {
+    vaultSourceFilter = "all";
+  }
+
+  const vaultSourceRecords = data.testRecords.filter(
+    (t) => vaultSourceFilter === "all" || t.sourceType === vaultSourceFilter
+  );
+  const usedFolderKeys = Array.from(new Set(vaultSourceRecords.map((t) => t.folderKey)));
   if (vaultCategoryFilter !== "all" && !usedFolderKeys.includes(vaultCategoryFilter)) {
     vaultCategoryFilter = "all";
   }
 
-  const matchingTestsForDropdown = data.testRecords.filter(
+  const matchingTestsForDropdown = vaultSourceRecords.filter(
     (t) => vaultCategoryFilter === "all" || t.folderKey === vaultCategoryFilter
   );
-  if (vaultSubjectFilter !== "all" && !matchingTestsForDropdown.some((t) => t.sub.id === vaultSubjectFilter)) {
+  if (vaultSubjectFilter !== "all" && !matchingTestsForDropdown.some((t) => t.id === vaultSubjectFilter)) {
     vaultSubjectFilter = "all";
   }
 
   const catOptions = [
-    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Folders (${usedFolderKeys.length})</option>`,
+    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Subjects (${usedFolderKeys.length})</option>`,
     ...usedFolderKeys.map((fk) => {
-      const m = getSubjectMeta(fk);
+      const m = getStatsFolderMeta(fk, vaultSourceFilter);
       return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
     })
   ].join("");
 
   const subOptions = [
-    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters (${matchingTestsForDropdown.length})</option>`,
+    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters / Tests (${matchingTestsForDropdown.length})</option>`,
     ...matchingTestsForDropdown.map(
-      (t) => `<option value="${t.sub.id}" ${vaultSubjectFilter === t.sub.id ? "selected" : ""}>${esc(t.sub.title)}</option>`
+      (t) => `<option value="${esc(t.id)}" ${vaultSubjectFilter === t.id ? "selected" : ""}>${esc(t.title)}</option>`
     )
   ].join("");
 
   const scopedVaultBase = data.vaultItems.filter((item) => {
+    if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
     if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
     if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
     return true;
+  });
+
+  // Compute Leitner Box stats once (zero duplicate calls!)
+  const lMap = cbtLeitnerLoadMap();
+  const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  let dueCount = 0;
+  let masteredCount = 0;
+
+  scopedVaultBase.forEach((item) => {
+    if (!item.isWrong && !item.isStarred) return;
+    const lst = cbtLeitnerGetState(item.uidKey, lMap);
+    boxCounts[lst.box] = (boxCounts[lst.box] || 0) + 1;
+    if (lst.isDue) dueCount++;
+    if (lst.isMastered) masteredCount++;
   });
 
   const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
@@ -524,25 +803,48 @@ function renderStatsDashboard() {
   const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
   const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
 
-  const filteredVault = scopedVaultBase.filter((item) => {
+  const vaultPyqSubCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_subject" && (x.isWrong || x.isStarred)).length;
+  const vaultPyqFullCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_full" && (x.isWrong || x.isStarred)).length;
+  const vaultGroupCnt = data.vaultItems.filter((x) => x.sourceType === "group" && (x.isWrong || x.isStarred)).length;
+  const vaultAllSrcCnt = vaultPyqSubCnt + vaultPyqFullCnt + vaultGroupCnt;
+
+  let filteredVault = scopedVaultBase.filter((item) => {
     if (vaultFilter === "wrong") return item.isWrong;
     if (vaultFilter === "starred") return item.isStarred;
     if (vaultFilter === "skipped") return item.isSkipped;
+    if (vaultFilter === "due") {
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
+    }
+    if (/^box[1-4]$/.test(vaultFilter)) {
+      const targetB = Number(vaultFilter.slice(3));
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).box === targetB;
+    }
     return item.isWrong || item.isStarred;
   });
 
+  if (vaultFilter === "due") {
+    filteredVault = filteredVault
+      .slice()
+      .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
+  } else {
+    filteredVault = filteredVault.slice().reverse();
+  }
+
   const vaultCardsHtml = filteredVault.length
     ? filteredVault
-        .slice()
-        .reverse()
         .slice(0, 40)
         .map((item, idx) => {
+          const isMistakeOrStar = item.isWrong || item.isStarred;
+          const lState = isMistakeOrStar ? cbtLeitnerGetState(item.uidKey, lMap) : null;
           const tags = [
+            lState ? cbtLeitnerFormatBadgeHtml(lState) : "",
             item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : "",
             item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : "",
             !item.isWrong && item.isSkipped ? `<span class="badge badge-skip">Skipped</span>` : "",
             item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""
-          ].filter(Boolean).join(" ");
+          ]
+            .filter(Boolean)
+            .join(" ");
 
           const ansBlock = vaultShowAnswers
             ? `<div class="vault-ans-box">
@@ -556,10 +858,12 @@ function renderStatsDashboard() {
                  <span><b>D:</b> ${esc(item.q.options.D)}</span>
                </div>`;
 
+          const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
+
           return `
             <div class="card vault-card perf-card" style="padding:14px;">
               <div class="card-header" style="margin-bottom:6px;">
-                <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b>${!item.isSingle ? ` • By ${esc(item.authorName)}` : ""}</span>
+                <span class="muted" style="font-size:11.5px;">${subLine}</span>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
               </div>
               <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${idx + 1}. ${esc(item.q.text)}</div>
@@ -567,7 +871,31 @@ function renderStatsDashboard() {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">Is filter me koi question nahi hai.</div>`;
+    : `<div class="card muted anim-in">${vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai."}</div>`;
+
+  const scopeSubtitle =
+    statsScopeFilter === "pyq_subject"
+      ? "PYQ Subject Chapters Record"
+      : statsScopeFilter === "pyq_full"
+      ? "PYQ Full Mocks Record"
+      : statsScopeFilter === "group"
+      ? "Group & Admin Tests Record"
+      : "Overall Summary (PYQ + Full Mocks + Group)";
+
+  const leitnerBoxesHtml = [
+    { b: 1, lbl: "Box 1 (1d)" },
+    { b: 2, lbl: "Box 2 (3d)" },
+    { b: 3, lbl: "Box 3 (7d)" },
+    { b: 4, lbl: "Box 4 (14d)" }
+  ]
+    .map(({ b, lbl }) => {
+      const isAct = vaultFilter === `box${b}`;
+      return `<div class="leitner-box-pill" style="cursor:pointer;${isAct ? "border-color:var(--primary);background:var(--primary-soft);" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
+        <strong>${boxCounts[b]}</strong>
+        <span>${lbl}</span>
+      </div>`;
+    })
+    .join("");
 
   view.innerHTML = `
     <div class="section-title" style="margin-top:0;">
@@ -577,17 +905,18 @@ function renderStatsDashboard() {
 
     <div id="pyq-stats-widget"></div>
 
-    <div class="filter-bar" style="margin-bottom:10px;">
+    <div class="result-switcher" style="padding-bottom:8px;">
       <button class="filter-pill ${statsScopeFilter === "all" ? "active" : ""}" onclick="statsScopeFilter='all'; renderStatsDashboard();">All (${data.testRecords.length})</button>
-      <button class="filter-pill ${statsScopeFilter === "group" ? "active" : ""}" onclick="statsScopeFilter='group'; renderStatsDashboard();">👥 Group (${groupTestsCount})</button>
-      <button class="filter-pill ${statsScopeFilter === "single" ? "active" : ""}" onclick="statsScopeFilter='single'; renderStatsDashboard();">📚 Subjects (${singleTestsCount})</button>
+      <button class="filter-pill ${statsScopeFilter === "pyq_subject" ? "active" : ""}" onclick="statsScopeFilter='pyq_subject'; renderStatsDashboard();">📚 PYQ Subjects (${pyqSubCount})</button>
+      <button class="filter-pill ${statsScopeFilter === "pyq_full" ? "active" : ""}" onclick="statsScopeFilter='pyq_full'; renderStatsDashboard();">🎯 Full Mocks (${pyqFullCount})</button>
+      <button class="filter-pill ${statsScopeFilter === "group" ? "active" : ""}" onclick="statsScopeFilter='group'; renderStatsDashboard();">👥 Group (${groupCount})</button>
     </div>
 
     <div class="card hero-result-card anim-in">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
         <div>
           <h3 style="font-size:18px;">${esc(currentUser.name)}</h3>
-          <div class="hero-sub">${statsScopeFilter === "group" ? "Group Tests Record" : statsScopeFilter === "single" ? "Subject-Wise Tests Record" : "Overall Performance Summary"}</div>
+          <div class="hero-sub">${scopeSubtitle}</div>
         </div>
         <span class="scope-pill" style="margin-top:0;">${scopedRecords.length} Tests • Avg ${avgScorePct}%</span>
       </div>
@@ -625,6 +954,22 @@ function renderStatsDashboard() {
     </div>
 
     <div class="card anim-in" style="padding:13px;">
+      <div style="margin-bottom:9px;">
+        <div class="leitner-strip">${leitnerBoxesHtml}</div>
+        ${
+          dueCount > 0
+            ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ke sabhi Mistake/Star cards revised hain!${masteredCount ? ` (${masteredCount} Mastered)` : ""}</div>`
+        }
+      </div>
+
+      <div class="result-switcher" style="padding-bottom:8px;">
+        <button class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
+      </div>
+
       <div class="grid-2" style="margin-bottom:8px;">
         <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderStatsDashboard();">${catOptions}</select>
         <select onchange="vaultSubjectFilter=this.value; renderStatsDashboard();">${subOptions}</select>
@@ -635,6 +980,7 @@ function renderStatsDashboard() {
         </button>
       </div>
       <div class="filter-bar" style="margin-bottom:0;">
+        <button class="filter-pill ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
         <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; renderStatsDashboard();">Mistakes + Star (${mistakeOrStarCount})</button>
         <button class="filter-pill ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; renderStatsDashboard();">Wrong (${wrongCount})</button>
         <button class="filter-pill ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; renderStatsDashboard();">★ Starred (${starCount})</button>
@@ -652,31 +998,60 @@ function renderStatsDashboard() {
 ========================================================= */
 function startRevisionQuiz() {
   const data = collectMyVaultAndStats();
-  const pool = data.vaultItems.filter((item) => {
+  const lMap = cbtLeitnerLoadMap();
+  let pool = data.vaultItems.filter((item) => {
+    if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
     if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
     if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
     if (vaultFilter === "wrong") return item.isWrong;
     if (vaultFilter === "starred") return item.isStarred;
     if (vaultFilter === "skipped") return item.isSkipped;
+    if (vaultFilter === "due") {
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
+    }
+    if (/^box[1-4]$/.test(vaultFilter)) {
+      const targetB = Number(vaultFilter.slice(3));
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).box === targetB;
+    }
     return item.isWrong || item.isStarred;
   });
 
   if (!pool.length) {
-    showToast("Practice ke liye koi question nahi mila.", "warn");
+    showToast(
+      vaultFilter === "due" ? "🎉 Aaj ke saare Leitner due questions complete hain!" : "Practice ke liye koi question nahi mila.",
+      vaultFilter === "due" ? "success" : "warn"
+    );
     return;
   }
 
-  const shuffled = pool.slice().sort(() => Math.random() - 0.5).slice(0, 25);
-  revQuizItems = shuffled;
+  if (vaultFilter === "due") {
+    pool = pool.slice().sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
+  } else {
+    pool = pool.slice().sort(() => Math.random() - 0.5);
+  }
+
+  revQuizItems = pool.slice(0, 25);
   revQuizIdx = 0;
   revQuizAnswers = {};
   revQuizFinished = false;
+  revQuizStreakCredited = false;
   revQuizActive = true;
+
+  const titlePrefix =
+    vaultFilter === "due"
+      ? "Leitner Due Today"
+      : /^box[1-4]$/.test(vaultFilter)
+      ? `Leitner Box ${vaultFilter.slice(3)} Revision`
+      : vaultCategoryFilter !== "all"
+      ? `${vaultCategoryFilter} Revision`
+      : "Mistake & Star Revision";
+
   revQuizMeta = {
-    title: vaultCategoryFilter !== "all" ? `${vaultCategoryFilter} Revision` : "Mistake & Star Revision",
+    title: `${titlePrefix} (${revQuizItems.length} Qs)`,
     backToSubId: null
   };
   haptic(15);
+  window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
 }
 
@@ -711,13 +1086,14 @@ function startTestReattemptPractice(subId) {
   revQuizIdx = 0;
   revQuizAnswers = {};
   revQuizFinished = false;
+  revQuizStreakCredited = false;
   revQuizActive = true;
   revQuizMeta = {
     title: `Re-Attempt Practice • ${sub.title}`,
     backToSubId: subId
   };
   haptic(15);
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
 }
 
@@ -728,6 +1104,18 @@ function exitRevisionQuiz() {
   } else {
     renderStatsDashboard();
   }
+}
+
+function finishRevisionQuizNow() {
+  revQuizFinished = true;
+  if (!revQuizStreakCredited) {
+    const solved = Object.keys(revQuizAnswers).length;
+    if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
+      recordDailyPracticeProgress(solved);
+    }
+    revQuizStreakCredited = true;
+  }
+  renderRevisionQuiz();
 }
 
 function renderRevisionQuiz() {
@@ -744,17 +1132,19 @@ function renderRevisionQuiz() {
       else wrong++;
     });
     const skipped = revQuizItems.length - (right + wrong);
+    const solved = right + wrong;
 
     view.innerHTML = `
       <div class="card hero-result-card anim-in">
         <h3>Practice Complete!</h3>
-        <div class="hero-sub">${esc(revQuizMeta.title)} (Official ranking unchanged)</div>
+        <div class="hero-sub">${esc(revQuizMeta.title)}${!isHistoryPractice && solved ? ` • +${solved} Qs Daily Streak Updated` : " (Official ranking unchanged)"}</div>
         <div class="stat-grid-3" style="margin-top:14px;">
           <div class="stat-box"><div class="stat-val">${revQuizItems.length}</div><div class="stat-lbl">Total</div></div>
           <div class="stat-box"><div class="stat-val" style="color:#34d399">${right}</div><div class="stat-lbl">Right</div></div>
           <div class="stat-box"><div class="stat-val" style="color:#fb7185">${wrong}</div><div class="stat-lbl">Wrong</div></div>
         </div>
-        ${skipped ? `<div class="muted" style="text-align:center;margin-top:8px;font-size:12px;color:#cbd5e1;">Skipped: ${skipped}</div>` : ""}
+        ${!isHistoryPractice ? `<div class="muted" style="text-align:center;margin-top:8px;font-size:12px;color:#a7f3d0;">📦 Sahi sawal agle Leitner Box me promote ho gaye!</div>` : ""}
+        ${skipped ? `<div class="muted" style="text-align:center;margin-top:6px;font-size:12px;color:#cbd5e1;">Skipped: ${skipped}</div>` : ""}
         <div class="btn-row" style="margin-top:14px;">
           <button class="btn btn-outline btn-full" onclick="exitRevisionQuiz()">&larr; ${isHistoryPractice ? "Back to Ranking" : "Back to My Stats"}</button>
         </div>
@@ -764,6 +1154,7 @@ function renderRevisionQuiz() {
 
   const item = revQuizItems[revQuizIdx];
   const chosen = revQuizAnswers[item.uidKey] || null;
+  const lBadge = !isHistoryPractice ? cbtLeitnerFormatBadgeHtml(cbtLeitnerGetState(item.uidKey)) : "";
 
   const optsHtml = ["A", "B", "C", "D"]
     .map((k) => {
@@ -781,7 +1172,7 @@ function renderRevisionQuiz() {
 
   const expHtml = chosen
     ? `<div class="exp-box anim-in">
-         <div><b>${chosen === item.q.correct ? "✓ Bilkul Right!" : `✕ Wrong — Right Answer: Option ${item.q.correct}`}</b></div>
+         <div><b>${chosen === item.q.correct ? "✓ Bilkul Right! (Next Leitner Box ↑)" : `✕ Wrong (Box 1 Reset) — Right Answer: Option ${item.q.correct}`}</b></div>
          ${item.q.explanation ? `<div style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
        </div>`
     : "";
@@ -789,17 +1180,20 @@ function renderRevisionQuiz() {
   view.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="exitRevisionQuiz()">&larr; Exit Practice</button>
-      <span class="q-num-badge">Q ${revQuizIdx + 1} / ${revQuizItems.length}</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        ${lBadge}
+        <span class="q-num-badge">Q ${revQuizIdx + 1} / ${revQuizItems.length}</span>
+      </div>
     </div>
 
     <div class="card anim-in">
-      <div class="muted" style="font-size:12px;margin-bottom:8px;"><b>${esc(item.subTitle)}</b> • Practice Mode</div>
+      <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b> • Practice Mode</div>
       <div class="q-text">${esc(item.q.text)}</div>
       ${optsHtml}
       ${expHtml}
       <div class="btn-row" style="margin-top:14px;">
         <button class="btn btn-outline" ${revQuizIdx === 0 ? "disabled" : ""} onclick="revQuizIdx--; renderRevisionQuiz();">&larr; Prev</button>
-        <button class="btn btn-primary" style="flex:1;" onclick="${revQuizIdx < revQuizItems.length - 1 ? "revQuizIdx++; renderRevisionQuiz();" : "revQuizFinished=true; renderRevisionQuiz();"}">
+        <button class="btn btn-primary" style="flex:1;" onclick="${revQuizIdx < revQuizItems.length - 1 ? "revQuizIdx++; renderRevisionQuiz();" : "finishRevisionQuizNow();"}">
           ${revQuizIdx < revQuizItems.length - 1 ? "Next Question &rarr;" : "Finish Practice ✓"}
         </button>
       </div>
@@ -810,6 +1204,12 @@ function renderRevisionQuiz() {
 function pickRevisionOpt(uidKey, opt) {
   if (revQuizAnswers[uidKey]) return;
   haptic(12);
+  if (revQuizMeta && !revQuizMeta.backToSubId) {
+    const item = revQuizItems.find((x) => x.uidKey === uidKey);
+    if (item && item.q) {
+      cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
+    }
+  }
   revQuizAnswers[uidKey] = opt;
   renderRevisionQuiz();
 }
@@ -3259,253 +3659,3 @@ async function deletePersonalQuiz(quizId) {
     setLoading(false);
   }
 }
-/* =========================================================
-   LEITNER BOX SPACED REPETITION FOR MISTAKE & STAR VAULT
-   - Apne js/premium.js ke bilkul NEECHE paste kar do
-   - 100% localStorage (keyed by currentUser.id) -> ZERO Firestore writes
-   - Box 1: 1 day | Box 2: 3 days | Box 3: 7 days | Box 4: 14 days (Mastered)
-========================================================= */
-
-const CBT_LEITNER_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14 };
-const CBT_DAY_MS = 24 * 60 * 60 * 1000;
-
-function cbtLeitnerKey() {
-  return currentUser ? `cbt_leitner_v1_${currentUser.id}` : "";
-}
-
-function cbtLeitnerLoadMap() {
-  const k = cbtLeitnerKey();
-  if (!k) return {};
-  try {
-    const obj = JSON.parse(localStorage.getItem(k) || "{}");
-    return obj && typeof obj === "object" ? obj : {};
-  } catch (_) {
-    return {};
-  }
-}
-
-function cbtLeitnerSaveMap(map) {
-  const k = cbtLeitnerKey();
-  if (!k) return;
-  try {
-    localStorage.setItem(k, JSON.stringify(map));
-  } catch (_) {}
-}
-
-function cbtLeitnerGetState(uidKey, mapRef = null) {
-  const map = mapRef || cbtLeitnerLoadMap();
-  const entry = map[uidKey];
-  if (!entry || !entry.box) {
-    return { box: 1, nextDue: 0, isDue: true, isMastered: false };
-  }
-  const now = Date.now();
-  const box = Math.max(1, Math.min(4, Number(entry.box) || 1));
-  const nextDue = Number(entry.nextDue) || 0;
-  return {
-    box,
-    nextDue,
-    isDue: nextDue <= now,
-    isMastered: box >= 4 && nextDue > now
-  };
-}
-
-function cbtLeitnerRecordOutcome(uidKey, isCorrect) {
-  if (!currentUser || !uidKey) return;
-  const map = cbtLeitnerLoadMap();
-  const prev = map[uidKey];
-  const prevBox = prev && prev.box ? Math.max(1, Math.min(4, Number(prev.box))) : 1;
-  const nextBox = isCorrect ? Math.min(4, prevBox + 1) : 1;
-  const waitDays = CBT_LEITNER_DAYS[nextBox] || 1;
-  map[uidKey] = {
-    box: nextBox,
-    lastAt: Date.now(),
-    nextDue: Date.now() + waitDays * CBT_DAY_MS
-  };
-  cbtLeitnerSaveMap(map);
-}
-
-// 1. Hook pickRevisionOpt so every Mistake/Star Revision answer updates Leitner Box automatically
-(function hookLeitnerIntoRevision() {
-  if (typeof window.pickRevisionOpt === "function" && !window.pickRevisionOpt.__cbtLeitnerWrapped) {
-    const origPick = window.pickRevisionOpt;
-    window.pickRevisionOpt = function (uidKey, opt) {
-      if (!revQuizAnswers[uidKey] && revQuizMeta && !revQuizMeta.backToSubId) {
-        const item = revQuizItems.find((x) => x.uidKey === uidKey);
-        if (item && item.q) {
-          cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
-        }
-      }
-      return origPick.apply(this, arguments);
-    };
-    window.pickRevisionOpt.__cbtLeitnerWrapped = true;
-  }
-})();
-
-// 2. Extend startRevisionQuiz to support vaultFilter === 'due' and Due-First ordering
-window.startLeitnerDueQuiz = function () {
-  vaultFilter = "due";
-  startRevisionQuiz();
-};
-
-(function hookStartRevisionQuiz() {
-  if (typeof window.startRevisionQuiz !== "function" || window.startRevisionQuiz.__cbtLeitnerWrapped) return;
-  const origStart = window.startRevisionQuiz;
-  window.startRevisionQuiz = function () {
-    if (vaultFilter !== "due") {
-      return origStart.apply(this, arguments);
-    }
-    const data = collectMyVaultAndStats();
-    const lMap = cbtLeitnerLoadMap();
-    const duePool = data.vaultItems
-      .filter((item) => {
-        if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
-        if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
-        if (!item.isWrong && !item.isStarred) return false;
-        return cbtLeitnerGetState(item.uidKey, lMap).isDue;
-      })
-      .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
-
-    if (!duePool.length) {
-      showToast("🎉 Aaj ke saare Leitner due questions complete hain!", "success");
-      return;
-    }
-
-    revQuizItems = duePool.slice(0, 25);
-    revQuizIdx = 0;
-    revQuizAnswers = {};
-    revQuizFinished = false;
-    revQuizActive = true;
-    revQuizMeta = {
-      title: `Leitner Due Today (${revQuizItems.length} Qs)`,
-      backToSubId: null
-    };
-    haptic(15);
-    renderRevisionQuiz();
-  };
-  window.startRevisionQuiz.__cbtLeitnerWrapped = true;
-})();
-
-// 3. Inject Leitner Box Strip, "Due Today" Filter Pill & Per-Card Box Badges in renderStatsDashboard
-(function hookLeitnerIntoStatsDashboard() {
-  if (typeof window.renderStatsDashboard !== "function" || window.renderStatsDashboard.__cbtLeitnerWrapped) return;
-  const origDash = window.renderStatsDashboard;
-  window.renderStatsDashboard = function () {
-    const res = origDash.apply(this, arguments);
-    const anchor = document.getElementById("vault-section-anchor");
-    if (!anchor) return res;
-
-    const data = collectMyVaultAndStats();
-    const lMap = cbtLeitnerLoadMap();
-    const scopedBase = data.vaultItems.filter((item) => {
-      if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
-      if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
-      return item.isWrong || item.isStarred;
-    });
-
-    const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
-    const dueItems = [];
-    scopedBase.forEach((it) => {
-      const st = cbtLeitnerGetState(it.uidKey, lMap);
-      boxCounts[st.box] = (boxCounts[st.box] || 0) + 1;
-      if (st.isDue) dueItems.push(it);
-    });
-
-    const vaultControlCard = anchor.nextElementSibling;
-    if (vaultControlCard && vaultControlCard.classList.contains("card")) {
-      // Insert compact Leitner summary strip + Due Practice button
-      const leitnerEl = document.createElement("div");
-      leitnerEl.style.marginBottom = "9px";
-      leitnerEl.innerHTML = `
-        <div class="leitner-strip">
-          <div class="leitner-box-pill"><strong>${boxCounts[1]}</strong><span>Box 1 (1d)</span></div>
-          <div class="leitner-box-pill"><strong>${boxCounts[2]}</strong><span>Box 2 (3d)</span></div>
-          <div class="leitner-box-pill"><strong>${boxCounts[3]}</strong><span>Box 3 (7d)</span></div>
-          <div class="leitner-box-pill"><strong>${boxCounts[4]}</strong><span>Box 4 (14d)</span></div>
-        </div>
-        ${
-          dueItems.length
-            ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueItems.length} Qs)</button>`
-            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ke sabhi Mistake/Star cards revised hain!</div>`
-        }`;
-      vaultControlCard.insertBefore(leitnerEl, vaultControlCard.firstChild);
-
-      // Add "Due Today" pill to filter bar
-      const fBar = vaultControlCard.querySelector(".filter-bar");
-      if (fBar) {
-        const dueBtn = document.createElement("button");
-        dueBtn.type = "button";
-        dueBtn.className = `filter-pill ${vaultFilter === "due" ? "active" : ""}`;
-        dueBtn.textContent = `⏰ Due Today (${dueItems.length})`;
-        dueBtn.onclick = () => {
-          vaultFilter = "due";
-          renderStatsDashboard();
-        };
-        fBar.insertBefore(dueBtn, fBar.firstChild);
-      }
-    }
-
-    // Sync header Practice button count when 'due' filter is active
-    const headerPracBtn = anchor.querySelector("button");
-    if (vaultFilter === "due") {
-      if (dueItems.length > 0) {
-        if (headerPracBtn) {
-          headerPracBtn.textContent = `▶ Practice (${Math.min(dueItems.length, 25)})`;
-          headerPracBtn.style.display = "";
-        }
-      } else if (headerPracBtn) {
-        headerPracBtn.style.display = "none";
-      }
-    } else if (headerPracBtn) {
-      headerPracBtn.style.display = "";
-    }
-
-    // If 'due' filter is active, re-render the vault cards strictly to dueItems with Box badges
-    const existingCards = document.querySelectorAll("#main-view .vault-card");
-    if (vaultFilter === "due") {
-      existingCards.forEach((c) => c.remove());
-      const emptyMuted = vaultControlCard && vaultControlCard.nextElementSibling;
-      if (emptyMuted && emptyMuted.classList.contains("muted")) emptyMuted.remove();
-
-      const html = dueItems.length
-        ? dueItems
-            .slice()
-            .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box)
-            .slice(0, 40)
-            .map((item, idx) => {
-              const st = cbtLeitnerGetState(item.uidKey, lMap);
-              const boxBadge = `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">📦 Box ${st.box} • Due</span>`;
-              const ansBlock = vaultShowAnswers
-                ? `<div class="vault-ans-box">
-                     <div><b>Right Answer:</b> Option ${item.q.correct} — ${esc(item.q.options[item.q.correct])}</div>
-                     ${item.q.explanation ? `<div class="exp-text" style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
-                   </div>`
-                : `<div class="meta-row" style="margin:6px 0 0;">
-                     <span><b>A:</b> ${esc(item.q.options.A)}</span>
-                     <span><b>B:</b> ${esc(item.q.options.B)}</span>
-                     <span><b>C:</b> ${esc(item.q.options.C)}</span>
-                     <span><b>D:</b> ${esc(item.q.options.D)}</span>
-                   </div>`;
-              return `
-                <div class="card vault-card perf-card" style="padding:14px;">
-                  <div class="card-header" style="margin-bottom:6px;">
-                    <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b></span>
-                    <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
-                      ${boxBadge}
-                      ${item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : ""}
-                      ${item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : ""}
-                    </div>
-                  </div>
-                  <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${idx + 1}. ${esc(item.q.text)}</div>
-                  ${ansBlock}
-                </div>`;
-            })
-            .join("")
-        : `<div class="card muted anim-in">Aaj ke liye koi Due question nahi bacha!</div>`;
-
-      if (vaultControlCard) vaultControlCard.insertAdjacentHTML("afterend", html);
-    }
-
-    return res;
-  };
-  window.renderStatsDashboard.__cbtLeitnerWrapped = true;
-})();
