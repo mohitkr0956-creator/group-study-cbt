@@ -3259,3 +3259,238 @@ async function deletePersonalQuiz(quizId) {
     setLoading(false);
   }
 }
+/* =========================================================
+   LEITNER BOX SPACED REPETITION FOR MISTAKE & STAR VAULT
+   - Apne js/premium.js ke bilkul NEECHE paste kar do
+   - 100% localStorage (keyed by currentUser.id) -> ZERO Firestore writes
+   - Box 1: 1 day | Box 2: 3 days | Box 3: 7 days | Box 4: 14 days (Mastered)
+========================================================= */
+
+const CBT_LEITNER_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14 };
+const CBT_DAY_MS = 24 * 60 * 60 * 1000;
+
+function cbtLeitnerKey() {
+  return currentUser ? `cbt_leitner_v1_${currentUser.id}` : "";
+}
+
+function cbtLeitnerLoadMap() {
+  const k = cbtLeitnerKey();
+  if (!k) return {};
+  try {
+    const obj = JSON.parse(localStorage.getItem(k) || "{}");
+    return obj && typeof obj === "object" ? obj : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function cbtLeitnerSaveMap(map) {
+  const k = cbtLeitnerKey();
+  if (!k) return;
+  try {
+    localStorage.setItem(k, JSON.stringify(map));
+  } catch (_) {}
+}
+
+function cbtLeitnerGetState(uidKey, mapRef = null) {
+  const map = mapRef || cbtLeitnerLoadMap();
+  const entry = map[uidKey];
+  if (!entry || !entry.box) {
+    return { box: 1, nextDue: 0, isDue: true, isMastered: false };
+  }
+  const now = Date.now();
+  const box = Math.max(1, Math.min(4, Number(entry.box) || 1));
+  const nextDue = Number(entry.nextDue) || 0;
+  return {
+    box,
+    nextDue,
+    isDue: nextDue <= now,
+    isMastered: box >= 4 && nextDue > now
+  };
+}
+
+function cbtLeitnerRecordOutcome(uidKey, isCorrect) {
+  if (!currentUser || !uidKey) return;
+  const map = cbtLeitnerLoadMap();
+  const prev = map[uidKey];
+  const prevBox = prev && prev.box ? Math.max(1, Math.min(4, Number(prev.box))) : 1;
+  const nextBox = isCorrect ? Math.min(4, prevBox + 1) : 1;
+  const waitDays = CBT_LEITNER_DAYS[nextBox] || 1;
+  map[uidKey] = {
+    box: nextBox,
+    lastAt: Date.now(),
+    nextDue: Date.now() + waitDays * CBT_DAY_MS
+  };
+  cbtLeitnerSaveMap(map);
+}
+
+// 1. Hook pickRevisionOpt so every Mistake/Star Revision answer updates Leitner Box automatically
+(function hookLeitnerIntoRevision() {
+  if (typeof window.pickRevisionOpt === "function" && !window.pickRevisionOpt.__cbtLeitnerWrapped) {
+    const origPick = window.pickRevisionOpt;
+    window.pickRevisionOpt = function (uidKey, opt) {
+      if (!revQuizAnswers[uidKey] && revQuizMeta && !revQuizMeta.backToSubId) {
+        const item = revQuizItems.find((x) => x.uidKey === uidKey);
+        if (item && item.q) {
+          cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
+        }
+      }
+      return origPick.apply(this, arguments);
+    };
+    window.pickRevisionOpt.__cbtLeitnerWrapped = true;
+  }
+})();
+
+// 2. Extend startRevisionQuiz to support vaultFilter === 'due' and Due-First ordering
+window.startLeitnerDueQuiz = function () {
+  vaultFilter = "due";
+  startRevisionQuiz();
+};
+
+(function hookStartRevisionQuiz() {
+  if (typeof window.startRevisionQuiz !== "function" || window.startRevisionQuiz.__cbtLeitnerWrapped) return;
+  const origStart = window.startRevisionQuiz;
+  window.startRevisionQuiz = function () {
+    if (vaultFilter !== "due") {
+      return origStart.apply(this, arguments);
+    }
+    const data = collectMyVaultAndStats();
+    const lMap = cbtLeitnerLoadMap();
+    const duePool = data.vaultItems
+      .filter((item) => {
+        if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
+        if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
+        if (!item.isWrong && !item.isStarred) return false;
+        return cbtLeitnerGetState(item.uidKey, lMap).isDue;
+      })
+      .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
+
+    if (!duePool.length) {
+      showToast("🎉 Aaj ke saare Leitner due questions complete hain!", "success");
+      return;
+    }
+
+    revQuizItems = duePool.slice(0, 25);
+    revQuizIdx = 0;
+    revQuizAnswers = {};
+    revQuizFinished = false;
+    revQuizActive = true;
+    revQuizMeta = {
+      title: `Leitner Due Today (${revQuizItems.length} Qs)`,
+      backToSubId: null
+    };
+    haptic(15);
+    renderRevisionQuiz();
+  };
+  window.startRevisionQuiz.__cbtLeitnerWrapped = true;
+})();
+
+// 3. Inject Leitner Box Strip, "Due Today" Filter Pill & Per-Card Box Badges in renderStatsDashboard
+(function hookLeitnerIntoStatsDashboard() {
+  if (typeof window.renderStatsDashboard !== "function" || window.renderStatsDashboard.__cbtLeitnerWrapped) return;
+  const origDash = window.renderStatsDashboard;
+  window.renderStatsDashboard = function () {
+    const res = origDash.apply(this, arguments);
+    const anchor = document.getElementById("vault-section-anchor");
+    if (!anchor) return res;
+
+    const data = collectMyVaultAndStats();
+    const lMap = cbtLeitnerLoadMap();
+    const scopedBase = data.vaultItems.filter((item) => {
+      if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
+      if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
+      return item.isWrong || item.isStarred;
+    });
+
+    const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    const dueItems = [];
+    scopedBase.forEach((it) => {
+      const st = cbtLeitnerGetState(it.uidKey, lMap);
+      boxCounts[st.box] = (boxCounts[st.box] || 0) + 1;
+      if (st.isDue) dueItems.push(it);
+    });
+
+    const vaultControlCard = anchor.nextElementSibling;
+    if (vaultControlCard && vaultControlCard.classList.contains("card")) {
+      // Insert compact Leitner summary strip + Due Practice button
+      const leitnerEl = document.createElement("div");
+      leitnerEl.style.marginBottom = "9px";
+      leitnerEl.innerHTML = `
+        <div class="leitner-strip">
+          <div class="leitner-box-pill"><strong>${boxCounts[1]}</strong><span>Box 1 (1d)</span></div>
+          <div class="leitner-box-pill"><strong>${boxCounts[2]}</strong><span>Box 2 (3d)</span></div>
+          <div class="leitner-box-pill"><strong>${boxCounts[3]}</strong><span>Box 3 (7d)</span></div>
+          <div class="leitner-box-pill"><strong>${boxCounts[4]}</strong><span>Box 4 (14d)</span></div>
+        </div>
+        ${
+          dueItems.length
+            ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueItems.length} Qs)</button>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ke sabhi Mistake/Star cards revised hain!</div>`
+        }`;
+      vaultControlCard.insertBefore(leitnerEl, vaultControlCard.firstChild);
+
+      // Add "Due Today" pill to filter bar
+      const fBar = vaultControlCard.querySelector(".filter-bar");
+      if (fBar) {
+        const dueBtn = document.createElement("button");
+        dueBtn.type = "button";
+        dueBtn.className = `filter-pill ${vaultFilter === "due" ? "active" : ""}`;
+        dueBtn.textContent = `⏰ Due Today (${dueItems.length})`;
+        dueBtn.onclick = () => {
+          vaultFilter = "due";
+          renderStatsDashboard();
+        };
+        fBar.insertBefore(dueBtn, fBar.firstChild);
+      }
+    }
+
+    // If 'due' filter is active, re-render the vault cards strictly to dueItems with Box badges
+    const existingCards = document.querySelectorAll("#main-view .vault-card");
+    if (vaultFilter === "due") {
+      existingCards.forEach((c) => c.remove());
+      const emptyMuted = vaultControlCard && vaultControlCard.nextElementSibling;
+      if (emptyMuted && emptyMuted.classList.contains("muted")) emptyMuted.remove();
+
+      const html = dueItems.length
+        ? dueItems
+            .slice()
+            .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box)
+            .slice(0, 40)
+            .map((item, idx) => {
+              const st = cbtLeitnerGetState(item.uidKey, lMap);
+              const boxBadge = `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">📦 Box ${st.box} • Due</span>`;
+              const ansBlock = vaultShowAnswers
+                ? `<div class="vault-ans-box">
+                     <div><b>Right Answer:</b> Option ${item.q.correct} — ${esc(item.q.options[item.q.correct])}</div>
+                     ${item.q.explanation ? `<div class="exp-text" style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
+                   </div>`
+                : `<div class="meta-row" style="margin:6px 0 0;">
+                     <span><b>A:</b> ${esc(item.q.options.A)}</span>
+                     <span><b>B:</b> ${esc(item.q.options.B)}</span>
+                     <span><b>C:</b> ${esc(item.q.options.C)}</span>
+                     <span><b>D:</b> ${esc(item.q.options.D)}</span>
+                   </div>`;
+              return `
+                <div class="card vault-card perf-card" style="padding:14px;">
+                  <div class="card-header" style="margin-bottom:6px;">
+                    <span class="muted" style="font-size:11.5px;"><b>${esc(item.subTitle)}</b></span>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                      ${boxBadge}
+                      ${item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : ""}
+                      ${item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : ""}
+                    </div>
+                  </div>
+                  <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${idx + 1}. ${esc(item.q.text)}</div>
+                  ${ansBlock}
+                </div>`;
+            })
+            .join("")
+        : `<div class="card muted anim-in">Aaj ke liye koi Due question nahi bacha!</div>`;
+
+      if (vaultControlCard) vaultControlCard.insertAdjacentHTML("afterend", html);
+    }
+
+    return res;
+  };
+  window.renderStatsDashboard.__cbtLeitnerWrapped = true;
+})();
