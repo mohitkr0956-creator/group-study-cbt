@@ -651,7 +651,7 @@ function cbtRenderBlitzLauncherHtml() {
           <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 10 Random Qs</span>
           <h3 style="color:#fff;font-size:15.5px;margin-top:6px;">Daily 10-Q Blitz</h3>
           <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-            PYQs aur Mistake Vault se 10 fast random questions — seedha daily streak credit!
+            Sirf tumhare attempted PYQ chapters aur tests se 10 fast random questions — seedha daily streak credit!
           </div>
         </div>
         <button type="button" class="btn btn-sm btn-warn" onclick="cbtStartDailyBlitz()" style="flex-shrink:0;">
@@ -693,6 +693,7 @@ function cbtInjectBlitzLauncherIfNeeded() {
 }
 
 function cbtCollectLocalBlitzPool() {
+  if (!currentUser) return [];
   const seen = new Set();
   const pool = [];
   const pushQ = (q, tag) => {
@@ -710,34 +711,34 @@ function cbtCollectLocalBlitzPool() {
     });
   };
 
-  if (typeof collectMyVaultAndStats === "function") {
-    try {
-      const vData = collectMyVaultAndStats();
-      (vData.vaultItems || []).forEach((it) => pushQ(it.q, `Vault • ${it.folderKey || "Mistake"}`));
-    } catch (_) {}
-  }
-
-  if (typeof pyqBankCache !== "undefined" && pyqBankCache) {
-    Object.entries(pyqBankCache).forEach(([pid, qs]) => {
-      const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pid);
-      const lbl = meta ? (meta.subject || meta.examType || "PYQ") : "PYQ";
-      (Array.isArray(qs) ? qs : []).forEach((q) => pushQ(q, `PYQ • ${lbl}`));
+  // 1. STRICTLY ATTEMPTED PYQ Chapters & Full Mocks ONLY (never unattempted or Read-only chapters!)
+  if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts && typeof pyqBankCache !== "undefined" && pyqBankCache) {
+    const metaById = new Map((pyqIndexCache.metas || []).map((m) => [m.id, m]));
+    Object.values(pyqIndexCache.attempts).forEach((attDoc) => {
+      if (!attDoc || !attDoc.pyqId) return;
+      const wasAttempted = Boolean((attDoc.attemptCount || 0) > 0 || (attDoc.lastAttempt && attDoc.lastAttempt.submittedAt));
+      if (!wasAttempted) return;
+      const qs = pyqBankCache[attDoc.pyqId];
+      if (!Array.isArray(qs) || !qs.length) return;
+      const meta = metaById.get(attDoc.pyqId);
+      const isFull = (attDoc.type || (meta && meta.type)) === "full";
+      const lbl = isFull
+        ? `🎯 ${attDoc.examType || (meta && meta.examType) || "Full Mock"}`
+        : `📚 ${attDoc.subject || (meta && meta.subject) || "PYQ"}`;
+      qs.forEach((q) => pushQ(q, lbl));
     });
   }
 
-  if (typeof pqCache !== "undefined" && pqCache && Array.isArray(pqCache.list)) {
-    pqCache.list.forEach((qz) => {
-      (qz.questions || []).forEach((q) => pushQ(q, `Self • ${qz.category || "Quiz"}`));
-    });
-  }
-
-  if (typeof db !== "undefined" && db.sets) {
-    Object.values(db.sets).forEach((sObj) => {
-      if (!sObj || !Array.isArray(sObj.questions)) return;
-      const sub = db.subjects.find((x) => x.id === sObj.subjectId);
-      if (sub && sub.status === "completed") {
-        sObj.questions.forEach((q) => pushQ(q, sub.title));
-      }
+  // 2. STRICTLY ATTEMPTED Group / Admin Tests ONLY (excludes unattempted & own authored sets; excludes Personal Self-Quiz)
+  if (typeof db !== "undefined" && Array.isArray(db.subjects) && typeof hasSubmittedStatus === "function" && typeof getEligibleSetsForUser === "function") {
+    db.subjects.forEach((sub) => {
+      if (!sub || sub.status === "draft") return;
+      if (!hasSubmittedStatus(sub.id, currentUser.id)) return;
+      const sets = getEligibleSetsForUser(sub.id, currentUser.id);
+      sets.forEach(({ set }) => {
+        if (!set || !Array.isArray(set.questions)) return;
+        set.questions.forEach((q) => pushQ(q, `👥 ${sub.title}`));
+      });
     });
   }
 
@@ -748,23 +749,68 @@ async function cbtStartDailyBlitz() {
   if (!currentUser) return;
   if (typeof haptic === "function") haptic(14);
 
-  let pool = cbtCollectLocalBlitzPool();
+  // Ensure attempted PYQ index & attempted test banks are loaded (NEVER fetches unattempted chapters!)
+  const needPyqIdx = typeof loadPyqIndex === "function" && (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
+  let attemptedPyqIds = [];
+  let attemptedGroupSubs = [];
 
-  if (pool.length < 10 && typeof loadPyqIndex === "function" && typeof fetchPyqQuestions === "function") {
-    setLoading(true, "⚡ 10-Q Blitz ready ho raha hai...");
-    try {
+  setLoading(true, "⚡ Tumhare attempted chapters load ho rahe hain...");
+  try {
+    if (needPyqIdx) {
       await loadPyqIndex(false);
-      const metas = (pyqIndexCache.metas || []).filter((m) => (m.totalQ || 0) > 0);
-      const shuffledMetas = metas.slice().sort(() => Math.random() - 0.5).slice(0, 2);
-      await Promise.all(shuffledMetas.map((m) => fetchPyqQuestions(m.id, false).catch(() => [])));
-      pool = cbtCollectLocalBlitzPool();
-    } finally {
-      setLoading(false);
     }
+
+    if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts) {
+      attemptedPyqIds = Object.values(pyqIndexCache.attempts)
+        .filter((a) => a && a.pyqId && ((a.attemptCount || 0) > 0 || (a.lastAttempt && a.lastAttempt.submittedAt)))
+        .map((a) => a.pyqId);
+    }
+
+    if (typeof db !== "undefined" && Array.isArray(db.subjects) && typeof hasSubmittedStatus === "function") {
+      attemptedGroupSubs = db.subjects.filter((s) => s && s.status !== "draft" && hasSubmittedStatus(s.id, currentUser.id));
+    }
+
+    if (!attemptedPyqIds.length && !attemptedGroupSubs.length) {
+      showToast("Pehle kam se kam 1 PYQ chapter ya test attempt karo — Blitz me sirf tumhare attempted chapters ke sawal aayenge!", "warn");
+      return;
+    }
+
+    // Fetch missing banks ONLY from user's attempted PYQ chapters (up to 6 random attempted ones per session)
+    if (attemptedPyqIds.length && typeof fetchPyqQuestions === "function") {
+      const missingPyqs = attemptedPyqIds
+        .filter((pid) => !(typeof pyqBankCache !== "undefined" && Array.isArray(pyqBankCache[pid]) && pyqBankCache[pid].length))
+        .sort(() => Math.random() - 0.5)
+        .slice(0, 6);
+      if (missingPyqs.length) {
+        await Promise.all(missingPyqs.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])));
+      }
+    }
+
+    // Fetch missing sets ONLY from user's attempted Group/Admin tests (up to 4)
+    if (attemptedGroupSubs.length && typeof getEligibleAuthorIdsForUser === "function") {
+      const missingSetFetches = [];
+      attemptedGroupSubs.slice(-4).forEach((sub) => {
+        const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
+        authorIds.forEach((aid) => {
+          const sKey = `${sub.id}_${aid}`;
+          if (!db.sets[sKey]) {
+            missingSetFetches.push(
+              fs.collection("sets").doc(sKey).get().then((sd) => {
+                if (sd.exists) db.sets[sKey] = sd.data();
+              }).catch(() => {})
+            );
+          }
+        });
+      });
+      if (missingSetFetches.length) await Promise.all(missingSetFetches);
+    }
+  } finally {
+    setLoading(false);
   }
 
+  const pool = cbtCollectLocalBlitzPool();
   if (!pool.length) {
-    showToast("Blitz ke liye kam se kam 1 PYQ chapter ya completed test hona chahiye.", "warn");
+    showToast("Tumhare attempted tests ke questions abhi load nahi ho paye. Ek baar Sync karke dobara try karo.", "warn");
     return;
   }
 
@@ -788,7 +834,7 @@ async function cbtStartDailyBlitz() {
     durationSec: 360,
     finished: false,
     result: null,
-    sourceLabel: "PYQ + Mistake Vault Mix"
+    sourceLabel: "Attempted Chapters & Tests Mix"
   };
 
   if (typeof cbtNavRecord === "function") {
