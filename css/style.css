@@ -1440,126 +1440,343 @@ textarea { resize: vertical; min-height: 78px; }
 @media (prefers-reduced-motion: reduce) {
   .anim-in, .modal-box, .drawer-sheet { animation: none !important; }
 }
+
 /* =========================================================
-ZERO-TOUCH LIGHT MODE + DARK MODE + LEITNER STRIP
-(css/style.css ke neeche purana extra CSS hata kar sirf ye rakho)
+   12. MOBILE TOPBAR FIT + LEITNER STRIP + COMPLETE DARK MODE
 ========================================================= */
 html,
 body {
-overflow-x: hidden;
+  overflow-x: hidden;
+}
+
+.topbar {
+  gap: 8px;
+}
+
+.brand-left {
+  min-width: 0;
+}
+
+.brand-left > div {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.app-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-actions {
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .cbt-theme-btn {
-padding: 5px 8px !important;
-min-width: 32px;
-line-height: 1.1;
+  padding: 5px 8px !important;
+  min-width: 32px;
+  line-height: 1.1;
+}
+
+@media (max-width: 600px) {
+  .topbar {
+    padding: 9px 10px;
+    gap: 6px;
+  }
+  .brand-left {
+    gap: 7px;
+    flex: 1 1 auto;
+  }
+  .logo-dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    flex-shrink: 0;
+  }
+  .logo-dot svg {
+    width: 16px;
+    height: 16px;
+  }
+  .app-title {
+    font-size: 14.5px;
+    line-height: 1.15;
+  }
+  .user-sub {
+    font-size: 10.5px;
+    line-height: 1.2;
+  }
+  .topbar-actions {
+    gap: 5px;
+  }
+  .topbar-actions .btn-sm {
+    padding: 6px 8px;
+    font-size: 11.5px;
+    border-radius: 9px;
+    white-space: nowrap;
+  }
+  .topbar-actions .cbt-theme-btn {
+    padding: 5px 7px !important;
+    min-width: 30px;
+    font-size: 13px;
+  }
+  .exam-header {
+    padding: 9px 10px;
+    gap: 6px;
+  }
+  .exam-right-controls {
+    gap: 5px;
+  }
+  .exam-right-controls .btn-sm {
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+  .timer-pill {
+    padding: 5px 8px;
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 365px) {
+  .topbar {
+    padding: 8px 8px;
+    gap: 5px;
+  }
+  .logo-dot {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+  }
+  .app-title {
+    font-size: 13.5px;
+  }
+  .user-sub {
+    font-size: 10px;
+  }
+  .topbar-actions {
+    gap: 4px;
+  }
+  .topbar-actions .btn-sm {
+    padding: 5px 6.5px;
+    font-size: 11px;
+  }
+  .topbar-actions .cbt-theme-btn {
+    padding: 4px 6px !important;
+    min-width: 27px;
+    font-size: 12px;
+  }
 }
 
 /* Leitner Box Compact Strip */
 .leitner-strip {
-display: grid;
-grid-template-columns: repeat(4, 1fr);
-gap: 6px;
-margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 .leitner-box-pill {
-background: var(--surface-alt);
-border: 1px solid var(--border);
-border-radius: 10px;
-padding: 6px 4px;
-text-align: center;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 4px;
+  text-align: center;
 }
 
 .leitner-box-pill strong {
-display: block;
-font-size: 14px;
-color: var(--navy);
+  display: block;
+  font-size: 14px;
+  color: var(--navy);
 }
 
 .leitner-box-pill span {
-display: block;
-font-size: 10.5px;
-color: var(--muted);
-font-weight: 700;
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-weight: 700;
 }
 
 /* =========================================================
-HIGH-CONTRAST DARK MODE (Sirf Dark Mode ON hone par chalega)
+   HIGH-CONTRAST DARK MODE (Sirf Dark Mode ON hone par chalega)
 ========================================================= */
 html[data-theme="dark"] {
-color-scheme: dark;
---bg: #090d16;
---surface: #111827;
---surface-alt: #1e293b;
---text: #f1f5f9;
---navy: #f8fafc;
---muted: #94a3b8;
---border: #2b374b;
---primary: #818cf8;
---primary-soft: rgba(99, 102, 241, 0.22);
---success: #34d399;
---success-bg: rgba(16, 185, 129, 0.18);
---danger: #fb7185;
---danger-bg: rgba(244, 63, 94, 0.18);
---warn: #fbbf24;
---purple: #c084fc;
---purple-bg: rgba(168, 85, 247, 0.18);
+  color-scheme: dark;
+  --bg: #090d16;
+  --surface: #111827;
+  --surface-alt: #1e293b;
+  --text: #f1f5f9;
+  --navy: #f8fafc;
+  --muted: #94a3b8;
+  --border: #2b374b;
+  --primary: #818cf8;
+  --primary-soft: rgba(99, 102, 241, 0.22);
+  --success: #34d399;
+  --success-bg: rgba(16, 185, 129, 0.18);
+  --danger: #fb7185;
+  --danger-bg: rgba(244, 63, 94, 0.18);
+  --warn: #fbbf24;
+  --warn-bg: rgba(245, 158, 11, 0.18);
+  --purple: #c084fc;
+  --purple-bg: rgba(168, 85, 247, 0.18);
 }
 
 html[data-theme="dark"] body {
-background: var(--bg);
-color: var(--text);
+  background: var(--bg);
+  color: var(--text);
 }
 
 html[data-theme="dark"] .card,
+html[data-theme="dark"] .login-card,
 html[data-theme="dark"] .folder-card,
 html[data-theme="dark"] .rank-row,
 html[data-theme="dark"] .breakdown-card,
 html[data-theme="dark"] .q-list-item,
 html[data-theme="dark"] .modal-box,
 html[data-theme="dark"] .drawer-sheet {
-background: var(--surface) !important;
-border-color: var(--border) !important;
-color: var(--text) !important;
+  background: var(--surface) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 
 html[data-theme="dark"] .hero-result-card,
 html[data-theme="dark"] .cbt-blitz-card {
-background: linear-gradient(135deg, #0f172a, #1e1b4b) !important;
-border-color: #4338ca !important;
+  background: linear-gradient(135deg, #0f172a, #1e1b4b) !important;
+  border-color: #4338ca !important;
+}
+
+html[data-theme="dark"] .form-group label,
+html[data-theme="dark"] .legend-grid {
+  color: #cbd5e1;
+}
+
+html[data-theme="dark"] .single-opt-check,
+html[data-theme="dark"] .login-note,
+html[data-theme="dark"] .add-friend-box,
+html[data-theme="dark"] .mastery-row,
+html[data-theme="dark"] .pyq-growth-strip,
+html[data-theme="dark"] .bulk-preview-list,
+html[data-theme="dark"] .bulk-preview-item,
+html[data-theme="dark"] .ai-q-check-item {
+  background: #172033 !important;
+  border-color: #2b374b !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-theme="dark"] .ai-q-check-item.selected {
+  background: rgba(99, 102, 241, 0.16) !important;
+  border-color: #818cf8 !important;
+}
+
+html[data-theme="dark"] .ai-upload-zone {
+  background: linear-gradient(135deg, #111827, #1e1b4b) !important;
+  border-color: #6366f1 !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-theme="dark"] .mode-toggle-btn,
+html[data-theme="dark"] .ai-mode-btn {
+  background: #172033;
+  border-color: #2b374b;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .mode-toggle-btn.active,
+html[data-theme="dark"] .ai-mode-btn.active {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: #818cf8;
+}
+
+html[data-theme="dark"] .friend-strip,
+html[data-theme="dark"] .quick-bar {
+  background: #0f172a !important;
+  border-color: #2b374b !important;
+}
+
+html[data-theme="dark"] .friend-pill,
+html[data-theme="dark"] .quick-pill,
+html[data-theme="dark"] .mark-toggle,
+html[data-theme="dark"] .q-meta-pill,
+html[data-theme="dark"] .folder-count-pill {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-theme="dark"] .quick-pill.qp-unatt {
+  background: rgba(245, 158, 11, 0.16) !important;
+  border-color: rgba(251, 191, 36, 0.45) !important;
+  color: #fde68a !important;
+}
+
+html[data-theme="dark"] .quick-pill.qp-star {
+  background: rgba(168, 85, 247, 0.18) !important;
+  border-color: rgba(192, 132, 252, 0.45) !important;
+  color: #e9d5ff !important;
+}
+
+html[data-theme="dark"] .quick-pill.qp-done,
+html[data-theme="dark"] .pill-solved-btn,
+html[data-theme="dark"] .insight-fast,
+html[data-theme="dark"] .live-notice-bar,
+html[data-theme="dark"] .solver-fastest {
+  background: rgba(16, 185, 129, 0.18) !important;
+  border-color: rgba(52, 211, 153, 0.45) !important;
+  color: #a7f3d0 !important;
+}
+
+html[data-theme="dark"] .mark-toggle.active {
+  background: #7c3aed !important;
+  border-color: #a78bfa !important;
+  color: #ffffff !important;
 }
 
 html[data-theme="dark"] .option-btn {
-background: #162033;
-border-color: #334155;
-color: #f8fafc;
+  background: #162033;
+  border-color: #334155;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .option-btn:hover {
+  background: #1e293b;
+  border-color: #6366f1;
+}
+
+html[data-theme="dark"] .opt-key {
+  background: #0f172a;
+  border-color: #475569;
+  color: #cbd5e1;
 }
 
 html[data-theme="dark"] .option-btn.selected {
-background: rgba(99, 102, 241, 0.26);
-border-color: #818cf8;
-color: #ffffff;
+  background: rgba(99, 102, 241, 0.26);
+  border-color: #818cf8;
+  color: #ffffff;
 }
 
 html[data-theme="dark"] .option-btn.opt-correct {
-background: rgba(16, 185, 129, 0.22) !important;
-border-color: #34d399 !important;
-color: #ecfdf5 !important;
+  background: rgba(16, 185, 129, 0.22) !important;
+  border-color: #34d399 !important;
+  color: #ecfdf5 !important;
 }
 
 html[data-theme="dark"] .option-btn.opt-wrong {
-background: rgba(244, 63, 94, 0.22) !important;
-border-color: #fb7185 !important;
-color: #fff1f2 !important;
+  background: rgba(244, 63, 94, 0.22) !important;
+  border-color: #fb7185 !important;
+  color: #fff1f2 !important;
 }
 
 html[data-theme="dark"] input,
 html[data-theme="dark"] textarea,
 html[data-theme="dark"] select {
-background: #0f172a;
-border-color: #334155;
-color: #f8fafc;
+  background: #0f172a;
+  border-color: #334155;
+  color: #f8fafc;
 }
 
 html[data-theme="dark"] .btn-outline,
@@ -1568,37 +1785,82 @@ html[data-theme="dark"] .chip,
 html[data-theme="dark"] .stat-box,
 html[data-theme="dark"] .q-dot,
 html[data-theme="dark"] .solver-row {
-background: #1e293b !important;
-border-color: #334155 !important;
-color: #e2e8f0 !important;
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-theme="dark"] .btn-danger-outline {
+  background: rgba(244, 63, 94, 0.12) !important;
+  border-color: rgba(251, 113, 133, 0.45) !important;
+  color: #fda4af !important;
+}
+
+html[data-theme="dark"] .badge-completed,
+html[data-theme="dark"] .rank-num,
+html[data-theme="dark"] .solver-rank {
+  background: #273449;
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .badge-draft,
+html[data-theme="dark"] .badge-skip,
+html[data-theme="dark"] .ai-status-pill.ai-missing {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+html[data-theme="dark"] .badge-live,
+html[data-theme="dark"] .ai-status-pill.ai-ready {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+html[data-theme="dark"] .bulk-error-box,
+html[data-theme="dark"] .insight-slow,
+html[data-theme="dark"] .solver-wrong-row {
+  background: rgba(244, 63, 94, 0.16) !important;
+  border-color: rgba(251, 113, 133, 0.4) !important;
+  color: #fecdd3 !important;
+}
+
+html[data-theme="dark"] .solver-skip-row {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
+}
+
+html[data-theme="dark"] .score-bar-track,
+html[data-theme="dark"] .mastery-bar-track,
+html[data-theme="dark"] .drawer-handle {
+  background: #273449;
 }
 
 html[data-theme="dark"] .filter-pill.active,
 html[data-theme="dark"] .friend-pill.active {
-background: #4f46e5 !important;
-border-color: #6366f1 !important;
-color: #ffffff !important;
+  background: #4f46e5 !important;
+  border-color: #6366f1 !important;
+  color: #ffffff !important;
 }
 
 html[data-theme="dark"] .exp-box,
 html[data-theme="dark"] .vault-ans-box,
 html[data-theme="dark"] .ai-key-box,
 html[data-theme="dark"] .bulk-format-hint {
-background: #172033 !important;
-border-color: #334155 !important;
-color: #e2e8f0 !important;
+  background: #172033 !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
 }
 
 html[data-theme="dark"] .bottom-nav,
 html[data-theme="dark"] .exam-footer {
-background: rgba(15, 23, 42, 0.94) !important;
-border-color: #2b374b !important;
+  background: rgba(15, 23, 42, 0.96) !important;
+  border-color: #2b374b !important;
 }
 
 html[data-theme="dark"] .nav-item {
-color: #94a3b8;
+  color: #94a3b8;
 }
 
 html[data-theme="dark"] .nav-item.active {
-color: #a5b4fc;
+  color: #a5b4fc;
 }
