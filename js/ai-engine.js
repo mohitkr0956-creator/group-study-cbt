@@ -1,6 +1,6 @@
 /* =========================================================
    UNIFIED AI ENGINE (js/ai-engine.js)
-   - Active Gemini 4 & 3.x Model Stack (No Retired 2.5 / 4-Argon)
+   - Active Gemini 4, 3.x & 2.5-Flash Stack + High Thinking Auto-Adapt
    - Per-(Model, Key) Cooldown & Daily-Quota Skip Tracker
    - Strict responseSchema Enforcement (Zero JSON Parse Crash)
    - Multi-Key Parallel Worker Pool + Adaptive Token Batching
@@ -18,7 +18,8 @@ let aiLastGoodMainModel = "";
 let aiModelCooldown = {};        // backward-compat map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
-let aiNoThinkCfgModels = {};     // model -> true if thinkingConfig rejected
+let aiThinkLevelModels = {};     // model -> true if thinkingLevel:"HIGH" preferred over thinkingBudget
+let aiNoThinkCfgModels = {};     // model -> true if thinkingConfig rejected completely
 let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
 let aiNoSearchModels = {};       // model -> true if google_search tool rejected
 
@@ -114,9 +115,9 @@ async function getLiveGeminiModels(apiKey) {
 
   const fallback = {
     key: apiKey,
-    tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash"],
+    judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.6-flash"],
+    tier2: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite"]
   };
 
   try {
@@ -134,8 +135,8 @@ async function getLiveGeminiModels(apiKey) {
         if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano|transcribe|omni|decision|argon)/i.test(name)) {
           return false;
         }
-        // Exclude retired 1.x / 2.x models
-        if (/^gemini-(1\.|2\.)/i.test(name)) return false;
+        // Exclude retired 1.x / 2.0 models (keep active 2.5-flash, 3.x, 4-hydrogen, 4-neon)
+        if (/^gemini-(1\.|2\.0)/i.test(name)) return false;
         return name.includes("hydrogen") || name.includes("neon") || name.includes("carbon") || name.includes("flash");
       })
       .map((m) => (m.name || "").replace(/^models\//, ""));
@@ -143,55 +144,58 @@ async function getLiveGeminiModels(apiKey) {
     if (!usable.length) return fallback;
     const unique = Array.from(new Set(usable));
 
-    // Tier 1 (Workhorses): 4-hydrogen -> 4-neon -> 3.8-flash -> 3.6-flash
+    // Tier 1 (Pass-1 & Generation): 4-hydrogen -> 4-neon -> 3.8-flash -> 2.5-flash -> 3.6-flash
     const tier1 = unique
       .filter((n) => !n.includes("lite") && !n.includes("carbon"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-4-hydrogen") s += 240;
-          else if (x.includes("4-hydrogen")) s += 230;
-          else if (x === "gemini-4-neon") s += 220;
-          else if (x.includes("4-neon")) s += 210;
-          else if (x === "gemini-3.8-flash") s += 190;
-          else if (x.includes("3.8-flash")) s += 180;
-          else if (x === "gemini-3.6-flash") s += 165;
-          else if (x.includes("3.6-flash")) s += 155;
+          if (x === "gemini-4-hydrogen") s += 245;
+          else if (x.includes("4-hydrogen")) s += 235;
+          else if (x === "gemini-4-neon") s += 225;
+          else if (x.includes("4-neon")) s += 215;
+          else if (x === "gemini-3.8-flash") s += 200;
+          else if (x === "gemini-2.5-flash") s += 192;
+          else if (x.includes("3.8-flash")) s += 185;
+          else if (x.includes("2.5-flash")) s += 178;
+          else if (x === "gemini-3.6-flash") s += 170;
+          else if (x.includes("3.6-flash")) s += 160;
           else s += 110;
           if (x.includes("preview") || x.includes("exp")) s -= 10;
           return s;
         };
         return rank(b) - rank(a);
       })
-      .slice(0, 4);
+      .slice(0, 5);
 
-    // Judge Tier (Pass-2 Deep Re-Analysis): 4-hydrogen -> 4-neon -> 3.8-flash -> 3.6-flash
+    // Judge Tier (Pass-2 Deep Re-Analysis): 4-neon -> 4-hydrogen -> 3.8-flash -> 2.5-flash -> 3.6-flash
     const judge = unique
       .filter((n) => !n.includes("lite"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-4-neon") s += 240;
-          else if (x === "gemini-4-hydrogen") s += 225;
+          if (x === "gemini-4-neon") s += 245;
+          else if (x === "gemini-4-hydrogen") s += 230;
           else if (x === "gemini-3.8-flash") s += 205;
+          else if (x === "gemini-2.5-flash") s += 195;
           else if (x === "gemini-3.6-flash") s += 180;
-          else if (x === "gemini-4-carbon") s += 150;
+          else if (x === "gemini-4-carbon") s += 155;
           else s += 100;
           if (x.includes("preview") || x.includes("exp")) s -= 10;
           return s;
         };
         return rank(b) - rank(a);
       })
-      .slice(0, 4);
+      .slice(0, 5);
 
-    // Tier 2 (Backup Flash-Lite): 3.5-flash-lite -> 3.1-flash-lite
+    // Tier 2 (Backup Flash-Lite): 3.5-flash-lite -> 2.5-flash-lite -> 3.1-flash-lite
     const tier2 = unique
       .filter((n) => n.includes("lite"))
       .sort((a, b) => {
-        const rank = (x) => (x.includes("3.5") ? 130 : x.includes("3.1") ? 120 : 100) - (x.includes("preview") ? 8 : 0);
+        const rank = (x) => (x.includes("3.5") ? 135 : x.includes("2.5") ? 128 : x.includes("3.1") ? 120 : 100) - (x.includes("preview") ? 8 : 0);
         return rank(b) - rank(a);
       })
-      .slice(0, 2);
+      .slice(0, 3);
 
     aiLiveModelsCache = {
       key: apiKey,
@@ -299,9 +303,7 @@ async function cbtCallGeminiUnified({
   onModelSwitch = null
 }) {
   const { tier1, judge, tier2 } = await getLiveGeminiModels(apiKeys[0]);
-  const primaryPool = useGoogleSearch
-    ? Array.from(new Set(["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", ...judge]))
-    : (useJudgeTier ? judge : tier1);
+  const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
   const now = Date.now();
 
   const mainOrdered = [];
@@ -352,7 +354,11 @@ async function cbtCallGeminiUnified({
       genCfg.responseSchema = responseSchema;
     }
     if (useThinkCap && thinkingBudget > 0 && !aiNoThinkCfgModels[model]) {
-      genCfg.thinkingConfig = { thinkingBudget };
+      if (aiThinkLevelModels[model]) {
+        genCfg.thinkingConfig = { thinkingLevel: thinkingBudget >= 4096 ? "HIGH" : "MEDIUM" };
+      } else {
+        genCfg.thinkingConfig = { thinkingBudget };
+      }
     }
 
     const reqParts = [
@@ -412,9 +418,20 @@ async function cbtCallGeminiUnified({
           if (!res.ok && res.status === 400) {
             const chkErr = await res.clone().json().catch(() => ({}));
             const chkMsg = (chkErr.error && chkErr.error.message) || "";
-            if (/think|budget/i.test(chkMsg) && !aiNoThinkCfgModels[model]) {
-              aiNoThinkCfgModels[model] = true;
-              res = await sendRequest(model, apiKey, false, true, wantSearch);
+            if (/think|budget|level/i.test(chkMsg) && !aiNoThinkCfgModels[model]) {
+              if (!aiThinkLevelModels[model]) {
+                // First try switching to thinkingLevel:"HIGH" before turning off thinking!
+                aiThinkLevelModels[model] = true;
+                res = await sendRequest(model, apiKey, true, true, wantSearch);
+              }
+              if (!res.ok && res.status === 400) {
+                const chkThinkErr = await res.clone().json().catch(() => ({}));
+                const chkThinkMsg = (chkThinkErr.error && chkThinkErr.error.message) || "";
+                if (/think|budget|level/i.test(chkThinkMsg)) {
+                  aiNoThinkCfgModels[model] = true;
+                  res = await sendRequest(model, apiKey, false, true, wantSearch);
+                }
+              }
             }
             if (!res.ok && res.status === 400 && wantSearch) {
               const chkErr2 = await res.clone().json().catch(() => ({}));
@@ -707,7 +724,7 @@ Return ONLY a valid JSON array:
 QUESTIONS:`;
 }
 
-function cbtBuildUnlimitedProPrompts(lang, mode, chapterBlocks, maxCharsPerChunk = 13500) {
+function cbtBuildUnlimitedProPrompts(lang, mode, chapterBlocks, maxCharsPerChunk = 8200) {
   const flatEntries = [];
   chapterBlocks.forEach((blk, cIdx) => {
     blk.questions.forEach((q, qIdx) => {
@@ -732,7 +749,7 @@ function cbtBuildUnlimitedProPrompts(lang, mode, chapterBlocks, maxCharsPerChunk
   const chunks = [];
   let cur = [];
   let curLen = 0;
-  const maxQsPerChunk = mode === "audit_only" ? 45 : 30;
+  const maxQsPerChunk = mode === "audit_only" ? 28 : 20;
 
   for (let i = 0; i < flatEntries.length; i++) {
     const entry = flatEntries[i];
@@ -820,7 +837,7 @@ ${blocks}`;
 
 function cbtDownloadTextFile(filename, textContent) {
   try {
-    const blob = new Blob([textContent], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob(["\uFEFF" + String(textContent || "")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -865,7 +882,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingBudget: 2048,
+    thinkingBudget: 4096,
     temperature: 0.45,
     maxOutputTokens: 32768,
     timeoutMs: 120000,
@@ -916,7 +933,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     useJudgeTier: Boolean(opts.useJudgeTier),
     useGoogleSearch: Boolean(opts.useGoogleSearch),
     responseSchema: opts.responseSchema || null,
-    thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 2048,
+    thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 4096,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 32768,
     timeoutMs: opts.timeoutMs || 70000,
