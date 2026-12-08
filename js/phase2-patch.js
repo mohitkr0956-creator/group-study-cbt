@@ -1555,3 +1555,221 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
 
   return { valid, errors };
 };
+
+/* =========================================================
+   7. PATCHED 2ND-PASS RE-VERIFY (STUDIO + BULK) — FREE/PAID SAFE
+========================================================= */
+window.reverifyStudioFlaggedOnly = async function () {
+  if (!pyqStudio) return;
+  syncPyqStudioFormFields();
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    return;
+  }
+
+  const suspects = [];
+  pyqStudio.questions.forEach((q, idx) => {
+    if (q._aiMismatch) {
+      suspects.push({
+        qIdx: idx,
+        text: q.text,
+        options: q.options,
+        oldCorrect: q.correct,
+        firstStatus: q._aiMismatch.issueType || "mismatch",
+        firstAiAns: q._aiMismatch.aiCorrect || "",
+        firstAnalysis: q._aiMismatch.issueNote || q._aiMismatch.aiExp || "",
+        firstExp: q._aiMismatch.aiExp || ""
+      });
+    }
+  });
+
+  if (!suspects.length) {
+    showToast("Re-verify karne ke liye koi flagged question nahi hai.", "success");
+    return;
+  }
+
+  setLoading(true, `⚖️ 2nd-Pass Strict Judge (${suspects.length} flagged Qs)...`);
+  let cleared = 0;
+  let confirmed = 0;
+  let sawWeb = false;
+
+  try {
+    const lang = pyqStudio.expLang || "Hindi";
+    const modelPref = pyqStudio.expModelPref || "smart";
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 7000, 8);
+
+    await cbtRunParallelBatches({
+      batches: judgeBatches,
+      concurrency: 1,
+      paceMs: cbtP2GetPaceMs(apiKeys, false),
+      bisectBatchFn: true,
+      processBatch: async (jChunk, jbIdx) => {
+        const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(lang, jChunk);
+        const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, modelPref, null, jbIdx, {
+          useJudgeTier: true,
+          useGoogleSearch: cbtP2IsPaidMode(),
+          responseSchema: CBT_AI_SCHEMAS.pass2Judge,
+          thinkingLevel: "HIGH",
+          thinkingBudget: 8192,
+          maxOutputTokens: 65536,
+          timeoutMs: 120000
+        });
+        if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
+
+        jRes.items.forEach((jItem, pos) => {
+          const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+          const sup = jChunk[localI] || jChunk[pos];
+          if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
+
+          const q = pyqStudio.questions[sup.qIdx];
+          const verdict = String(jItem.verdict || "").trim().toLowerCase();
+          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jExp = String(jItem.explanation || "").trim();
+          const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+
+          if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
+            delete q._aiMismatch;
+            q._aiVerified = true;
+            if (jExp && (!q.explanation || !q.explanation.trim())) q.explanation = jExp;
+            cleared++;
+          } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+            q._aiMismatch = {
+              issueType: verdict,
+              aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
+              aiExp: jExp,
+              issueNote: jNote || jExp,
+              sources: jRes.groundingSources || []
+            };
+            confirmed++;
+          } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
+            q._aiMismatch = {
+              issueType: "wrong_answer",
+              aiCorrect: jAns,
+              aiExp: jExp || sup.firstExp,
+              issueNote: jNote,
+              sources: jRes.groundingSources || []
+            };
+            confirmed++;
+          }
+        });
+      }
+    });
+
+    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 Offline Judge";
+    haptic(20);
+    savePyqStudioDraft(true);
+    showToast(`⚖️ ${viaLbl}: ${confirmed} Pakke Issues • ${cleared} False Alarms Clear!`, confirmed ? "warn" : "success");
+    renderPyqUploadStudio();
+  } catch (err) {
+    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+};
+
+window.reverifyBulkAuditFlaggedOnly = async function () {
+  const st = pyqAuditState;
+  if (!st || st.running || !st.mismatches.length) return;
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("API Key nahi mili! Neeche '📋 2nd-Pass Prompt (App)' se Gemini App me re-check kar lo.", "warn");
+    return;
+  }
+
+  const suspects = st.mismatches.map((mm) => ({
+    uid: mm.uid,
+    pyqId: mm.pyqId,
+    chapterTitle: mm.chapterTitle,
+    qIndex: mm.qIndex,
+    qId: mm.qId,
+    text: mm.text,
+    options: mm.options,
+    oldCorrect: mm.oldCorrect,
+    firstStatus: mm.issueType || "mismatch",
+    firstAiAns: mm.aiCorrect || "",
+    firstAnalysis: mm.issueNote || mm.aiExp || "",
+    firstExp: mm.aiExp || ""
+  }));
+
+  setLoading(true, `⚖️ 2nd-Pass Strict Judge (${suspects.length} flagged Qs)...`);
+  const nextMismatches = [];
+  let cleared = 0;
+  let sawWeb = false;
+
+  try {
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 7000, 8);
+    await cbtRunParallelBatches({
+      batches: judgeBatches,
+      concurrency: 1,
+      paceMs: cbtP2GetPaceMs(apiKeys, false),
+      bisectBatchFn: true,
+      processBatch: async (jChunk, jbIdx) => {
+        const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(st.lang || "Hindi", jChunk);
+        const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, st.modelPref || "smart", null, jbIdx, {
+          useJudgeTier: true,
+          useGoogleSearch: cbtP2IsPaidMode(),
+          responseSchema: CBT_AI_SCHEMAS.pass2Judge,
+          thinkingLevel: "HIGH",
+          thinkingBudget: 8192,
+          maxOutputTokens: 65536,
+          timeoutMs: 120000
+        });
+        if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
+
+        jRes.items.forEach((jItem, pos) => {
+          const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+          const sup = jChunk[localI] || jChunk[pos];
+          if (!sup) return;
+
+          const verdict = String(jItem.verdict || "").trim().toLowerCase();
+          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jExp = String(jItem.explanation || "").trim();
+          const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+
+          if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+            cleared++;
+            const bank = st.loadedBanks[sup.pyqId];
+            const qRef = bank && bank[sup.qIndex];
+            if (qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
+              qRef.explanation = jExp;
+              st.expFilledByChapter[sup.pyqId] = (st.expFilledByChapter[sup.pyqId] || 0) + 1;
+            }
+          } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+            nextMismatches.push({
+              uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+              text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+              issueType: verdict, issueNote: jNote || jExp,
+              aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp,
+              sources: jRes.groundingSources || [], chosenAction: "keep"
+            });
+          } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
+            nextMismatches.push({
+              uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+              text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+              issueType: "wrong_answer", issueNote: jNote,
+              aiCorrect: jAns, aiExp: jExp || sup.firstExp,
+              sources: jRes.groundingSources || [], chosenAction: "ai"
+            });
+          }
+        });
+      }
+    });
+
+    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 Offline Judge";
+    st.mismatches = nextMismatches;
+    st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
+    haptic(22);
+    showToast(`⚖️ ${viaLbl}: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, nextMismatches.length ? "warn" : "success");
+    renderPyqBulkAuditScreen();
+  } catch (err) {
+    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+  } finally {
+    setLoading(false);
+  }
+};
