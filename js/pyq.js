@@ -3667,8 +3667,9 @@ A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}
 Correct Answer: Option ${targetCorrect} (${o[targetCorrect] || ""})`;
 
   const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, modelPref || "smart", null, 0, {
+    useJudgeTier: true,
     responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-    thinkingBudget: 512
+    thinkingBudget: 2048
   });
   const first = resObj && resObj.items && resObj.items[0];
   return String((first && (first.explanation || first.exp || first.trick)) || "").trim();
@@ -3852,7 +3853,7 @@ async function reverifyStudioFlaggedOnly() {
           useJudgeTier: true,
           useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingBudget: 3072,
+          thinkingBudget: 6144,
           maxOutputTokens: 24576,
           timeoutMs: 90000
         });
@@ -3961,13 +3962,13 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
     const adaptiveBatches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      6500,
-      mode === "exp_only" ? 20 : 16
+      4500,
+      mode === "exp_only" ? 14 : 10
     );
-    const concurrency = Math.min(apiKeys.length, 3);
+    const concurrency = Math.min(apiKeys.length, 2);
 
     if (mode === "exp_only") {
-      await cbtRunParallelBatches({
+      const expBatchRes = await cbtRunParallelBatches({
         batches: adaptiveBatches,
         concurrency,
         shouldAbort: () => !pyqStudio,
@@ -3984,7 +3985,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
               updateLiveBanner();
             },
             bIdx,
-            { responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 512, maxOutputTokens: 24576, timeoutMs: 70000 }
+            { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
           );
           lastUsedModel = resObj.usedModel || lastUsedModel;
           resObj.items.forEach((item, pos) => {
@@ -4003,14 +4004,18 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 
       const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
       haptic(22);
-      showToast(`✨ ${expAddedTotal} Short Lines ready (${totalSec}s via ${lastUsedModel || "Gemini"})!`, "success");
+      if (expBatchRes.failedItems && expBatchRes.failedItems.length > 0) {
+        showToast(`⚠️ ${expAddedTotal} Short Lines bani, par ${expBatchRes.failedItems.length} Qs limit par ruk gaye — dubara button dabao (sirf bache hue banenge).`, "warn");
+      } else {
+        showToast(`✨ ${expAddedTotal} Short Lines ready (${totalSec}s via ${lastUsedModel || "Gemini"})!`, "success");
+      }
       renderPyqUploadStudio();
       return;
     }
 
-    // PASS 1: Reason-First Blind Scan (Parallel + Adaptive + Auto-Bisect)
+    // PASS 1: Reason-First Blind Scan (High Thinking + Adaptive)
     const { sysPrompt } = buildPyqBlindVerifyPrompts(lang);
-    await cbtRunParallelBatches({
+    const p1BatchRes = await cbtRunParallelBatches({
       batches: adaptiveBatches,
       concurrency,
       shouldAbort: () => !pyqStudio,
@@ -4027,7 +4032,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
             updateLiveBanner();
           },
           bIdx,
-          { responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 1536, maxOutputTokens: 32768, timeoutMs: 75000 }
+          { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000 }
         );
 
         lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -4102,7 +4107,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                 updateLiveBanner();
               },
               jbIdx,
-              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 90000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 6144, maxOutputTokens: 24576, timeoutMs: 90000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -4161,8 +4166,11 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
     }
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+    const stSkippedCount = (p1BatchRes && p1BatchRes.failedItems ? p1BatchRes.failedItems.length : 0) + studioPass2Skipped;
     haptic(22);
-    if (confirmedIssues > 0) {
+    if (stSkippedCount > 0) {
+      showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs check hue (${stSkippedCount} Qs limit par baki hain).`, "warn");
+    } else if (confirmedIssues > 0) {
       showToast(
         `🚨 2-Stage Confirmed: ${confirmedIssues} Pakke Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms auto-clear)` : ""} • ${totalSec}s`,
         "warn"
@@ -4253,6 +4261,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       proPack: null,
       proCopiedParts: {},
       proMergedBatches: 0,
+      pendingPass1Work: [],
       pendingPass2Suspects: [],
       mismatches: []
     };
@@ -4499,7 +4508,7 @@ async function reverifyBulkAuditFlaggedOnly() {
           useJudgeTier: true,
           useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingBudget: 3072,
+          thinkingBudget: 6144,
           maxOutputTokens: 24576,
           timeoutMs: 90000
         });
@@ -4733,6 +4742,18 @@ function renderPyqBulkAuditScreen() {
       ? `☁️ Sabhi Changes (${affectedChapSet.size || 1} Ch${activeFixesCount ? ` • ${activeFixesCount} Fixes` : ""}${totalExpFilled ? ` • +${totalExpFilled} Short Lines` : ""}) Cloud Par Save Karo`
       : "";
 
+    const pendingP1Count = Array.isArray(st.pendingPass1Work) ? st.pendingPass1Work.length : 0;
+    const pendingP1CardHtml = pendingP1Count > 0
+      ? `<div class="card anim-in" style="border:1.5px solid #f59e0b;background:#fffbeb;padding:14px;">
+           <h3 style="color:#92400e;font-size:15px;">⏸️ Partial Scan: ${st.scannedQsCount}/${st.totalTargetQs} Qs Checked (${pendingP1Count} Qs Baki Hain)</h3>
+           <div class="muted" style="font-size:12px;color:#b45309;margin-top:4px;">
+             API limit ki wajah se ${pendingP1Count} questions check hone se reh gaye the. 20s ruk kar neeche button dabao — wahi baki ${pendingP1Count} questions wahin se check honge!
+           </div>
+           <div class="btn-row" style="margin-top:10px;">
+             <button type="button" class="btn btn-warn btn-sm" style="flex:1;" onclick="resumePendingBulkPass1()">🔄 Resume Remaining (${pendingP1Count} Qs)</button>
+           </div>
+         </div>`
+      : "";
     const pendingP2Count = Array.isArray(st.pendingPass2Suspects) ? st.pendingPass2Suspects.length : 0;
     const pendingP2CardHtml = pendingP2Count > 0
       ? `<div class="card anim-in" style="border:1.5px solid #f59e0b;background:#fffbeb;padding:14px;">
@@ -4747,8 +4768,8 @@ function renderPyqBulkAuditScreen() {
          </div>`
       : "";
 
-    if (!st.mismatches.length && pendingP2Count > 0) {
-      resultsHtml = pendingP2CardHtml + (saveBtnLabel
+    if (!st.mismatches.length && (pendingP1Count > 0 || pendingP2Count > 0)) {
+      resultsHtml = pendingP1CardHtml + pendingP2CardHtml + (saveBtnLabel
         ? `<div class="card anim-in" style="padding:12px;">
              <div id="audit-save-status" class="hidden" style="margin-bottom:8px;"></div>
              <button type="button" id="btn-audit-save" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>
@@ -4868,7 +4889,7 @@ function renderPyqBulkAuditScreen() {
         })
         .join("");
 
-      resultsHtml = pendingP2CardHtml + `
+      resultsHtml = pendingP1CardHtml + pendingP2CardHtml + `
         <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <div>
@@ -4961,6 +4982,7 @@ async function runPyqBulkAuditScan() {
   st.expFilledByChapter = {};
   st.dirtyEditedChapters = {};
   st.lastError = "";
+  st.pendingPass1Work = [];
   st.pendingPass2Suspects = [];
   st.mismatches = [];
 
@@ -4980,7 +5002,7 @@ async function runPyqBulkAuditScan() {
   updateBanner();
   const liveClock = setInterval(updateBanner, 1000);
 
-  const concurrency = Math.min(apiKeys.length, 3);
+  const concurrency = Math.min(apiKeys.length, 2);
   const pass1Suspects = [];
 
   try {
@@ -5015,12 +5037,12 @@ async function runPyqBulkAuditScan() {
     const batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      6500,
-      mode === "exp_only" ? 20 : 16
+      4500,
+      mode === "exp_only" ? 14 : 10
     );
 
     if (mode === "exp_only") {
-      await cbtRunParallelBatches({
+      const blkExpRes = await cbtRunParallelBatches({
         batches,
         concurrency,
         shouldAbort: () => !pyqAuditState || st.abortRequested,
@@ -5037,7 +5059,7 @@ async function runPyqBulkAuditScan() {
               updateBanner();
             },
             bIdx,
-            { responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 512, maxOutputTokens: 24576, timeoutMs: 70000 }
+            { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
           );
           st.usedModel = resObj.usedModel || st.usedModel;
           const byGlobalIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -5060,13 +5082,19 @@ async function runPyqBulkAuditScan() {
       st.scannedChaptersCount = picked.length;
       st.scannedDone = true;
       const totalExp = Object.values(st.expFilledByChapter).reduce((a, b) => a + b, 0);
-      showToast(`✨ ${totalExp} Short Lines ready! Neeche Cloud Save button dabao.`, "success");
+      if (blkExpRes.failedItems && blkExpRes.failedItems.length > 0) {
+        st.pendingPass1Work = blkExpRes.failedItems;
+        st.lastError = `Sirf ${st.scannedQsCount}/${st.totalTargetQs} Qs ki short line ban payi (${blkExpRes.failedItems.length} Qs API limit par ruk gaye).`;
+        showToast(`⚠️ ${totalExp} Short Lines bani, ${blkExpRes.failedItems.length} baki hain!`, "warn");
+      } else {
+        showToast(`✨ ${totalExp} Short Lines ready! Neeche Cloud Save button dabao.`, "success");
+      }
       return;
     }
 
-    // PASS 1: Reason-First Blind Scan (Parallel + Adaptive + Auto-Bisect)
+    // PASS 1: Reason-First Blind Scan (High Thinking + Adaptive)
     const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
-    await cbtRunParallelBatches({
+    const blkP1Res = await cbtRunParallelBatches({
       batches,
       concurrency,
       shouldAbort: () => !pyqAuditState || st.abortRequested,
@@ -5083,16 +5111,18 @@ async function runPyqBulkAuditScan() {
             updateBanner();
           },
           bIdx,
-          { responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 1536, maxOutputTokens: 32768, timeoutMs: 75000 }
+          { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000 }
         );
 
         st.usedModel = resObj.usedModel || st.usedModel;
         const byGlobalIdx = new Map(batchItems.map((x) => [x.idx, x]));
+        const handledSet = new Set();
 
         resObj.items.forEach((item, pos) => {
           const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
           const work = byGlobalIdx.get(idxNum) || batchItems[pos];
-          if (!work) return;
+          if (!work || handledSet.has(work.idx)) return;
+          handledSet.add(work.idx);
 
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
@@ -5127,12 +5157,22 @@ async function runPyqBulkAuditScan() {
           }
         });
 
+        // If AI skipped any question in this batch, queue it into pendingPass1Work so 100/100 are guaranteed!
+        batchItems.forEach((w) => {
+          if (!handledSet.has(w.idx)) st.pendingPass1Work.push(w);
+        });
         progressPct = Math.round((st.scannedQsCount / Math.max(1, st.totalTargetQs)) * 75);
         updateBanner();
       }
     });
 
     st.scannedChaptersCount = picked.length;
+    if (blkP1Res.failedItems && blkP1Res.failedItems.length > 0) {
+      st.pendingPass1Work.push(...blkP1Res.failedItems);
+    }
+    if (st.pendingPass1Work.length > 0) {
+      st.lastError = `Pass 1 me ${st.scannedQsCount}/${st.totalTargetQs} Qs check hue (${st.pendingPass1Work.length} Qs baki hain). Neeche 'Resume Remaining' dabao.`;
+    }
 
     // PASS 2: 2ND-TIME DEEP RE-ANALYSIS ONLY ON FLAGGED QUESTIONS!
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
@@ -5161,7 +5201,7 @@ async function runPyqBulkAuditScan() {
                 updateBanner();
               },
               jbIdx,
-              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 3072, maxOutputTokens: 24576, timeoutMs: 90000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 6144, maxOutputTokens: 24576, timeoutMs: 90000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -5777,7 +5817,7 @@ async function verifySingleStudioQWithGoogle(qIdx) {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-      thinkingBudget: 3072,
+      thinkingBudget: 6144,
       maxOutputTokens: 16384,
       timeoutMs: 90000
     });
@@ -5847,7 +5887,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-      thinkingBudget: 3072,
+      thinkingBudget: 6144,
       maxOutputTokens: 16384,
       timeoutMs: 90000
     });
@@ -5905,6 +5945,7 @@ async function retryPendingBulkPass2() {
     return;
   }
 
+  if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
   const queue = st.pendingPass2Suspects.slice();
   st.pendingPass2Suspects = [];
   st.lastError = "";
@@ -5927,7 +5968,7 @@ async function retryPendingBulkPass2() {
             useJudgeTier: true,
             useGoogleSearch: true,
             responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-            thinkingBudget: 3072,
+            thinkingBudget: 6144,
             maxOutputTokens: 24576,
             timeoutMs: 90000
           });
@@ -6016,5 +6057,123 @@ async function copyPendingPass2Prompt() {
   } catch (_) {
     cbtDownloadTextFile(`Pending_Pass2_${formatted.length}Qs.txt`, txt);
     showToast("📁 Pending Qs ki .txt file download ho gayi!", "success");
+  }
+}
+
+
+async function resumePendingBulkPass1() {
+  const st = pyqAuditState;
+  if (!st || st.running || !Array.isArray(st.pendingPass1Work) || !st.pendingPass1Work.length) return;
+
+  const rawKey = await getSharedAiKeyRaw();
+  const apiKeys = parseAiKeysList(rawKey);
+  if (!apiKeys.length) {
+    showToast("API Key nahi mili!", "warn");
+    return;
+  }
+
+  if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+  const workQueue = st.pendingPass1Work.slice();
+  st.pendingPass1Work = [];
+  st.lastError = "";
+  const mode = st.auditMode || "audit_and_exp";
+  const concurrency = Math.min(apiKeys.length, 2); // Gentler concurrency to avoid instant 429
+
+  setLoading(true, `🔄 Resuming ${workQueue.length} remaining questions...`);
+  const pass1Suspects = [];
+  try {
+    const batches = cbtBuildAdaptiveBatches(
+      workQueue,
+      (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
+      4500,
+      mode === "exp_only" ? 14 : 10
+    );
+
+    if (mode === "exp_only") {
+      const res = await cbtRunParallelBatches({
+        batches, concurrency, bisectBatchFn: true,
+        processBatch: async (batchItems, bIdx) => {
+          const { sysPrompt, usrPrompt } = buildPyqShortLineOnlyPrompts(st.lang, batchItems);
+          const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
+            useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000
+          });
+          st.usedModel = resObj.usedModel || st.usedModel;
+          const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
+          resObj.items.forEach((item, pos) => {
+            const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
+            const work = byIdx.get(idxNum) || batchItems[pos];
+            if (!work) return;
+            const expText = String(item.explanation || item.trick || item.exp || "").trim();
+            if (expText) {
+              work.q.explanation = expText;
+              st.expFilledByChapter[work.pyqId] = (st.expFilledByChapter[work.pyqId] || 0) + 1;
+            }
+            st.scannedQsCount++;
+          });
+        }
+      });
+      if (res.failedItems && res.failedItems.length) {
+        st.pendingPass1Work = res.failedItems;
+        st.lastError = `${res.failedItems.length} Qs abhi bhi baki hain.`;
+      }
+      renderPyqBulkAuditScreen();
+      return;
+    }
+
+    const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang);
+    const p1Res = await cbtRunParallelBatches({
+      batches, concurrency, bisectBatchFn: true,
+      processBatch: async (batchItems, bIdx) => {
+        const usrPrompt = buildPyqBlindVerifyUserPrompt(batchItems);
+        const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
+          useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000
+        });
+        st.usedModel = resObj.usedModel || st.usedModel;
+        const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
+        resObj.items.forEach((item, pos) => {
+          const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
+          const work = byIdx.get(idxNum) || batchItems[pos];
+          if (!work) return;
+          const q = work.q;
+          const stFlag = String(item.status || "ok").trim().toLowerCase();
+          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const expText = String(item.explanation || item.trick || item.exp || "").trim();
+          const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
+          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          st.scannedQsCount++;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
+          const needsWeb = stFlag === "verify_web";
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
+          if (isFault || needsWeb || isMismatch) {
+            pass1Suspects.push({
+              uid: `${work.pyqId}_${work.qIdx}`, pyqId: work.pyqId, chapterTitle: work.chapterTitle,
+              qIndex: work.qIdx, qId: q.id, text: q.text, options: q.options, oldCorrect: q.correct,
+              firstStatus: isFault ? stFlag : "mismatch", firstAiAns: aiAns, firstAnalysis: whyWrongText || expText, firstExp: expText
+            });
+          } else if (mode === "audit_and_exp" && expText && (!q.explanation || !q.explanation.trim())) {
+            q.explanation = expText;
+            st.expFilledByChapter[work.pyqId] = (st.expFilledByChapter[work.pyqId] || 0) + 1;
+          }
+        });
+      }
+    });
+
+    if (p1Res.failedItems && p1Res.failedItems.length) {
+      st.pendingPass1Work = p1Res.failedItems;
+      st.lastError = `${p1Res.failedItems.length} Qs abhi bhi limit se baki hain.`;
+    }
+    if (pass1Suspects.length > 0) {
+      st.pendingPass2Suspects.push(...pass1Suspects);
+      await retryPendingBulkPass2();
+      return;
+    }
+    renderPyqBulkAuditScreen();
+  } catch (err) {
+    st.pendingPass1Work = workQueue;
+    st.lastError = (err && err.message) || "Resume fail hua.";
+    showToast(st.lastError, "warn");
+    renderPyqBulkAuditScreen();
+  } finally {
+    setLoading(false);
   }
 }
