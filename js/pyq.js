@@ -3554,9 +3554,10 @@ ZERO-FALSE-ALARM AUDIT RULES (INNOCENT UNTIL 100% PROVEN WRONG):
    - "bad_options": ONLY if NONE of A/B/C/D has the true answer or 2 options are literally identical (confidence >= 92). Explain in "whyWrong".
    - "outdated": ONLY if a current-affairs question has no year and its answer has definitely changed (confidence >= 92).
    - "verify_web": Use for ANY recent Current Affairs (2023–2026 awards, appointments, sports, indices, schemes, budgets) OR if you strongly suspect SavedAns might be wrong and want Pass 2 to verify it LIVE on Google Search!
-5. ONLY return a different "correct" option than SavedAns if you are 95–100% undeniably certain (confidence >= 90) with a solid mathematical/factual proof.
-4. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \text{}, \times, \theta, or \frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
-Return ONLY a valid JSON array matching the schema.`;
+5. If you suspect SavedAns is wrong OR are unsure (confidence < 70), flag it honestly so Pass 2 (High-Thinking Google Judge) verifies it deeply.
+6. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
+Return ONLY a valid JSON array (no markdown fences) with exact keys:
+[{"idx":0,"analysis":"20-35 word verified check","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"whyWrong":"","explanation":"crisp 1-2 line real solution + extra fact"}]`;
 
   return { sysPrompt };
 }
@@ -3588,8 +3589,9 @@ function buildPyqShortLineOnlyPrompts(lang, items) {
   const sysPrompt = `You are a senior Indian competitive exam teacher (SSC, RRB NTPC, Group D, BPSC).
 ${langRule}
 Write a crisp 1–2 line student-friendly "explanation" (20–38 words: clear real concept/solution + 1 high-yield exam fact/trick) proving WHY the given SavedAns is correct.
-STRICTLY NEVER use LaTeX ($...$, \text{}, \frac, \times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →).
-Return ONLY a valid JSON array matching the schema.`;
+STRICTLY NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →).
+Return ONLY a valid JSON array (no markdown fences) with exact keys:
+[{"idx":0,"explanation":"crisp 1-2 line real solution + extra fact"}]`;
 
   const payloadText = items
     .map(({ idx, q }) => {
@@ -3625,8 +3627,9 @@ STRICT JUDGING RULES:
    - "bad_question": Question text itself is incomplete, has a printing error, or is factually wrong/unanswerable. Clearly explain WHY the question is wrong and how to fix it in "issueNote".
    - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY options are wrong and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
-4. NEVER use LaTeX ($...$, \text{}, \frac). Use clean plain Unicode symbols only.
-Return ONLY a valid JSON array matching the schema.`;
+5. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only.
+Return ONLY a valid JSON array (no markdown fences, no extra text) with exact keys:
+[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"crisp 1-2 line real solution + extra fact"}]`;
 
   const payloadText = suspects
     .map((s, i) => {
@@ -3659,7 +3662,7 @@ async function generateSingleQuestionExplanation(qObj, targetCorrect, lang, mode
       ? "Write the explanation in pure, clear Hindi (Devanagari script) only."
       : "Match the language of the question.";
 
-  const sysPrompt = `You are an expert Indian competitive exam teacher. ${langRule} NEVER use LaTeX ($...$, \frac, \text{}). Use plain Unicode symbols only.`;
+  const sysPrompt = `You are an expert Indian competitive exam teacher. ${langRule} NEVER use LaTeX ($...$, \\frac, \\text{}). Use plain Unicode symbols only. Return ONLY a valid JSON array: [{"idx":0,"explanation":"crisp 1-2 line real solution + extra fact"}]`;
   const o = qObj.options || {};
   const usrPrompt = `Write a crisp 1–2 line student-friendly "explanation" (20–38 words) clearly explaining WHY Option ${targetCorrect} (${o[targetCorrect] || ""}) is the correct answer, plus 1 high-yield related exam fact.
 Q: ${qObj.text}
@@ -3853,9 +3856,9 @@ async function reverifyStudioFlaggedOnly() {
           useJudgeTier: true,
           useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingBudget: 6144,
+          thinkingBudget: 8192,
           maxOutputTokens: 24576,
-          timeoutMs: 90000
+          timeoutMs: 110000
         });
 
         jRes.items.forEach((jItem, pos) => {
@@ -3985,7 +3988,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
               updateLiveBanner();
             },
             bIdx,
-            { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
+            { useJudgeTier: false, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
           );
           lastUsedModel = resObj.usedModel || lastUsedModel;
           resObj.items.forEach((item, pos) => {
@@ -4032,14 +4035,16 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
             updateLiveBanner();
           },
           bIdx,
-          { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000 }
+          { useJudgeTier: false, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 110000 }
         );
 
         lastUsedModel = resObj.usedModel || lastUsedModel;
+        const studioHandled = new Set();
         resObj.items.forEach((item, pos) => {
           let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
           if (isNaN(idxNum) && pos < batchItems.length) idxNum = batchItems[pos].idx;
-          if (isNaN(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
+          if (isNaN(idxNum) || studioHandled.has(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
+          studioHandled.add(idxNum);
 
           const q = pyqStudio.questions[idxNum];
           const stFlag = String(item.status || "ok").trim().toLowerCase();
@@ -4049,17 +4054,18 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 
           checkedTotal++;
           const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 65;
+          const isLowConfOk = stFlag === "ok" && confNum < 70;
 
-          if (isFault || needsWeb || isMismatch) {
+          if (isFault || needsWeb || isMismatch || isLowConfOk) {
             suspects.push({
               qIdx: idxNum,
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
-              firstStatus: isFault ? stFlag : "mismatch",
+              firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConfOk ? "low_confidence" : "mismatch",
               firstAiAns: aiAns,
               firstAnalysis: whyWrongText || expText,
               firstExp: expText
@@ -4107,7 +4113,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
                 updateLiveBanner();
               },
               jbIdx,
-              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 6144, maxOutputTokens: 24576, timeoutMs: 90000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 8192, maxOutputTokens: 24576, timeoutMs: 110000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -4243,7 +4249,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       selectedIds,
       auditMode: "audit_and_exp", // 'audit_and_exp' | 'audit_only' | 'exp_only'
       lang: "Hindi",
-      modelPref: "strict",
+      modelPref: "smart",
       fillMissingExp: true,
       running: false,
       abortRequested: false,
@@ -4261,6 +4267,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       proPack: null,
       proCopiedParts: {},
       proMergedBatches: 0,
+      proPass2Source: "",
       pendingPass1Work: [],
       pendingPass2Suspects: [],
       mismatches: []
@@ -4508,9 +4515,9 @@ async function reverifyBulkAuditFlaggedOnly() {
           useJudgeTier: true,
           useGoogleSearch: true,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingBudget: 6144,
+          thinkingBudget: 8192,
           maxOutputTokens: 24576,
-          timeoutMs: 90000
+          timeoutMs: 110000
         });
 
         jRes.items.forEach((jItem, pos) => {
@@ -4586,15 +4593,18 @@ async function reverifyBulkAuditFlaggedOnly() {
 async function copyBulkPass2ReverifyPrompt() {
   const st = pyqAuditState;
   if (!st || !st.mismatches.length) return;
+  st.proPass2Source = "mismatches";
+  st.proBoxOpen = true;
   const promptText = cbtBuildProPass2ReverifyPrompt(st.lang || "Hindi", st.mismatches);
   try {
     await navigator.clipboard.writeText(promptText);
     haptic(16);
-    showToast(`📋 ${st.mismatches.length} Flagged Qs ka 2nd-Pass Re-Verify Prompt copy ho gaya! Gemini App me bhejo aur reply paste karo.`, "success");
+    showToast(`📋 ${st.mismatches.length} Flagged Qs ka 2nd-Pass Prompt copy ho gaya! Gemini App me bhej kar neeche paste karo.`, "success");
   } catch (_) {
     cbtDownloadTextFile(`2nd_pass_reverify_${st.mismatches.length}Qs.txt`, promptText);
     showToast("📁 2nd-Pass Prompt .txt file download ho gayi!", "success");
   }
+  renderPyqBulkAuditScreen();
 }
 
 function renderPyqBulkAuditScreen() {
@@ -4679,8 +4689,8 @@ function renderPyqBulkAuditScreen() {
              <option value="Same as question" ${st.lang === "Same as question" ? "selected" : ""}>Same as Question</option>
            </select>
            <select id="audit-model" style="padding:7px 10px;font-size:12.5px;" onchange="if(pyqAuditState) pyqAuditState.modelPref=this.value;">
-             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen / 4 Neon (Best)</option>
-             <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Lite Backup ON)</option>
+             <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen + 4 Neon + 2.5 Flash (Backup ON)</option>
+             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf Tier-1 / Judge (No Lite)</option>
            </select>
          </div>
 
@@ -5059,7 +5069,7 @@ async function runPyqBulkAuditScan() {
               updateBanner();
             },
             bIdx,
-            { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
+            { useJudgeTier: false, responseSchema: CBT_AI_SCHEMAS.shortLineOnly, thinkingBudget: 2048, maxOutputTokens: 24576, timeoutMs: 85000 }
           );
           st.usedModel = resObj.usedModel || st.usedModel;
           const byGlobalIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -5111,7 +5121,7 @@ async function runPyqBulkAuditScan() {
             updateBanner();
           },
           bIdx,
-          { useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000 }
+          { useJudgeTier: false, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 110000 }
         );
 
         st.usedModel = resObj.usedModel || st.usedModel;
@@ -5132,11 +5142,12 @@ async function runPyqBulkAuditScan() {
 
           st.scannedQsCount++;
           const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 65;
+          const isLowConfOk = stFlag === "ok" && confNum < 70;
 
-          if (isFault || needsWeb || isMismatch) {
+          if (isFault || needsWeb || isMismatch || isLowConfOk) {
             pass1Suspects.push({
               uid: `${work.pyqId}_${work.qIdx}`,
               pyqId: work.pyqId,
@@ -5146,7 +5157,7 @@ async function runPyqBulkAuditScan() {
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
-              firstStatus: isFault ? stFlag : "mismatch",
+              firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConfOk ? "low_confidence" : "mismatch",
               firstAiAns: aiAns,
               firstAnalysis: whyWrongText || expText,
               firstExp: expText
@@ -5201,7 +5212,7 @@ async function runPyqBulkAuditScan() {
                 updateBanner();
               },
               jbIdx,
-              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 6144, maxOutputTokens: 24576, timeoutMs: 90000 }
+              { useJudgeTier: true, useGoogleSearch: true, responseSchema: CBT_AI_SCHEMAS.pass2Judge, thinkingBudget: 8192, maxOutputTokens: 24576, timeoutMs: 110000 }
             );
 
             jRes.items.forEach((jItem, pos) => {
@@ -5473,14 +5484,22 @@ async function prepareBulkAuditProPack() {
   }
 }
 
-function downloadBulkProAuditTxt() {
+async function downloadBulkProAuditTxt() {
   const st = pyqAuditState;
   if (!st || !st.proPack) return;
-  const ok = cbtDownloadTextFile(`GapShap_Audit_${st.proPack.totalQs}Qs.txt`, st.proPack.fullText);
+  const fname = `GapShap_Audit_${st.proPack.totalQs}Qs.txt`;
+  const ok = cbtDownloadTextFile(fname, st.proPack.fullText);
+  let copiedNote = "";
+  if (ok && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText("Attached .txt file me diye gaye sabhi MCQs ko file ke rules ke hisaab se deeply audit karo aur sirf valid JSON array return karo.");
+      copiedNote = " + short prompt copy ho gaya!";
+    } catch (_) {}
+  }
   haptic(16);
   showToast(
     ok
-      ? `📁 GapShap_Audit_${st.proPack.totalQs}Qs.txt download ho gayi! Gemini App me file attach karke bhejo.`
+      ? `📁 ${fname} download ho gayi${copiedNote} Gemini App me file attach karke paste & send karo.`
       : "Download fail hua — neeche ke Safe Parts copy kar lo.",
     ok ? "success" : "warn"
   );
@@ -5518,40 +5537,114 @@ async function importBulkAuditProResult(mergeMode = true) {
     return;
   }
 
-  // Detect if user pasted a 2nd-Pass Re-Verify reply (items have `idx` instead of `c`/`q`)
-  const isPass2Reply = arr.length > 0 && arr.every((it) => it && it.idx !== undefined && it.c === undefined && it.q === undefined) && st.mismatches.length > 0;
-  if (isPass2Reply) {
-    const nextMismatches = [];
-    let cleared = 0;
-    arr.forEach((jItem) => {
-      const i = parseInt(jItem.idx, 10);
-      const oldMm = st.mismatches[i];
-      if (!oldMm) return;
-      const verdict = String(jItem.verdict || "").trim().toLowerCase();
-      const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
-      const jExp = String(jItem.explanation || "").trim();
-      const jNote = String(jItem.issueNote || "").trim();
+  // Detect if user pasted a 2nd-Pass Re-Verify / Pending Pass-2 reply (items have `idx` instead of `c`/`q`)
+  const isIdxOnlyReply = arr.length > 0 && arr.every((it) => it && it.idx !== undefined && it.c === undefined && it.q === undefined);
+  if (isIdxOnlyReply) {
+    const hasPendingP2 = Array.isArray(st.pendingPass2Suspects) && st.pendingPass2Suspects.length > 0;
+    const usePendingList = (st.proPass2Source === "pending" && hasPendingP2) || (st.mismatches.length === 0 && hasPendingP2);
 
-      if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === oldMm.oldCorrect)) {
-        cleared++;
-        const bank = st.loadedBanks[oldMm.pyqId];
-        const qRef = bank && bank[oldMm.qIndex];
-        if (qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
-          qRef.explanation = jExp;
-          st.expFilledByChapter[oldMm.pyqId] = (st.expFilledByChapter[oldMm.pyqId] || 0) + 1;
+    if (usePendingList) {
+      const handledIndices = new Set();
+      const existingByUid = new Map(st.mismatches.map((x) => [x.uid, x]));
+      let cleared = 0;
+      let confirmedNew = 0;
+
+      arr.forEach((jItem) => {
+        const i = parseInt(jItem.idx, 10);
+        const sup = !isNaN(i) ? st.pendingPass2Suspects[i] : null;
+        if (!sup || handledIndices.has(i)) return;
+        handledIndices.add(i);
+
+        const verdict = String(jItem.verdict || "").trim().toLowerCase();
+        const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+        const jExp = String(jItem.explanation || "").trim();
+        const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+
+        if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
+          cleared++;
+          const bank = st.loadedBanks[sup.pyqId];
+          const qRef = bank && bank[sup.qIndex];
+          if (qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
+            qRef.explanation = jExp;
+            st.expFilledByChapter[sup.pyqId] = (st.expFilledByChapter[sup.pyqId] || 0) + 1;
+          }
+        } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+          existingByUid.set(sup.uid, {
+            uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+            text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+            issueType: verdict, issueNote: jNote || jExp,
+            aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp,
+            chosenAction: "keep"
+          });
+          confirmedNew++;
+        } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
+          existingByUid.set(sup.uid, {
+            uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+            text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+            issueType: "wrong_answer", issueNote: jNote,
+            aiCorrect: jAns, aiExp: jExp || sup.firstExp,
+            chosenAction: "ai"
+          });
+          confirmedNew++;
         }
-      } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
-        nextMismatches.push({ ...oldMm, issueType: verdict, issueNote: jNote || jExp, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, chosenAction: "keep" });
-      } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== oldMm.oldCorrect) {
-        nextMismatches.push({ ...oldMm, issueType: "wrong_answer", issueNote: jNote, aiCorrect: jAns, aiExp: jExp || oldMm.aiExp, chosenAction: "ai" });
-      }
-    });
-    st.mismatches = nextMismatches;
-    st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
-    if (box) box.value = "";
-    haptic(22);
-    showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, "success");
-    renderPyqBulkAuditScreen();
+      });
+
+      st.pendingPass2Suspects = st.pendingPass2Suspects.filter((_, idx) => !handledIndices.has(idx));
+      st.mismatches = Array.from(existingByUid.values());
+      st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
+      st.lastError = "";
+      st.proPass2Source = "";
+      if (box) box.value = "";
+      haptic(22);
+      showToast(`⚖️ Pending Pass-2 Applied: ${confirmedNew} Pakke Issues • ${cleared} False Alarms Clear!`, confirmedNew ? "warn" : "success");
+      renderPyqBulkAuditScreen();
+      return;
+    }
+
+    if (st.mismatches.length > 0) {
+      const handledIndices = new Set();
+      const nextMismatches = [];
+      let cleared = 0;
+      arr.forEach((jItem) => {
+        const i = parseInt(jItem.idx, 10);
+        const oldMm = !isNaN(i) ? st.mismatches[i] : null;
+        if (!oldMm || handledIndices.has(i)) return;
+        handledIndices.add(i);
+
+        const verdict = String(jItem.verdict || "").trim().toLowerCase();
+        const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+        const jExp = String(jItem.explanation || "").trim();
+        const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
+
+        if (verdict === "old_correct" || (verdict === "ai_correct" && jAns === oldMm.oldCorrect)) {
+          cleared++;
+          const bank = st.loadedBanks[oldMm.pyqId];
+          const qRef = bank && bank[oldMm.qIndex];
+          if (qRef && jExp && (!qRef.explanation || !qRef.explanation.trim())) {
+            qRef.explanation = jExp;
+            st.expFilledByChapter[oldMm.pyqId] = (st.expFilledByChapter[oldMm.pyqId] || 0) + 1;
+          }
+        } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
+          nextMismatches.push({ ...oldMm, issueType: verdict, issueNote: jNote || jExp, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, chosenAction: "keep" });
+        } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== oldMm.oldCorrect) {
+          nextMismatches.push({ ...oldMm, issueType: "wrong_answer", issueNote: jNote, aiCorrect: jAns, aiExp: jExp || oldMm.aiExp, chosenAction: "ai" });
+        }
+      });
+      // Preserve any item skipped by Gemini so it doesn't silently vanish
+      st.mismatches.forEach((oldMm, idx) => {
+        if (!handledIndices.has(idx)) nextMismatches.push(oldMm);
+      });
+      st.mismatches = nextMismatches;
+      st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
+      st.proPass2Source = "";
+      if (box) box.value = "";
+      haptic(22);
+      showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, "success");
+      renderPyqBulkAuditScreen();
+      return;
+    }
+
+    showToast("⚠️ Is JSON me sirf 'idx' hai ('c'/'q' nahi) aur koi pending Pass-2 list nahi mili — galat overwrite rok diya gaya.", "warn");
     return;
   }
 
@@ -5690,14 +5783,22 @@ function getStudioProPack() {
   );
 }
 
-function downloadStudioProAuditTxt() {
+async function downloadStudioProAuditTxt() {
   const pack = getStudioProPack();
   if (!pack) return;
   const safeName = String(pyqStudio.title || "Studio_Chapter").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 30);
-  const ok = cbtDownloadTextFile(`${safeName}_${pack.totalQs}Qs_Audit.txt`, pack.fullText);
+  const fname = `${safeName}_${pack.totalQs}Qs_Audit.txt`;
+  const ok = cbtDownloadTextFile(fname, pack.fullText);
+  let copiedNote = "";
+  if (ok && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText("Attached .txt file me diye gaye sabhi MCQs ko file ke rules ke hisaab se deeply audit karo aur sirf valid JSON array return karo.");
+      copiedNote = " + short prompt copy ho gaya!";
+    } catch (_) {}
+  }
   haptic(16);
   showToast(
-    ok ? `📁 ${pack.totalQs} Qs ki .txt file download ho gayi! Gemini App me attach karo.` : "Download fail hua.",
+    ok ? `📁 ${fname} download ho gayi${copiedNote} Gemini App me attach karke paste & send karo.` : "Download fail hua.",
     ok ? "success" : "warn"
   );
 }
@@ -5817,9 +5918,9 @@ async function verifySingleStudioQWithGoogle(qIdx) {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-      thinkingBudget: 6144,
+      thinkingBudget: 8192,
       maxOutputTokens: 16384,
-      timeoutMs: 90000
+      timeoutMs: 110000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -5887,9 +5988,9 @@ async function verifySingleAuditQWithGoogle(uidVal) {
       useJudgeTier: true,
       useGoogleSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-      thinkingBudget: 6144,
+      thinkingBudget: 8192,
       maxOutputTokens: 16384,
-      timeoutMs: 90000
+      timeoutMs: 110000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -5968,9 +6069,9 @@ async function retryPendingBulkPass2() {
             useJudgeTier: true,
             useGoogleSearch: true,
             responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-            thinkingBudget: 6144,
+            thinkingBudget: 8192,
             maxOutputTokens: 24576,
-            timeoutMs: 90000
+            timeoutMs: 110000
           });
           st.usedModel = jRes.usedModel || st.usedModel;
 
@@ -6041,6 +6142,8 @@ async function retryPendingBulkPass2() {
 async function copyPendingPass2Prompt() {
   const st = pyqAuditState;
   if (!st || !Array.isArray(st.pendingPass2Suspects) || !st.pendingPass2Suspects.length) return;
+  st.proPass2Source = "pending";
+  st.proBoxOpen = true;
   const formatted = st.pendingPass2Suspects.map((s) => ({
     text: s.text,
     options: s.options,
@@ -6053,11 +6156,14 @@ async function copyPendingPass2Prompt() {
   try {
     await navigator.clipboard.writeText(txt);
     haptic(16);
-    showToast(`📋 ${formatted.length} Pending Qs ka Google-Verify Prompt copy ho gaya! Gemini App me paste karo.`, "success");
+    showToast(`📋 ${formatted.length} Pending Qs ka Pass-2 Prompt copy ho gaya! Gemini App ka reply neeche Pro Box me paste karo.`, "success");
   } catch (_) {
     cbtDownloadTextFile(`Pending_Pass2_${formatted.length}Qs.txt`, txt);
-    showToast("📁 Pending Qs ki .txt file download ho gayi!", "success");
+    showToast("📁 Pending Qs ki .txt file download ho gayi! Gemini App ka reply neeche paste karo.", "success");
   }
+  renderPyqBulkAuditScreen();
+  const pasteBox = document.getElementById("audit-pro-paste-in");
+  if (pasteBox) pasteBox.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 
@@ -6126,14 +6232,16 @@ async function resumePendingBulkPass1() {
       processBatch: async (batchItems, bIdx) => {
         const usrPrompt = buildPyqBlindVerifyUserPrompt(batchItems);
         const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
-          useJudgeTier: true, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 95000
+          useJudgeTier: false, responseSchema: CBT_AI_SCHEMAS.pass1Audit, thinkingBudget: 4096, maxOutputTokens: 32768, timeoutMs: 110000
         });
         st.usedModel = resObj.usedModel || st.usedModel;
         const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
+        const resHandled = new Set();
         resObj.items.forEach((item, pos) => {
           const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
           const work = byIdx.get(idxNum) || batchItems[pos];
-          if (!work) return;
+          if (!work || resHandled.has(work.idx)) return;
+          resHandled.add(work.idx);
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
           const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
@@ -6141,14 +6249,15 @@ async function resumePendingBulkPass1() {
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
           const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
           st.scannedQsCount++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 88;
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 88;
-          if (isFault || needsWeb || isMismatch) {
+          const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 65;
+          const isLowConfOk = stFlag === "ok" && confNum < 70;
+          if (isFault || needsWeb || isMismatch || isLowConfOk) {
             pass1Suspects.push({
               uid: `${work.pyqId}_${work.qIdx}`, pyqId: work.pyqId, chapterTitle: work.chapterTitle,
               qIndex: work.qIdx, qId: q.id, text: q.text, options: q.options, oldCorrect: q.correct,
-              firstStatus: isFault ? stFlag : "mismatch", firstAiAns: aiAns, firstAnalysis: whyWrongText || expText, firstExp: expText
+              firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConfOk ? "low_confidence" : "mismatch", firstAiAns: aiAns, firstAnalysis: whyWrongText || expText, firstExp: expText
             });
           } else if (mode === "audit_and_exp" && expText && (!q.explanation || !q.explanation.trim())) {
             q.explanation = expText;
