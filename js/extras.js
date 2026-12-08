@@ -92,7 +92,7 @@ function cbtExInjectTopbarControls() {
    - ArrowRight / Enter -> Next Question
    - ArrowLeft          -> Previous Question
    - S                  -> Star / Mark for Review
-   - C                  -> Clear Selected Answer
+   - X / Backspace      -> Clear Selected Answer
    - Strictly ignored inside inputs/textareas/selects/modals
 ========================================================= */
 function cbtExIsTypingOrOverlayOpen() {
@@ -179,8 +179,8 @@ function cbtExHandleExamKeydown(ev) {
     "4": "D", d: "D", D: "D"
   };
 
-  // 'c' / 'C' is reserved for Clear
-  if (key === "c" || key === "C") {
+  // 'x' / 'X' or 'Backspace' clears selected answer (keeps 'C' free for Option C!)
+  if (key === "x" || key === "X" || key === "Backspace") {
     ev.preventDefault();
     if (ctx.kind === "live" && typeof clearAnswer === "function") clearAnswer(ctx.qId);
     else if (ctx.kind === "pyq" && typeof clearPyqAnswer === "function") clearPyqAnswer(ctx.qId);
@@ -788,6 +788,11 @@ async function cbtStartDailyBlitz() {
     sourceLabel: "PYQ + Mistake Vault Mix"
   };
 
+  if (typeof cbtNavRecord === "function") {
+    cbtNavRecord({ type: "revQuiz" });
+  } else {
+    try { window.history.pushState({ cbtBlitz: true }, "", "#blitz"); } catch (_) {}
+  }
   setExamChrome(true);
   cbtRenderBlitzScreen();
 
@@ -1075,6 +1080,20 @@ function cbtExBindHooks() {
     window.renderStatsDashboard.__cbtExWrapped = true;
   }
 
+  // Re-arm Blitz history guard if user closes back-confirm modal via X or backdrop
+  if (typeof window.closeModal === "function" && !window.closeModal.__cbtBlitzWrapped) {
+    const prevClose = window.closeModal;
+    window.closeModal = function (...args) {
+      if (cbtBlitzBackConfirmOpen) {
+        cbtBlitzResumeFromBackConfirm();
+        return;
+      }
+      return prevClose.apply(this, args);
+    };
+    window.closeModal.__cbtWrapped = prevClose.__cbtWrapped;
+    window.closeModal.__cbtBlitzWrapped = true;
+  }
+
   // Stop Blitz timer cleanly on tab switch or global timer stop
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
@@ -1085,6 +1104,65 @@ function cbtExBindHooks() {
     window.stopAllTimers.__cbtExWrapped = true;
   }
 }
+
+// Capture-phase Back-Button Protection for Daily 10-Q Blitz (Synced with app.js router)
+let cbtBlitzBackConfirmOpen = false;
+
+function cbtBlitzResumeFromBackConfirm() {
+  cbtBlitzBackConfirmOpen = false;
+  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
+  else if (typeof closeModal === "function") closeModal();
+  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+  try {
+    const idxVal = typeof cbtNavIdx === "number" ? cbtNavIdx : 1;
+    window.history.pushState({ cbtNav: true, idx: idxVal, route: { type: "revQuiz" } }, "", `#s${idxVal}`);
+  } catch (_) {}
+}
+
+function cbtBlitzConfirmExitFromBack() {
+  cbtBlitzBackConfirmOpen = false;
+  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
+  else if (typeof closeModal === "function") closeModal();
+  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+  cbtExitDailyBlitz();
+}
+
+window.addEventListener(
+  "popstate",
+  (ev) => {
+    if (!cbtBlitzActive || !cbtBlitzRun) return;
+    const modOv = document.getElementById("modal-overlay");
+    if (modOv && !modOv.classList.contains("hidden")) {
+      if (cbtBlitzBackConfirmOpen) {
+        ev.stopImmediatePropagation();
+        cbtBlitzConfirmExitFromBack();
+      }
+      return;
+    }
+    if (!cbtBlitzRun.finished) {
+      ev.stopImmediatePropagation();
+      cbtBlitzBackConfirmOpen = true;
+      const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
+      if (typeof openFn === "function") {
+        openFn(
+          "⚡ Daily Blitz Chal Raha Hai!",
+          `<p class="muted" style="margin-bottom:14px;">Kya tum bina finish kiye Daily 10-Q Blitz se bahar nikalna chahte ho?</p>
+           <div class="btn-row">
+             <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtBlitzResumeFromBackConfirm()">Blitz Jari Rakho</button>
+             <button type="button" class="btn btn-danger-outline" onclick="cbtBlitzConfirmExitFromBack()">Exit Blitz</button>
+           </div>`
+        );
+        if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+      } else {
+        cbtBlitzConfirmExitFromBack();
+      }
+      return;
+    }
+    cbtStopBlitzMode();
+    setExamChrome(false);
+  },
+  true
+);
 
 cbtExLoadPrefs();
 if (document.readyState === "loading") {
