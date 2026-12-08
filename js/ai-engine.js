@@ -115,7 +115,7 @@ async function getLiveGeminiModels(apiKey) {
   const fallback = {
     key: apiKey,
     tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
+    judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
     tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
   };
 
@@ -171,8 +171,8 @@ async function getLiveGeminiModels(apiKey) {
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-4-hydrogen") s += 240;
-          else if (x === "gemini-4-neon") s += 225;
+          if (x === "gemini-4-neon") s += 240;
+          else if (x === "gemini-4-hydrogen") s += 225;
           else if (x === "gemini-3.8-flash") s += 205;
           else if (x === "gemini-3.6-flash") s += 180;
           else if (x === "gemini-4-carbon") s += 150;
@@ -291,7 +291,7 @@ async function cbtCallGeminiUnified({
   useJudgeTier = false,
   useGoogleSearch = false,
   responseSchema = null,
-  thinkingBudget = 1024,
+  thinkingBudget = 2048,
   temperature = 0.15,
   maxOutputTokens = 32768,
   timeoutMs = 75000,
@@ -300,7 +300,7 @@ async function cbtCallGeminiUnified({
 }) {
   const { tier1, judge, tier2 } = await getLiveGeminiModels(apiKeys[0]);
   const primaryPool = useGoogleSearch
-    ? Array.from(new Set(["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash", ...tier1]))
+    ? Array.from(new Set(["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", ...judge]))
     : (useJudgeTier ? judge : tier1);
   const now = Date.now();
 
@@ -336,15 +336,18 @@ async function cbtCallGeminiUnified({
   let saw503 = false;
   let sawTimeout = false;
   let sawMaxTokens = false;
+  let skippedByCooldown = 0;
   let suggestedWaitSec = 0;
   const attemptLogs = [];
 
   const sendRequest = async (model, apiKey, useThinkCap, useSchema, useSearch) => {
     const genCfg = {
       temperature,
-      maxOutputTokens,
-      responseMimeType: "application/json"
+      maxOutputTokens
     };
+    if (useSchema || !useSearch) {
+      genCfg.responseMimeType = "application/json";
+    }
     if (useSchema && responseSchema && !aiNoSchemaModels[model]) {
       genCfg.responseSchema = responseSchema;
     }
@@ -393,7 +396,7 @@ async function cbtCallGeminiUnified({
         const kIdx = keyOrder[pos];
         const pk = `${model}::${kIdx}`;
         if (aiModelKeyDailyDead[pk]) continue;
-        if (!skipCooldownCheck && !isPairHealthy(model, kIdx)) continue;
+        if (!skipCooldownCheck && !isPairHealthy(model, kIdx)) { skippedByCooldown++; continue; }
 
         const apiKey = apiKeys[kIdx];
         if (typeof onModelSwitch === "function") {
@@ -523,11 +526,11 @@ async function cbtCallGeminiUnified({
   let result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge AI" : "Tier-1 AI", false);
   if (result) return result;
 
-  // Pass 2: Try cooled pairs only after short smart wait if minute-429 or 503
-  if (sawMinute429 || saw503) {
-    const waitSec = sawMinute429 ? Math.min(16, Math.max(5, (suggestedWaitSec || 7) + 1)) : 5;
-    await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Free limit cool-down" : "⏳ Traffic cool-down", mainOrdered[0]);
-    result = await tryModelsPass(mainOrdered.slice(0, 2), useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true);
+  // Pass 2: Try cooled pairs after smart wait if minute-429, 503, OR if all pairs were locally cooled down
+  if (sawMinute429 || saw503 || skippedByCooldown > 0) {
+    const waitSec = sawMinute429 ? Math.min(16, Math.max(5, (suggestedWaitSec || 7) + 1)) : 4;
+    await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Free limit cool-down" : "⏳ Cool-down retry", mainOrdered[0]);
+    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true);
     if (result) return result;
   }
 
@@ -579,23 +582,30 @@ async function cbtRunParallelBatches({
   concurrency = 1,
   shouldAbort = () => false,
   processBatch,
-  bisectBatchFn = null
+  bisectBatchFn = null,
+  paceMs = 600
 }) {
   const queue = batches.map((b, i) => ({ items: b, batchIdx: i, depth: 0 }));
   const workerCount = Math.max(1, Math.min(concurrency, queue.length, 3));
   let firstFatalErr = null;
   let completedJobs = 0;
+  const failedItems = [];
 
   const worker = async (wIdx) => {
     while (queue.length > 0 && !shouldAbort()) {
       const job = queue.shift();
       if (!job) break;
       try {
+        if (completedJobs > 0 && paceMs > 0) {
+          await new Promise((r) => setTimeout(r, paceMs));
+        }
         await processBatch(job.items, job.batchIdx, wIdx);
         completedJobs++;
       } catch (err) {
-        // Auto-bisect: If batch timed out or hit MAX_TOKENS and can be split, halve it and re-queue!
-        if (bisectBatchFn && job.items.length > 2 && job.depth < 2) {
+        const errMsg = String((err && err.message) || "");
+        const isRateLimit = /429|limit|quota/i.test(errMsg);
+        // Auto-bisect only on timeout/MAX_TOKENS/parse issues (NOT on 429 rate-limit, which would only spam more requests!)
+        if (!isRateLimit && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
           const mid = Math.ceil(job.items.length / 2);
           queue.unshift(
             { items: job.items.slice(mid), batchIdx: job.batchIdx, depth: job.depth + 1 },
@@ -603,14 +613,20 @@ async function cbtRunParallelBatches({
           );
           continue;
         }
+        failedItems.push(...job.items);
         if (!firstFatalErr) firstFatalErr = err;
       }
     }
   };
 
   await Promise.all(Array.from({ length: workerCount }, (_, i) => worker(i)));
+  // Any unstarted items left if aborted
+  while (queue.length > 0) {
+    const rem = queue.shift();
+    if (rem && Array.isArray(rem.items)) failedItems.push(...rem.items);
+  }
   if (firstFatalErr && completedJobs === 0) throw firstFatalErr;
-  return { completedJobs, partialError: firstFatalErr };
+  return { completedJobs, partialError: firstFatalErr, failedItems };
 }
 
 /* =========================================================
@@ -849,7 +865,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingBudget: 1024,
+    thinkingBudget: 2048,
     temperature: 0.45,
     maxOutputTokens: 32768,
     timeoutMs: 120000,
@@ -900,7 +916,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     useJudgeTier: Boolean(opts.useJudgeTier),
     useGoogleSearch: Boolean(opts.useGoogleSearch),
     responseSchema: opts.responseSchema || null,
-    thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 1024,
+    thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 2048,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 32768,
     timeoutMs: opts.timeoutMs || 70000,
