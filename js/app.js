@@ -444,6 +444,7 @@ function getSavedRoute() {
 function clearSavedRoute() {
   try {
     sessionStorage.removeItem("cbt_route");
+    sessionStorage.removeItem("cbt_route_v2");
     localStorage.removeItem("cbt_route");
     localStorage.removeItem("cbt_refresh_route_v2");
     localStorage.removeItem("cbt_pyq_exam_snap_v2");
@@ -3343,12 +3344,32 @@ function cbtRouteKey(r) {
     case "pyqReview": return `pyqReview:${r.pyqId}`;
     case "pyqRead": return `pyqRead:${r.pyqId}`;
     case "pyqStudio": return `pyqStudio:${r.studioType}:${r.editId || "new"}`;
+    case "pyqAudit": return `pyqAudit:${r.scopeType}:${r.scopeKey || "all"}`;
     case "exam": return `exam:${r.subId}`;
     case "pqExam": return `pqExam:${r.quizId}`;
     case "pyqExam": return `pyqExam:${r.pyqId}`;
     case "revQuiz": return "revQuiz";
     case "overlay": return `overlay:${r.name}`;
     default: return JSON.stringify(r);
+  }
+}
+
+
+function cbtPersistSessionRoute(routeObj) {
+  if (!currentUser || !routeObj || routeObj.type === "overlay") return;
+  try {
+    const payload = { ...routeObj, uid: currentUser.id, scrollY: cbtGetScrollY(), savedAt: Date.now() };
+    sessionStorage.setItem("cbt_route_v2", JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function cbtGetPersistedSessionRoute() {
+  try {
+    const obj = JSON.parse(sessionStorage.getItem("cbt_route_v2") || "null");
+    if (!obj || !currentUser || obj.uid !== currentUser.id) return null;
+    return obj;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -3398,8 +3419,11 @@ function cbtGetCurrentRenderedRoute() {
   const activeExam = cbtGetActiveExamRoute();
   if (activeExam) return activeExam;
   if (builderSubjectId) return { type: "builder", subId: builderSubjectId };
+  if (typeof pyqAuditState !== "undefined" && pyqAuditState) {
+    return { type: "pyqAudit", scopeType: pyqAuditState.scopeType || "chapter", scopeKey: pyqAuditState.scopeKey || "" };
+  }
   if (typeof pyqStudio !== "undefined" && pyqStudio) {
-    return { type: "pyqStudio", studioType: pyqStudio.type, editId: pyqStudio.isEdit ? pyqStudio.id : null };
+    return { type: "pyqStudio", studioType: pyqStudio.type, editId: pyqStudio.isEdit ? pyqStudio.id : null, presetSubject: pyqStudio.subject || null };
   }
   if (typeof pyqReadState !== "undefined" && pyqReadState && pyqReadState.meta) {
     return { type: "pyqRead", pyqId: pyqReadState.meta.id };
@@ -3453,7 +3477,9 @@ function cbtNavToRootTab(tab) {
     return savedY;
   }
 
-  cbtResetNavRoot({ type: "tab", tab: targetTab });
+  const rootR = { type: "tab", tab: targetTab };
+  cbtResetNavRoot(rootR);
+  cbtPersistSessionRoute(rootR);
   return 0;
 }
 
@@ -3511,6 +3537,7 @@ function cbtNavRecord(route) {
   try {
     window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: nextEntry }, "", `#s${cbtNavIdx}`);
   } catch (_) {}
+  if (nextEntry.type !== "overlay") cbtPersistSessionRoute(nextEntry);
   return { action: "push", scrollY: 0 };
 }
 
@@ -3731,6 +3758,16 @@ function cbtRestoreRouteFast(route) {
         break;
       }
 
+      case "pyqAudit": {
+        if (currentUser.role === "admin" && typeof openPyqBulkAudit === "function") {
+          asyncPromise = openPyqBulkAudit(route.scopeType || "chapter", route.scopeKey || "");
+        } else {
+          cbtSetNavActiveTab("history");
+          renderHistoryTab();
+        }
+        break;
+      }
+
       default: {
         cbtSetNavActiveTab("create");
         renderCreateTab();
@@ -3903,6 +3940,13 @@ function cbtBindAllNavWrappers() {
     const wrappedRestore = async function (...args) {
       cbtBindAllNavWrappers();
       cbtBindPersonalQuizAntiCheat();
+      const v2Route = cbtGetPersistedSessionRoute();
+      // If user refreshed on a PYQ / Personal / Studio / Audit / History / Tab page, restore it directly!
+      if (v2Route && v2Route.type && !cbtIsExamRoute(v2Route)) {
+        cbtRestoreRouteFast(v2Route);
+        cbtResetNavRoot(v2Route);
+        return;
+      }
       cbtIsRestoring = true;
       try {
         await origRestore.apply(this, args);
@@ -3935,6 +3979,7 @@ function cbtBindAllNavWrappers() {
   cbtWrapNavFn("openPyqReview", (pyqId) => ({ type: "pyqReview", pyqId }));
   cbtWrapNavFn("openPyqReadMode", (pyqId) => ({ type: "pyqRead", pyqId }));
   cbtWrapNavFn("openPyqUploadStudio", (type, editId, presetSubject) => ({ type: "pyqStudio", studioType: type || "chapter", editId: editId || null, presetSubject: presetSubject || null }));
+  cbtWrapNavFn("openPyqBulkAudit", (scopeType, scopeKey) => ({ type: "pyqAudit", scopeType: scopeType || "chapter", scopeKey: scopeKey || "" }));
   cbtWrapNavFn("startPyqExam", (pyqId) => ({ type: "pyqExam", pyqId }));
 }
 
@@ -3942,6 +3987,19 @@ function initRealBackHistoryRouter() {
   cbtBindAllNavWrappers();
   if (cbtNavInitDone) return;
   cbtNavInitDone = true;
+
+  const saveBeforeRefresh = () => {
+    if (!currentUser) return;
+    cbtSnapshotCurrentEntry();
+    const curR = cbtGetCurrentRenderedRoute();
+    if (curR && curR.type !== "overlay") {
+      const top = cbtNavStack && cbtNavStack[cbtNavIdx];
+      const merged = top && cbtRouteKey(top) === cbtRouteKey(curR) ? { ...top, ...curR } : curR;
+      cbtPersistSessionRoute(merged);
+    }
+  };
+  window.addEventListener("pagehide", saveBeforeRefresh);
+  window.addEventListener("beforeunload", saveBeforeRefresh);
 
   document.addEventListener("pointerdown", () => {
     if (cbtExamNeedsRearm && !cbtExamBackConfirmOpen) {
