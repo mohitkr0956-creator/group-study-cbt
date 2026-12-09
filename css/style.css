@@ -1913,3 +1913,195 @@ html[data-theme="dark"] .nav-item {
 html[data-theme="dark"] .nav-item.active {
   color: #a5b4fc;
 }
+
+/* =========================================================
+   13. DIRECT-TAP TESTBOOK INTERACTIVE PRACTICE (ROUND NUMBERS)
+========================================================= */
+.cbt-tb-tap-card {
+  cursor: pointer;
+}
+
+.cbt-qstrip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+.cbt-qstrip-bar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Desktop / PC: Mouse wheel, click-drag & sleek thin scrollbar */
+@media (hover: hover) and (pointer: fine) {
+  .cbt-qstrip-bar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
+    scroll-snap-type: none;
+    padding-bottom: 8px;
+    cursor: grab;
+  }
+  .cbt-qstrip-bar.is-dragging {
+    cursor: grabbing;
+    user-select: none;
+  }
+  .cbt-qstrip-bar::-webkit-scrollbar {
+    display: block;
+    height: 5px;
+  }
+  .cbt-qstrip-bar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .cbt-qstrip-bar::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.45);
+    border-radius: 999px;
+  }
+  .cbt-qstrip-bar::-webkit-scrollbar-thumb:hover {
+    background: rgba(99, 102, 241, 0.65);
+  }
+}
+
+.cbt-qchip {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid #cbd5e1;
+  background: var(--surface-alt);
+  color: #334155;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  scroll-snap-align: center;
+  touch-action: manipulation;
+  transition: transform 0.12s ease-out, border-color 0.14s ease-out, background-color 0.14s ease-out;
+}
+.cbt-qchip:active {
+  transform: scale(0.92);
+}
+
+/* Original Exam Record Colours: Right = Green, Wrong = Red, Skip = Normal */
+.cbt-qchip.st-right {
+  background: linear-gradient(135deg, #10b981, #059669);
+  border-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.26);
+}
+.cbt-qchip.st-wrong {
+  background: linear-gradient(135deg, #f43f5e, #e11d48);
+  border-color: #e11d48;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(225, 29, 72, 0.24);
+}
+.cbt-qchip.is-current {
+  outline: 2.5px solid var(--primary);
+  outline-offset: 2px;
+  transform: scale(1.07);
+}
+
+.cbt-tb-record-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.cbt-tb-record-pill.rec-right {
+  background: var(--success-bg);
+  color: #047857;
+}
+.cbt-tb-record-pill.rec-wrong {
+  background: var(--danger-bg);
+  color: #be123c;
+}
+.cbt-tb-record-pill.rec-skip {
+  background: var(--warn-bg);
+  color: #92400e;
+}
+
+/* Dark Mode Polish for Round Strip & Record Pills */
+html[data-theme="dark"] .cbt-qstrip-bar {
+  background: #111827 !important;
+  border-color: #2b374b !important;
+}
+html[data-theme="dark"] .cbt-qchip {
+  background: #1e293b;
+  border-color: #334155;
+  color: #e2e8f0;
+}
+html[data-theme="dark"] .cbt-qchip.is-current {
+  outline-color: #818cf8;
+}
+html[data-theme="dark"] .cbt-tb-record-pill.rec-right {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+html[data-theme="dark"] .cbt-tb-record-pill.rec-wrong {
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+}
+html[data-theme="dark"] .cbt-tb-record-pill.rec-skip {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+/* =========================================================
+   14. UNIVERSAL SMOOTH QUESTION SLIDER + SMART BLITZ TAGS
+========================================================= */
+@keyframes cbtSlideNextIn {
+  from { opacity: 0.72; transform: translate3d(26px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes cbtSlidePrevIn {
+  from { opacity: 0.72; transform: translate3d(-26px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.cbt-slide-next {
+  animation: cbtSlideNextIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+
+.cbt-slide-prev {
+  animation: cbtSlidePrevIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+}
+
+.cbt-swipe-dragging {
+  will-change: transform;
+  transition: none !important;
+}
+
+.cbt-swipe-spring {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.cbt-blitz-badge-new {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.cbt-blitz-badge-weak {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.cbt-blitz-badge-repeat {
+  background: var(--purple-bg);
+  color: var(--purple);
+}
+
+html[data-theme="dark"] .cbt-blitz-badge-new {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
