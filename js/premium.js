@@ -22,7 +22,7 @@ let revQuizMeta = { title: "Revision Practice", backToSubId: null };
 let revFlashMode = false;
 let revFlashFlipped = false;
 
-// Leitner Box Spaced Repetition Constants (100% localStorage, zero Firestore writes)
+// Leitner Box Spaced Repetition Constants (100% Firebase Cloud Sync via personal/{uid}/sync/state)
 // Strict Time-Lock (1d -> 3d -> 7d -> 14d) + Midnight Calendar Unlock + Zero-Penalty Missed-Day Grace
 const CBT_LEITNER_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14 };
 const CBT_DAY_MS = 24 * 60 * 60 * 1000;
@@ -39,22 +39,19 @@ function cbtLeitnerKey() {
 }
 
 function cbtLeitnerLoadMap() {
-  const k = cbtLeitnerKey();
-  if (!k) return {};
-  try {
-    const obj = JSON.parse(localStorage.getItem(k) || "{}");
-    return obj && typeof obj === "object" ? obj : {};
-  } catch (_) {
-    return {};
+  if (!currentUser) return {};
+  if (typeof cbtCloudSyncGet === "function") {
+    const syncData = cbtCloudSyncGet();
+    return syncData && syncData.leitner && typeof syncData.leitner === "object" ? syncData.leitner : {};
   }
+  return {};
 }
 
-function cbtLeitnerSaveMap(map) {
-  const k = cbtLeitnerKey();
-  if (!k) return;
-  try {
-    localStorage.setItem(k, JSON.stringify(map));
-  } catch (_) {}
+function cbtLeitnerSaveMap(map, immediate = false) {
+  if (!currentUser) return;
+  if (typeof cbtCloudSyncSave === "function") {
+    cbtCloudSyncSave({ leitner: map || {} }, Boolean(immediate));
+  }
 }
 
 function cbtLeitnerGetState(uidKey, mapRef = null, nowMs = Date.now()) {
@@ -380,6 +377,9 @@ async function renderStatsTab(forceReload = false) {
 
     if (typeof loadPyqIndex === "function") {
       tasks.push(loadPyqIndex(forceReload));
+    }
+    if (typeof cbtCloudSyncLoad === "function") {
+      tasks.push(cbtCloudSyncLoad(forceReload));
     }
 
     if (tasks.length) await Promise.all(tasks);
@@ -1218,10 +1218,49 @@ function startTestReattemptPractice(subId) {
   renderRevisionQuiz();
 }
 
+function cbtRevQuizPrev() {
+  if (!revQuizActive || revFlashMode || revQuizFinished || revQuizIdx <= 0) return;
+  revQuizIdx--;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderRevisionQuiz();
+}
+
+function cbtRevQuizNext() {
+  if (!revQuizActive || revFlashMode || revQuizFinished) return;
+  if (revQuizIdx < revQuizItems.length - 1) {
+    revQuizIdx++;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderRevisionQuiz();
+  } else {
+    finishRevisionQuizNow();
+  }
+}
+
+function cbtFlashPrevCard() {
+  if (!revQuizActive || !revFlashMode || revQuizFinished || revQuizIdx <= 0) return;
+  revQuizIdx--;
+  revFlashFlipped = false;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderVaultFlashcardScreen();
+}
+
+function cbtFlashNextCard() {
+  if (!revQuizActive || !revFlashMode || revQuizFinished) return;
+  if (revQuizIdx < revQuizItems.length - 1) {
+    revQuizIdx++;
+    revFlashFlipped = false;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderVaultFlashcardScreen();
+  } else {
+    finishVaultFlashcards();
+  }
+}
+
 function exitRevisionQuiz() {
   revQuizActive = false;
   revFlashMode = false;
   revFlashFlipped = false;
+  if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   if (revQuizMeta && revQuizMeta.backToSubId) {
     openHistorySubject(revQuizMeta.backToSubId);
   } else {
@@ -1238,6 +1277,7 @@ function finishRevisionQuizNow() {
     }
     revQuizStreakCredited = true;
   }
+  if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   renderRevisionQuiz();
 }
 
@@ -1455,6 +1495,7 @@ function finishVaultFlashcards() {
     }
     revQuizStreakCredited = true;
   }
+  if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   renderVaultFlashcardScreen();
 }
 
@@ -1857,13 +1898,13 @@ async function getSharedAiKeyRaw() {
       return aiCachedKeyRaw;
     }
   } catch (_) {}
-  try {
-    const localKey = (localStorage.getItem("cbt_gemini_key") || "").trim();
-    if (localKey) {
-      aiCachedKeyRaw = localKey;
+  if (typeof cbtCloudSyncGet === "function") {
+    const cloudKey = String((cbtCloudSyncGet() || {}).personalAiKey || "").trim();
+    if (cloudKey) {
+      aiCachedKeyRaw = cloudKey;
       return aiCachedKeyRaw;
     }
-  } catch (_) {}
+  }
   return "";
 }
 
@@ -1889,7 +1930,6 @@ async function saveSharedAiKey(rawKey) {
         updatedAt: Date.now(),
         updatedBy: currentUser.id
       });
-      localStorage.setItem("cbt_gemini_key", cleanValue);
       aiCachedKeyRaw = cleanValue;
       aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [] };
       aiLastGoodMainModel = "";
@@ -1899,9 +1939,9 @@ async function saveSharedAiKey(rawKey) {
       showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
       return true;
     } catch (cloudErr) {
-      localStorage.setItem("cbt_gemini_key", cleanValue);
+      if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
       aiCachedKeyRaw = cleanValue;
-      showToast("Key is device par save hui (sabke liye meta/ai rule publish karo).", "warn");
+      showToast("Key tumhare private cloud me save ho gayi!", "success");
       return true;
     }
   } finally {
@@ -2946,9 +2986,9 @@ async function savePqLocalKey() {
   if (currentUser && currentUser.role === "admin") {
     await saveSharedAiKey(val);
   } else {
-    localStorage.setItem("cbt_gemini_key", keys.join(", "));
+    if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
     aiCachedKeyRaw = keys.join(", ");
-    showToast("Tumhari personal API key save ho gayi!", "success");
+    showToast("Tumhari personal API key private cloud me save ho gayi!", "success");
   }
   openPersonalQuizCreator();
 }
