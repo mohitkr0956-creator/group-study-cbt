@@ -655,7 +655,7 @@ function cbtRenderBlitzLauncherHtml() {
             Attempted chapters se 6 naye + 4 weak/repeat sawal — 100% Cloud Synced!
           </div>
         </div>
-        <button type="button" class="btn btn-sm btn-warn" onclick="cbtStartDailyBlitz()" style="flex-shrink:0;">
+        <button type="button" class="btn btn-sm btn-warn cbt-blitz-start-btn" onclick="cbtStartDailyBlitz(this)" style="flex-shrink:0;">
           ⚡ Start Blitz
         </button>
       </div>
@@ -870,22 +870,40 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
   return cbtShuffleCopy(picked);
 }
 
-async function cbtStartDailyBlitz() {
-  if (!currentUser) return;
+let cbtBlitzLaunching = false;
+
+async function cbtStartDailyBlitz(triggerBtn = null) {
+  if (!currentUser || cbtBlitzLaunching) return;
   if (typeof haptic === "function") haptic(14);
+  cbtBlitzLaunching = true;
 
   let attemptedPyqIds = [];
   let attemptedGroupSubs = [];
   let blitzState = { sessionNo: 0, history: {}, chapCounts: {} };
 
-  setLoading(true, "⚡ Smart 10-Q Blitz (6 New + 4 Repeat) ready ho raha hai...");
+  const btnEl = triggerBtn || document.querySelector(".cbt-blitz-start-btn");
+  const origBtnHtml = btnEl ? btnEl.innerHTML : "";
+  const setBtnBusy = (busy) => {
+    if (!btnEl) return;
+    btnEl.disabled = busy;
+    btnEl.innerHTML = busy ? "Loading..." : origBtnHtml;
+  };
+
   try {
-    const initTasks = [];
-    if (typeof cbtCloudSyncLoad === "function") initTasks.push(cbtCloudSyncLoad(false));
-    if (typeof loadPyqIndex === "function" && (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id)) {
-      initTasks.push(loadPyqIndex(false));
+    const needCloudSync =
+      typeof cbtCloudSyncLoad === "function" &&
+      (typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
+    const needPyqIdx =
+      typeof loadPyqIndex === "function" &&
+      (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
+
+    if (needCloudSync || needPyqIdx) {
+      setBtnBusy(true);
+      const initTasks = [];
+      if (needCloudSync) initTasks.push(cbtCloudSyncLoad(false));
+      if (needPyqIdx) initTasks.push(loadPyqIndex(false));
+      if (initTasks.length) await Promise.all(initTasks);
     }
-    if (initTasks.length) await Promise.all(initTasks);
 
     if (typeof cbtCloudSyncGet === "function") {
       const sd = cbtCloudSyncGet();
@@ -908,29 +926,27 @@ async function cbtStartDailyBlitz() {
       return;
     }
 
-    // Smart Chapter Loading: prioritize least-played attempted PYQ chapters first (up to 8)
-    if (attemptedPyqIds.length && typeof fetchPyqQuestions === "function") {
-      const missingPyqs = attemptedPyqIds
-        .filter((pid) => !(typeof pyqBankCache !== "undefined" && Array.isArray(pyqBankCache[pid]) && pyqBankCache[pid].length))
-        .sort((a, b) => ((chapCounts[`pyq_${a}`] || 0) - (chapCounts[`pyq_${b}`] || 0)) || (Math.random() - 0.5))
-        .slice(0, 8);
-      if (missingPyqs.length) {
-        await Promise.all(missingPyqs.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])));
-      }
-    }
+    // Smart Chapter Loading: fetch only genuinely uncached attempted PYQ chapters (up to 8)
+    const missingPyqs =
+      attemptedPyqIds.length && typeof fetchPyqQuestions === "function"
+        ? attemptedPyqIds
+            .filter((pid) => !(typeof pyqBankCache !== "undefined" && Object.prototype.hasOwnProperty.call(pyqBankCache, pid)))
+            .sort((a, b) => ((chapCounts[`pyq_${a}`] || 0) - (chapCounts[`pyq_${b}`] || 0)) || (Math.random() - 0.5))
+            .slice(0, 8)
+        : [];
 
-    // Smart Group Loading: prioritize least-played attempted Group/Admin tests (up to 6) + load their attempt answers for weak detection
+    // Smart Group Loading: fetch only genuinely uncached attempted Group/Admin tests (up to 6)
+    const missingGroupFetches = [];
     if (attemptedGroupSubs.length && typeof getEligibleAuthorIdsForUser === "function") {
       const sortedGroupSubs = attemptedGroupSubs
         .slice()
         .sort((a, b) => ((chapCounts[`grp_${a.id}`] || 0) - (chapCounts[`grp_${b.id}`] || 0)) || (Math.random() - 0.5))
         .slice(0, 6);
 
-      const missingFetches = [];
       sortedGroupSubs.forEach((sub) => {
         const attKey = `${sub.id}_${currentUser.id}`;
         if (!db.attempts[attKey]) {
-          missingFetches.push(
+          missingGroupFetches.push(() =>
             fs.collection("attempts").doc(attKey).get().then((d) => {
               if (d.exists) db.attempts[attKey] = d.data();
             }).catch(() => {})
@@ -940,7 +956,7 @@ async function cbtStartDailyBlitz() {
         authorIds.forEach((aid) => {
           const sKey = `${sub.id}_${aid}`;
           if (!db.sets[sKey]) {
-            missingFetches.push(
+            missingGroupFetches.push(() =>
               fs.collection("sets").doc(sKey).get().then((sd) => {
                 if (sd.exists) db.sets[sKey] = sd.data();
               }).catch(() => {})
@@ -948,10 +964,18 @@ async function cbtStartDailyBlitz() {
           }
         });
       });
-      if (missingFetches.length) await Promise.all(missingFetches);
+    }
+
+    if (missingPyqs.length || missingGroupFetches.length) {
+      setBtnBusy(true);
+      await Promise.all([
+        ...missingPyqs.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])),
+        ...missingGroupFetches.map((fn) => fn())
+      ]);
     }
   } finally {
-    setLoading(false);
+    setBtnBusy(false);
+    cbtBlitzLaunching = false;
   }
 
   const pool = cbtCollectLocalBlitzPool();
@@ -1599,7 +1623,10 @@ async function cbtOpenPyqDirectPractice(pyqId) {
   if (!currentUser || !pyqId) return;
   if (typeof haptic === "function") haptic(12);
 
-  setLoading(true, "Loading questions...");
+  const needNetwork =
+    (typeof pyqIndexCache === "undefined" || !pyqIndexCache || pyqIndexCache.uid !== currentUser.id) ||
+    !(typeof pyqBankCache !== "undefined" && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId));
+  if (needNetwork) setLoading(true, "Loading questions...");
   try {
     if (typeof loadPyqIndex === "function") await loadPyqIndex(false);
     const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pyqId);
@@ -1656,7 +1683,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
     console.error(err);
     showToast("Load karne me dikkat aayi.", "warn");
   } finally {
-    setLoading(false);
+    if (needNetwork) setLoading(false);
   }
 }
 
