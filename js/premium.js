@@ -336,6 +336,8 @@ async function saveBulkQuestions() {
 ========================================================= */
 async function renderStatsTab(forceReload = false) {
   revQuizActive = false;
+  if (!currentUser) return;
+
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
@@ -343,11 +345,32 @@ async function renderStatsTab(forceReload = false) {
   const needPyqIndexLoad =
     typeof loadPyqIndex === "function" &&
     (forceReload || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
+  const needCloudSync =
+    typeof cbtCloudSyncLoad === "function" &&
+    (forceReload || typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
 
-  if (needGroupLoad || needPyqIndexLoad) {
-    setLoading(true, "Loading your performance record...");
+  // Explicit Sync button par hi spinner dikhao; normal My Stats click par 0ms instant open!
+  if (forceReload) {
+    setLoading(true, "Syncing...");
   }
 
+  const hasWarmCache =
+    !forceReload &&
+    (statsLoadedForUid === currentUser.id ||
+      (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.uid === currentUser.id));
+
+  if (hasWarmCache) {
+    renderStatsDashboard();
+  }
+
+  const canSilentlyRefreshStats = () => {
+    if (!currentUser || activeTab !== "stats") return false;
+    if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
+    if (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) return false;
+    return true;
+  };
+
+  let fetchedPrimary = false;
   try {
     const tasks = [];
 
@@ -373,41 +396,62 @@ async function renderStatsTab(forceReload = false) {
           })
         )
       );
+      fetchedPrimary = true;
     }
 
-    if (typeof loadPyqIndex === "function") {
+    if (needPyqIndexLoad) {
       tasks.push(loadPyqIndex(forceReload));
+      fetchedPrimary = true;
     }
-    if (typeof cbtCloudSyncLoad === "function") {
+    if (needCloudSync) {
       tasks.push(cbtCloudSyncLoad(forceReload));
+      fetchedPrimary = true;
     }
 
     if (tasks.length) await Promise.all(tasks);
-
-    // Fetch pyqBank ONLY for attempted PYQs not yet cached in pyqBankCache
-    if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts && typeof fetchPyqQuestions === "function") {
-      const attemptedPyqIds = Object.values(pyqIndexCache.attempts)
-        .filter((a) => a && a.pyqId && a.lastAttempt && a.lastAttempt.result)
-        .map((a) => a.pyqId);
-
-      const missingPyqBanks = attemptedPyqIds.filter((pid) => !(typeof pyqBankCache !== "undefined" && pyqBankCache[pid]));
-      if (missingPyqBanks.length) {
-        if (!needGroupLoad && !needPyqIndexLoad) {
-          setLoading(true, "Syncing attempted PYQ mistakes...");
-        }
-        await Promise.all(missingPyqBanks.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])));
-      }
-    }
-
     statsLoadedForUid = currentUser.id;
   } catch (err) {
     console.error(err);
-    showToast("Stats load karne me network dikkat aayi.", "warn");
+    if (forceReload) showToast("Stats sync karne me network dikkat aayi.", "warn");
   } finally {
-    setLoading(false);
+    if (forceReload) setLoading(false);
   }
 
-  renderStatsDashboard();
+  if (canSilentlyRefreshStats() && (!hasWarmCache || fetchedPrimary || forceReload)) {
+    const prevScrollY = hasWarmCache ? (window.scrollY || 0) : 0;
+    renderStatsDashboard();
+    if (prevScrollY > 0) {
+      window.scrollTo({ top: prevScrollY, behavior: "instant" });
+    }
+  }
+
+  // Missing attempted PYQ banks ko bina kisi spinner/message ke silently background me sync karo
+  if (
+    typeof pyqIndexCache !== "undefined" &&
+    pyqIndexCache &&
+    pyqIndexCache.attempts &&
+    typeof fetchPyqQuestions === "function"
+  ) {
+    const attemptedPyqIds = Object.values(pyqIndexCache.attempts)
+      .filter((a) => a && a.pyqId && a.lastAttempt && a.lastAttempt.result)
+      .map((a) => a.pyqId);
+
+    const missingPyqBanks = attemptedPyqIds.filter(
+      (pid) => !(typeof pyqBankCache !== "undefined" && Object.prototype.hasOwnProperty.call(pyqBankCache, pid))
+    );
+
+    if (missingPyqBanks.length) {
+      const uidSnap = currentUser.id;
+      Promise.all(missingPyqBanks.map((pid) => fetchPyqQuestions(pid, false).catch(() => []))).then(() => {
+        if (!currentUser || currentUser.id !== uidSnap || !canSilentlyRefreshStats()) return;
+        const savedY = window.scrollY || 0;
+        renderStatsDashboard();
+        if (savedY > 0) {
+          window.scrollTo({ top: savedY, behavior: "instant" });
+        }
+      });
+    }
+  }
 }
 
 function getStatsFolderMeta(folderKey, sourceType = "") {
