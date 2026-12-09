@@ -162,26 +162,26 @@ function getTodayDateKey() {
 
 function recordDailyPracticeProgress(solvedCount) {
   if (!currentUser || !solvedCount || solvedCount <= 0) return;
-  const key = `cbt_daily_${currentUser.id}`;
-  let data = {};
-  try { data = JSON.parse(localStorage.getItem(key) || "{}"); } catch (_) { data = {}; }
+  const syncData = typeof cbtCloudSyncGet === "function" ? cbtCloudSyncGet() : null;
+  const data = syncData && syncData.daily && typeof syncData.daily === "object" ? { ...syncData.daily } : {};
   const today = getTodayDateKey();
-  data[today] = (data[today] || 0) + solvedCount;
+  data[today] = (Number(data[today]) || 0) + solvedCount;
   // Keep last 45 days only
   const keys = Object.keys(data).sort();
   if (keys.length > 45) {
     keys.slice(0, keys.length - 45).forEach((k) => delete data[k]);
   }
-  try { localStorage.setItem(key, JSON.stringify(data)); } catch (_) {}
+  if (typeof cbtCloudSyncSave === "function") {
+    cbtCloudSyncSave({ daily: data }, true);
+  }
 }
 
 function getDailyPracticeStats() {
   if (!currentUser) return { todaySolved: 0, streak: 0 };
-  const key = `cbt_daily_${currentUser.id}`;
-  let data = {};
-  try { data = JSON.parse(localStorage.getItem(key) || "{}"); } catch (_) { data = {}; }
+  const syncData = typeof cbtCloudSyncGet === "function" ? cbtCloudSyncGet() : null;
+  const data = syncData && syncData.daily && typeof syncData.daily === "object" ? syncData.daily : {};
   const todayKey = getTodayDateKey();
-  const todaySolved = data[todayKey] || 0;
+  const todaySolved = Number(data[todayKey]) || 0;
 
   let streak = 0;
   const d = new Date();
@@ -310,7 +310,7 @@ function renderPyqAdminLauncherHtml() {
 
 function hydrateAllTestsPyqSections() {
   if (!currentUser) return;
-  loadPyqIndex(false).then(() => {
+  Promise.all([loadPyqIndex(false), typeof cbtCloudSyncLoad === "function" ? cbtCloudSyncLoad(false) : Promise.resolve()]).then(() => {
     if (activeTab !== "history" || historyFolder || historySubjectId || pyqViewActive) return;
     const fullBox = document.getElementById("alltests-pyq-full-slot");
     const subBox = document.getElementById("alltests-pyq-subjects-slot");
