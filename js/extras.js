@@ -27,15 +27,16 @@ let cbtScLastFilename = "GapShap_Scorecard.png";
 ========================================================= */
 function cbtExLoadPrefs() {
   try {
-    // Purana saved font scale reset kar do taaki layout 100% normal rahe
     localStorage.removeItem(CBT_PREF_FONT_KEY);
     document.documentElement.style.removeProperty("--cbt-font-scale");
-
-    const savedTheme = localStorage.getItem(CBT_PREF_THEME_KEY);
-    if (savedTheme === "dark" || savedTheme === "light") {
-      cbtExTheme = savedTheme;
-    }
   } catch (_) {}
+
+  if (typeof cbtCloudSyncGet === "function" && currentUser) {
+    const cloudTheme = (cbtCloudSyncGet() || {}).theme;
+    if (cloudTheme === "dark" || cloudTheme === "light") {
+      cbtExTheme = cloudTheme;
+    }
+  }
   cbtExApplyTheme(cbtExTheme, false);
 }
 
@@ -46,8 +47,8 @@ function cbtExApplyTheme(mode, persist = true) {
   if (metaTheme) {
     metaTheme.setAttribute("content", cbtExTheme === "dark" ? "#090d16" : "#0b1120");
   }
-  if (persist) {
-    try { localStorage.setItem(CBT_PREF_THEME_KEY, cbtExTheme); } catch (_) {}
+  if (persist && typeof cbtCloudSyncSave === "function" && currentUser) {
+    cbtCloudSyncSave({ theme: cbtExTheme }, true);
   }
   const btn = document.getElementById("btn-cbt-theme");
   if (btn) {
@@ -648,10 +649,10 @@ function cbtRenderBlitzLauncherHtml() {
     <div class="card cbt-blitz-card" style="background:linear-gradient(135deg,#0f172a,#1e1b4b);border-color:#4338ca;color:#fff;padding:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div style="min-width:0;flex:1;">
-          <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 10 Random Qs</span>
-          <h3 style="color:#fff;font-size:15.5px;margin-top:6px;">Daily 10-Q Blitz</h3>
+          <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 6 New + 4 Repeat</span>
+          <h3 style="color:#fff;font-size:15.5px;margin-top:6px;">Smart 10-Q Blitz</h3>
           <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-            Sirf tumhare attempted PYQ chapters aur tests se 10 fast random questions — seedha daily streak credit!
+            Attempted chapters se 6 naye + 4 weak/repeat sawal — 100% Cloud Synced!
           </div>
         </div>
         <button type="button" class="btn btn-sm btn-warn" onclick="cbtStartDailyBlitz()" style="flex-shrink:0;">
@@ -692,17 +693,29 @@ function cbtInjectBlitzLauncherIfNeeded() {
   }
 }
 
+function cbtShuffleCopy(arr) {
+  const a = Array.isArray(arr) ? arr.slice() : [];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 function cbtCollectLocalBlitzPool() {
   if (!currentUser) return [];
   const seen = new Set();
   const pool = [];
-  const pushQ = (q, tag) => {
+  const pushQ = (q, tag, qKey, chapKey, isExamWrong) => {
     if (!q || !q.text || !q.options || !["A", "B", "C", "D"].includes(q.correct)) return;
     const sig = String(q.text).trim().toLowerCase().slice(0, 90);
     if (!sig || seen.has(sig)) return;
     seen.add(sig);
     pool.push({
       id: q.id || uid("bz"),
+      qKey: qKey || `bz_${sig.slice(0, 32)}`,
+      chapKey: chapKey || "mix",
+      isExamWrong: Boolean(isExamWrong),
       text: q.text,
       options: q.options,
       correct: q.correct,
@@ -725,19 +738,32 @@ function cbtCollectLocalBlitzPool() {
       const lbl = isFull
         ? `🎯 ${attDoc.examType || (meta && meta.examType) || "Full Mock"}`
         : `📚 ${attDoc.subject || (meta && meta.subject) || "PYQ"}`;
-      qs.forEach((q) => pushQ(q, lbl));
+      const ansMap = (attDoc.lastAttempt && attDoc.lastAttempt.answers) || {};
+      const chapKey = `pyq_${attDoc.pyqId}`;
+      qs.forEach((q) => {
+        const ch = ansMap[q.id];
+        const isWrong = Boolean(ch && ch !== q.correct);
+        pushQ(q, lbl, `pyq_${attDoc.pyqId}_${q.id}`, chapKey, isWrong);
+      });
     });
   }
 
-  // 2. STRICTLY ATTEMPTED Group / Admin Tests ONLY (excludes unattempted & own authored sets; excludes Personal Self-Quiz)
+  // 2. STRICTLY ATTEMPTED Group / Admin Tests ONLY (excludes unattempted, own authored sets & Personal Self-Quiz)
   if (typeof db !== "undefined" && Array.isArray(db.subjects) && typeof hasSubmittedStatus === "function" && typeof getEligibleSetsForUser === "function") {
     db.subjects.forEach((sub) => {
       if (!sub || sub.status === "draft") return;
       if (!hasSubmittedStatus(sub.id, currentUser.id)) return;
+      const att = typeof getAttempt === "function" ? getAttempt(sub.id, currentUser.id) : null;
+      const ansMap = (att && att.answers) || {};
       const sets = getEligibleSetsForUser(sub.id, currentUser.id);
+      const chapKey = `grp_${sub.id}`;
       sets.forEach(({ set }) => {
         if (!set || !Array.isArray(set.questions)) return;
-        set.questions.forEach((q) => pushQ(q, `👥 ${sub.title}`));
+        set.questions.forEach((q) => {
+          const ch = ansMap[q.id];
+          const isWrong = Boolean(ch && ch !== q.correct);
+          pushQ(q, `👥 ${sub.title}`, `grp_${sub.id}_${q.id}`, chapKey, isWrong);
+        });
       });
     });
   }
@@ -745,20 +771,127 @@ function cbtCollectLocalBlitzPool() {
   return pool;
 }
 
+function cbtPickSmartBlitzQuestions(pool, blitzState) {
+  if (!Array.isArray(pool) || !pool.length) return [];
+  const targetTotal = Math.min(10, pool.length);
+  const targetNew = Math.min(6, targetTotal);
+  const targetRepeat = targetTotal - targetNew;
+
+  const sessionNo = (blitzState && Number(blitzState.sessionNo)) || 0;
+  const history = (blitzState && blitzState.history && typeof blitzState.history === "object") ? blitzState.history : {};
+
+  const uniqueChaps = new Set(pool.map((q) => q.chapKey)).size;
+  const chapCap = uniqueChaps >= 6 ? 2 : uniqueChaps >= 4 ? 3 : 10;
+
+  const isOnCooldown = (q) => {
+    const h = history[q.qKey];
+    if (!h || !h.lastSession) return false;
+    return sessionNo - Number(h.lastSession) < 2;
+  };
+
+  const unseen = [];
+  const weakReady = [];
+  const repeatReady = [];
+  const cooldownList = [];
+
+  pool.forEach((q) => {
+    const h = history[q.qKey];
+    const seenCnt = (h && Number(h.count)) || 0;
+    const wrongCnt = (h && Number(h.wrong)) || 0;
+    const onCool = isOnCooldown(q);
+
+    if (seenCnt === 0) {
+      unseen.push(q);
+      if (q.isExamWrong) weakReady.push({ q, score: 1, lastSession: 0 });
+    } else if (onCool) {
+      cooldownList.push({ q, lastSession: Number(h.lastSession) || 0, wrongCnt });
+    } else if (wrongCnt > 0 || q.isExamWrong) {
+      weakReady.push({ q, score: wrongCnt * 3 + (q.isExamWrong ? 1 : 0), lastSession: Number(h.lastSession) || 0 });
+    } else {
+      repeatReady.push({ q, lastSession: Number(h.lastSession) || 0, seenCnt });
+    }
+  });
+
+  // Sort weak (most wrong first, then oldest seen) and repeat (oldest seen first)
+  weakReady.sort((a, b) => (b.score - a.score) || (a.lastSession - b.lastSession) || (Math.random() - 0.5));
+  repeatReady.sort((a, b) => (a.lastSession - b.lastSession) || (a.seenCnt - b.seenCnt) || (Math.random() - 0.5));
+  cooldownList.sort((a, b) => (a.lastSession - b.lastSession) || (b.wrongCnt - a.wrongCnt));
+
+  const picked = [];
+  const pickedKeys = new Set();
+  const pickedByChap = {};
+
+  const tryPickFrom = (list, needCount, badgeKind, enforceCap) => {
+    let added = 0;
+    for (let i = 0; i < list.length && added < needCount && picked.length < targetTotal; i++) {
+      const q = list[i].q || list[i];
+      if (!q || pickedKeys.has(q.qKey)) continue;
+      if (enforceCap && (pickedByChap[q.chapKey] || 0) >= chapCap) continue;
+      pickedKeys.add(q.qKey);
+      pickedByChap[q.chapKey] = (pickedByChap[q.chapKey] || 0) + 1;
+      picked.push({ ...q, blitzKind: badgeKind });
+      added++;
+    }
+    return added;
+  };
+
+  // Step 1: Fill 4 Smart Repeat slots (Weak first -> Older Seen Repeat)
+  let repGot = 0;
+  repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", true);
+  repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", true);
+
+  // Step 2: Fill 6 New slots from unseen (shuffled for freshness across chapters)
+  const unseenShuffled = cbtShuffleCopy(unseen);
+  let newGot = tryPickFrom(unseenShuffled, targetNew, "new", true);
+  if (newGot < targetNew) {
+    newGot += tryPickFrom(unseenShuffled, targetNew - newGot, "new", false);
+  }
+
+  // Step 3: Backfill remaining slots RESPECTING chapter cap first, then relaxing only if pool requires it
+  if (picked.length < targetTotal) {
+    tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", true);
+  }
+  if (picked.length < targetTotal) {
+    tryPickFrom(weakReady, targetTotal - picked.length, "weak", false);
+  }
+  if (picked.length < targetTotal) {
+    tryPickFrom(repeatReady, targetTotal - picked.length, "repeat", false);
+  }
+  if (picked.length < targetTotal) {
+    tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", false);
+  }
+  if (picked.length < targetTotal) {
+    tryPickFrom(cooldownList, targetTotal - picked.length, "repeat", true);
+  }
+  if (picked.length < targetTotal) {
+    tryPickFrom(cooldownList, targetTotal - picked.length, "repeat", false);
+  }
+
+  return cbtShuffleCopy(picked);
+}
+
 async function cbtStartDailyBlitz() {
   if (!currentUser) return;
   if (typeof haptic === "function") haptic(14);
 
-  // Ensure attempted PYQ index & attempted test banks are loaded (NEVER fetches unattempted chapters!)
-  const needPyqIdx = typeof loadPyqIndex === "function" && (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
   let attemptedPyqIds = [];
   let attemptedGroupSubs = [];
+  let blitzState = { sessionNo: 0, history: {}, chapCounts: {} };
 
-  setLoading(true, "⚡ Tumhare attempted chapters load ho rahe hain...");
+  setLoading(true, "⚡ Smart 10-Q Blitz (6 New + 4 Repeat) ready ho raha hai...");
   try {
-    if (needPyqIdx) {
-      await loadPyqIndex(false);
+    const initTasks = [];
+    if (typeof cbtCloudSyncLoad === "function") initTasks.push(cbtCloudSyncLoad(false));
+    if (typeof loadPyqIndex === "function" && (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id)) {
+      initTasks.push(loadPyqIndex(false));
     }
+    if (initTasks.length) await Promise.all(initTasks);
+
+    if (typeof cbtCloudSyncGet === "function") {
+      const sd = cbtCloudSyncGet();
+      if (sd && sd.blitz) blitzState = sd.blitz;
+    }
+    const chapCounts = (blitzState && blitzState.chapCounts) || {};
 
     if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts) {
       attemptedPyqIds = Object.values(pyqIndexCache.attempts)
@@ -775,26 +908,39 @@ async function cbtStartDailyBlitz() {
       return;
     }
 
-    // Fetch missing banks ONLY from user's attempted PYQ chapters (up to 6 random attempted ones per session)
+    // Smart Chapter Loading: prioritize least-played attempted PYQ chapters first (up to 8)
     if (attemptedPyqIds.length && typeof fetchPyqQuestions === "function") {
       const missingPyqs = attemptedPyqIds
         .filter((pid) => !(typeof pyqBankCache !== "undefined" && Array.isArray(pyqBankCache[pid]) && pyqBankCache[pid].length))
-        .sort(() => Math.random() - 0.5)
-        .slice(0, 6);
+        .sort((a, b) => ((chapCounts[`pyq_${a}`] || 0) - (chapCounts[`pyq_${b}`] || 0)) || (Math.random() - 0.5))
+        .slice(0, 8);
       if (missingPyqs.length) {
         await Promise.all(missingPyqs.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])));
       }
     }
 
-    // Fetch missing sets ONLY from user's attempted Group/Admin tests (up to 4)
+    // Smart Group Loading: prioritize least-played attempted Group/Admin tests (up to 6) + load their attempt answers for weak detection
     if (attemptedGroupSubs.length && typeof getEligibleAuthorIdsForUser === "function") {
-      const missingSetFetches = [];
-      attemptedGroupSubs.slice(-4).forEach((sub) => {
+      const sortedGroupSubs = attemptedGroupSubs
+        .slice()
+        .sort((a, b) => ((chapCounts[`grp_${a.id}`] || 0) - (chapCounts[`grp_${b.id}`] || 0)) || (Math.random() - 0.5))
+        .slice(0, 6);
+
+      const missingFetches = [];
+      sortedGroupSubs.forEach((sub) => {
+        const attKey = `${sub.id}_${currentUser.id}`;
+        if (!db.attempts[attKey]) {
+          missingFetches.push(
+            fs.collection("attempts").doc(attKey).get().then((d) => {
+              if (d.exists) db.attempts[attKey] = d.data();
+            }).catch(() => {})
+          );
+        }
         const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
         authorIds.forEach((aid) => {
           const sKey = `${sub.id}_${aid}`;
           if (!db.sets[sKey]) {
-            missingSetFetches.push(
+            missingFetches.push(
               fs.collection("sets").doc(sKey).get().then((sd) => {
                 if (sd.exists) db.sets[sKey] = sd.data();
               }).catch(() => {})
@@ -802,7 +948,7 @@ async function cbtStartDailyBlitz() {
           }
         });
       });
-      if (missingSetFetches.length) await Promise.all(missingSetFetches);
+      if (missingFetches.length) await Promise.all(missingFetches);
     }
   } finally {
     setLoading(false);
@@ -814,11 +960,9 @@ async function cbtStartDailyBlitz() {
     return;
   }
 
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  const picked = pool.slice(0, 10);
+  const picked = cbtPickSmartBlitzQuestions(pool, blitzState);
+  const newCnt = picked.filter((q) => q.blitzKind === "new").length;
+  const repCnt = picked.length - newCnt;
 
   if (typeof stopAllTimers === "function") stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
@@ -834,7 +978,7 @@ async function cbtStartDailyBlitz() {
     durationSec: 360,
     finished: false,
     result: null,
-    sourceLabel: "Attempted Chapters & Tests Mix"
+    sourceLabel: `Smart Mix (${newCnt} New + ${repCnt} Repeat)`
   };
 
   if (typeof cbtNavRecord === "function") {
@@ -939,6 +1083,38 @@ function cbtFinishDailyBlitz(isAuto = false) {
 
   cbtBlitzRun.finished = true;
   cbtBlitzRun.result = { totalQ, attempted, correct, wrong, skipped, percent, accuracy, timeSec };
+
+  // Save Smart Blitz session history to Firebase Cloud Sync (1 single write)
+  if (typeof cbtCloudSyncGet === "function" && typeof cbtCloudSyncSave === "function") {
+    const syncObj = cbtCloudSyncGet();
+    const prevB = (syncObj && syncObj.blitz) || { sessionNo: 0, history: {}, chapCounts: {} };
+    const nextSessionNo = (Number(prevB.sessionNo) || 0) + 1;
+    const nextHist = { ...(prevB.history || {}) };
+    const nextChaps = { ...(prevB.chapCounts || {}) };
+    const nowMs = Date.now();
+
+    cbtBlitzRun.questions.forEach((q) => {
+      const ch = cbtBlitzRun.answers[q.id];
+      const prevH = nextHist[q.qKey] || { count: 0, wrong: 0, lastSession: 0, lastAt: 0 };
+      let nextWrong = Number(prevH.wrong) || 0;
+      if (ch && ch !== q.correct) nextWrong++;
+      else if (ch && ch === q.correct && nextWrong > 0) nextWrong--;
+
+      nextHist[q.qKey] = {
+        count: (Number(prevH.count) || 0) + 1,
+        wrong: nextWrong,
+        lastSession: nextSessionNo,
+        lastAt: nowMs
+      };
+      if (q.chapKey) {
+        nextChaps[q.chapKey] = (Number(nextChaps[q.chapKey]) || 0) + 1;
+      }
+    });
+
+    cbtCloudSyncSave({
+      blitz: { sessionNo: nextSessionNo, history: nextHist, chapCounts: nextChaps }
+    }, true);
+  }
 
   if (typeof recordDailyPracticeProgress === "function" && attempted > 0) {
     recordDailyPracticeProgress(attempted);
@@ -1052,7 +1228,16 @@ function cbtRenderBlitzScreen() {
         <div class="card anim-in">
           <div class="q-topbar">
             <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
-            ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
+            <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+              ${
+                q.blitzKind === "weak"
+                  ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
+                  : q.blitzKind === "repeat"
+                  ? `<span class="badge cbt-blitz-badge-repeat">🔁 Repeat</span>`
+                  : `<span class="badge cbt-blitz-badge-new">🆕 New</span>`
+              }
+              ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
+            </div>
           </div>
           <div class="q-text">${esc(q.text)}</div>
           ${optsHtml}
@@ -1076,6 +1261,36 @@ function cbtRenderBlitzScreen() {
 ========================================================= */
 function cbtExBindHooks() {
   cbtExInjectTopbarControls();
+
+  // Route AI Paid Mode preference to Firebase Cloud Sync (clean localStorage!)
+  if (typeof window.cbtIsPaidAiMode === "function" && !window.cbtIsPaidAiMode.__cbtCloudSynced) {
+    window.cbtIsPaidAiMode = function () {
+      return Boolean(typeof cbtCloudSyncGet === "function" && currentUser && (cbtCloudSyncGet() || {}).paidAiMode);
+    };
+    window.cbtIsPaidAiMode.__cbtCloudSynced = true;
+  }
+  if (typeof window.cbtSetPaidAiMode === "function" && !window.cbtSetPaidAiMode.__cbtCloudSynced) {
+    const origSetPaid = window.cbtSetPaidAiMode;
+    window.cbtSetPaidAiMode = function (enabled) {
+      const on = Boolean(enabled);
+      if (typeof cbtCloudSyncSave === "function" && currentUser) {
+        cbtCloudSyncSave({ paidAiMode: on }, true);
+      }
+      if (typeof origSetPaid === "function") {
+        // Reset model caches cleanly without polluting localStorage
+        try {
+          if (typeof aiLiveModelsCache !== "undefined") aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+          if (typeof aiLiveModelsByKey !== "undefined") aiLiveModelsByKey = {};
+          if (typeof aiKeyModelSupport !== "undefined") aiKeyModelSupport = {};
+          if (typeof aiLastGoodMainModel !== "undefined") aiLastGoodMainModel = "";
+          if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+          if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
+          if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
+        } catch (_) {}
+      }
+    };
+    window.cbtSetPaidAiMode.__cbtCloudSynced = true;
+  }
 
   // Scorecard button hooks
   if (typeof window.renderHistoryReview === "function" && !window.renderHistoryReview.__cbtExWrapped) {
@@ -1143,15 +1358,54 @@ function cbtExBindHooks() {
     window.closeModal.__cbtBlitzWrapped = true;
   }
 
-  // Stop Blitz timer cleanly on tab switch or global timer stop
+  // Stop Blitz & Direct Testbook Practice cleanly on tab switch or global timer stop
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
     window.stopAllTimers = function (...args) {
       cbtStopBlitzMode();
+      cbtTbActive = false;
       return orig.apply(this, args);
     };
     window.stopAllTimers.__cbtExWrapped = true;
   }
+
+  // Rename "Palette" -> "▦ All Qs" cleanly on active exam screens (NO horizontal strip in exams!)
+  ["renderExamScreen", "renderPyqExamScreen", "renderPersonalExamScreen"].forEach((fnName) => {
+    if (typeof window[fnName] === "function" && !window[fnName].__cbtPalRenamed) {
+      const orig = window[fnName];
+      window[fnName] = function (...args) {
+        const res = orig.apply(this, args);
+        cbtExRenamePaletteButtons();
+        return res;
+      };
+      window[fnName].__cbtPalRenamed = true;
+    }
+  });
+
+  // Bind Direct-Tap Testbook Experience onto attempted PYQ Subject & Full Mock cards
+  if (typeof window.renderPyqSubjectChapterList === "function" && !window.renderPyqSubjectChapterList.__cbtTbWrapped) {
+    const orig = window.renderPyqSubjectChapterList;
+    window.renderPyqSubjectChapterList = function (...args) {
+      cbtTbActive = false;
+      const res = orig.apply(this, args);
+      cbtTbBindAttemptedPyqCards();
+      return res;
+    };
+    window.renderPyqSubjectChapterList.__cbtTbWrapped = true;
+  }
+
+  if (typeof window.renderPyqFullMocksList === "function" && !window.renderPyqFullMocksList.__cbtTbWrapped) {
+    const orig = window.renderPyqFullMocksList;
+    window.renderPyqFullMocksList = function (...args) {
+      cbtTbActive = false;
+      const res = orig.apply(this, args);
+      cbtTbBindAttemptedPyqCards();
+      return res;
+    };
+    window.renderPyqFullMocksList.__cbtTbWrapped = true;
+  }
+
+  cbtExInitSmartSwipe();
 }
 
 // Capture-phase Back-Button Protection for Daily 10-Q Blitz (Synced with app.js router)
@@ -1209,6 +1463,633 @@ window.addEventListener(
     }
     cbtStopBlitzMode();
     setExamChrome(false);
+  },
+  true
+);
+
+
+/* =========================================================
+   6. CLEAN "▦ All Qs" LABEL (NO HORIZONTAL STRIP IN LIVE EXAM)
+========================================================= */
+function cbtExRenamePaletteButtons() {
+  const btns = document.querySelectorAll("#main-view .exam-right-controls .btn-glass");
+  btns.forEach((b) => {
+    if (b.textContent.trim() === "Palette") {
+      b.textContent = "▦ All Qs";
+      b.title = "Sabhi Questions ka Number Map Kholo";
+    }
+  });
+}
+
+/* =========================================================
+   7. DIRECT-TAP TESTBOOK-STYLE EXPERIENCE (ATTEMPTED PYQ CARDS)
+   - Tap directly on any completed PYQ Chapter / Full Mock card
+   - Top horizontal ROUND numbers: Right = Green, Wrong = Red, Skip = Normal
+   - All 4 options start BLANK -> 1 tap shows Right/Wrong + Short Line
+   - 0% impact on official exam score, attempts, or My Stats
+========================================================= */
+let cbtTbActive = false;
+let cbtTbState = {
+  pyqId: "",
+  title: "",
+  backType: "chapter", // 'chapter' | 'full'
+  backKey: "",
+  items: [],
+  idx: 0,
+  localPicks: {} // qId -> 'A'|'B'|'C'|'D' (local only, never saved to cloud)
+};
+
+function cbtTbScrollChipIntoView(barEl) {
+  if (!barEl) return;
+  const activeChip = barEl.querySelector(".cbt-qchip.is-current");
+  if (!activeChip) return;
+  const targetLeft = activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2;
+  barEl.scrollLeft = Math.max(0, targetLeft);
+}
+
+let cbtDeskDragState = { el: null, startX: 0, startScroll: 0, didDrag: false, globalBound: false };
+
+function cbtTbBindDesktopStripScroll(barEl) {
+  if (!barEl || barEl.__cbtDeskScrollBound) return;
+  barEl.__cbtDeskScrollBound = true;
+
+  // Bind global mousemove/mouseup once (zero listener leaks across renders)
+  if (!cbtDeskDragState.globalBound) {
+    cbtDeskDragState.globalBound = true;
+    window.addEventListener("mousemove", (ev) => {
+      const el = cbtDeskDragState.el;
+      if (!el) return;
+      const dx = ev.clientX - cbtDeskDragState.startX;
+      if (Math.abs(dx) > 5) cbtDeskDragState.didDrag = true;
+      el.scrollLeft = cbtDeskDragState.startScroll - dx;
+    });
+    window.addEventListener("mouseup", () => {
+      const el = cbtDeskDragState.el;
+      if (!el) return;
+      el.classList.remove("is-dragging");
+      cbtDeskDragState.el = null;
+      if (cbtDeskDragState.didDrag) {
+        setTimeout(() => { cbtDeskDragState.didDrag = false; }, 0);
+      }
+    });
+  }
+
+  // 1. Mouse wheel vertical scroll -> smooth horizontal scroll on PC
+  barEl.addEventListener(
+    "wheel",
+    (ev) => {
+      if (barEl.scrollWidth <= barEl.clientWidth) return;
+      if (Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) && ev.deltaY !== 0) {
+        ev.preventDefault();
+        barEl.scrollLeft += ev.deltaY;
+      }
+    },
+    { passive: false }
+  );
+
+  // 2. Mouse click-and-drag horizontal scroll on PC (with click protection)
+  barEl.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0 || barEl.scrollWidth <= barEl.clientWidth) return;
+    cbtDeskDragState.el = barEl;
+    cbtDeskDragState.didDrag = false;
+    cbtDeskDragState.startX = ev.clientX;
+    cbtDeskDragState.startScroll = barEl.scrollLeft;
+    barEl.classList.add("is-dragging");
+  });
+
+  barEl.addEventListener(
+    "click",
+    (ev) => {
+      if (cbtDeskDragState.didDrag) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cbtDeskDragState.didDrag = false;
+      }
+    },
+    true
+  );
+}
+
+function cbtTbBindAttemptedPyqCards() {
+  const view = document.getElementById("main-view");
+  if (!view) return;
+
+  const cards = view.querySelectorAll(".card.perf-card");
+  cards.forEach((card) => {
+    if (card.__cbtTbBound) return;
+    const analysisBtn = card.querySelector('button[onclick^="openPyqReview("]');
+    if (!analysisBtn) return;
+
+    const m = String(analysisBtn.getAttribute("onclick") || "").match(/openPyqReview\('([^']+)'\)/);
+    if (!m || !m[1]) return;
+    const pyqId = m[1];
+
+    card.__cbtTbBound = true;
+    card.classList.add("cbt-tb-tap-card");
+    card.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest("button, a, input, select, textarea")) {
+        return;
+      }
+      cbtOpenPyqDirectPractice(pyqId);
+    });
+  });
+}
+
+async function cbtOpenPyqDirectPractice(pyqId) {
+  if (!currentUser || !pyqId) return;
+  if (typeof haptic === "function") haptic(12);
+
+  setLoading(true, "Loading questions...");
+  try {
+    if (typeof loadPyqIndex === "function") await loadPyqIndex(false);
+    const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pyqId);
+    const attDoc = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts[pyqId];
+    if (!meta || !attDoc || !attDoc.lastAttempt) {
+      showToast("Pehle is chapter ka exam attempt karo.", "warn");
+      return;
+    }
+
+    const rawQs = typeof fetchPyqQuestions === "function" ? await fetchPyqQuestions(pyqId, false) : [];
+    const questions =
+      typeof getOrderedPyqQuestions === "function"
+        ? getOrderedPyqQuestions(meta, rawQs)
+        : rawQs;
+
+    if (!questions.length) {
+      showToast("Questions load nahi ho paye.", "warn");
+      return;
+    }
+
+    const answers = attDoc.lastAttempt.answers || {};
+    const marked = attDoc.lastAttempt.marked || {};
+
+    const items = questions.map((q, idx) => {
+      const origChosen = answers[q.id] || null;
+      const origStatus = !origChosen ? "skipped" : origChosen === q.correct ? "right" : "wrong";
+      return {
+        qNum: idx + 1,
+        q,
+        origStatus,
+        isStar: Boolean(marked[q.id]),
+        metaLabel: q.section || q.examTag || ""
+      };
+    });
+
+    cbtTbActive = true;
+    cbtTbState = {
+      pyqId,
+      title: meta.title || "Practice",
+      backType: meta.type === "full" ? "full" : "chapter",
+      backKey: meta.type === "full" ? (typeof pyqCurrentFullFilter !== "undefined" ? pyqCurrentFullFilter : meta.examType || "all") : (meta.subject || (typeof pyqCurrentSubject !== "undefined" ? pyqCurrentSubject : "")),
+      items,
+      idx: 0,
+      localPicks: {}
+    };
+
+    try {
+      window.history.pushState({ cbtTbDirect: true, pyqId }, "", `#tb_${pyqId}`);
+    } catch (_) {}
+
+    window.scrollTo({ top: 0, behavior: "instant" });
+    cbtTbRenderDirectScreen();
+  } catch (err) {
+    console.error(err);
+    showToast("Load karne me dikkat aayi.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
+
+function cbtClosePyqDirectPractice(fromPopstate = false) {
+  if (!cbtTbActive) return;
+  const backType = cbtTbState.backType;
+  const backKey = cbtTbState.backKey;
+  cbtTbActive = false;
+
+  if (!fromPopstate && window.history.state && window.history.state.cbtTbDirect) {
+    try {
+      if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
+      window.history.back();
+    } catch (_) {}
+  }
+
+  window.scrollTo({ top: 0, behavior: "instant" });
+  if (backType === "full" && typeof renderPyqFullMocksList === "function") {
+    if (typeof pyqViewActive !== "undefined") pyqViewActive = true;
+    if (typeof pyqCurrentFullFilter !== "undefined" && backKey) pyqCurrentFullFilter = backKey;
+    renderPyqFullMocksList();
+  } else if (typeof renderPyqSubjectChapterList === "function") {
+    if (typeof pyqViewActive !== "undefined") pyqViewActive = true;
+    if (typeof pyqCurrentSubject !== "undefined" && backKey) pyqCurrentSubject = backKey;
+    renderPyqSubjectChapterList();
+  } else if (typeof switchTab === "function") {
+    switchTab("history");
+  }
+}
+
+function cbtTbJumpTo(idx) {
+  if (!cbtTbActive || !cbtTbState.items.length) return;
+  if (idx < 0 || idx >= cbtTbState.items.length) return;
+  if (typeof haptic === "function") haptic(8);
+  cbtTbState.idx = idx;
+  cbtTbRenderDirectScreen();
+}
+
+function cbtTbPrev() {
+  if (!cbtTbActive || cbtTbState.idx <= 0) return;
+  cbtTbState.idx--;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtTbRenderDirectScreen();
+}
+
+function cbtTbNext() {
+  if (!cbtTbActive || cbtTbState.idx >= cbtTbState.items.length - 1) return;
+  cbtTbState.idx++;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtTbRenderDirectScreen();
+}
+
+function cbtTbPickOption(qId, opt) {
+  if (!cbtTbActive || !qId) return;
+  if (cbtTbState.localPicks[qId]) return;
+  if (typeof haptic === "function") haptic(12);
+  cbtTbState.localPicks[qId] = opt;
+  cbtTbRenderDirectScreen();
+}
+
+function cbtTbRenderDirectScreen() {
+  if (!cbtTbActive || !cbtTbState.items.length) return;
+  const view = document.getElementById("main-view");
+  if (!view) return;
+
+  const item = cbtTbState.items[cbtTbState.idx] || cbtTbState.items[0];
+  const q = item.q;
+  const total = cbtTbState.items.length;
+  const picked = cbtTbState.localPicks[q.id] || null;
+  const isFirst = cbtTbState.idx === 0;
+  const isLast = cbtTbState.idx === total - 1;
+
+  // Horizontal scrollable ROUND question numbers: Green = Right, Red = Wrong, Normal = Skip
+  const stripHtml = cbtTbState.items
+    .map((it, i) => {
+      const cls = it.origStatus === "right" ? "st-right" : it.origStatus === "wrong" ? "st-wrong" : "";
+      const cur = i === cbtTbState.idx ? "is-current" : "";
+      return `<button type="button" class="cbt-qchip ${cls} ${cur}" onclick="cbtTbJumpTo(${i})">${it.qNum}</button>`;
+    })
+    .join("");
+
+  const recPill =
+    item.origStatus === "right"
+      ? `<span class="cbt-tb-record-pill rec-right">✓ Exam: Right</span>`
+      : item.origStatus === "wrong"
+      ? `<span class="cbt-tb-record-pill rec-wrong">✕ Exam: Wrong</span>`
+      : `<span class="cbt-tb-record-pill rec-skip">⏭ Exam: Skip</span>`;
+
+  const optsHtml = ["A", "B", "C", "D"]
+    .map((k) => {
+      let cls = "option-btn";
+      if (picked) {
+        if (k === q.correct) cls += " opt-correct";
+        else if (k === picked && picked !== q.correct) cls += " opt-wrong";
+      }
+      return `<button type="button" class="${cls}" onclick="cbtTbPickOption('${q.id}', '${k}')">
+        <span class="opt-key">${k}</span>
+        <span class="opt-text">${esc(q.options[k])}</span>
+      </button>`;
+    })
+    .join("");
+
+  const expText = q.explanation ? String(q.explanation).trim() : "";
+  const feedbackHtml = picked && expText
+    ? `<div class="exp-box" style="margin-top:10px;"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    : "";
+
+  view.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
+      <div style="min-width:0;flex:1;text-align:center;font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        ${esc(cbtTbState.title)}
+      </div>
+      <span class="q-num-badge" style="flex-shrink:0;">Q ${item.qNum}/${total}</span>
+    </div>
+
+    <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+
+    <div class="card" style="padding:15px;">
+      <div class="card-header" style="margin-bottom:10px;align-items:center;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="q-num-badge">Q${item.qNum}</span>
+          ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
+          ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
+        </div>
+        ${recPill}
+      </div>
+
+      <div class="q-text" style="font-size:15.5px;margin-bottom:12px;">${esc(q.text)}</div>
+      ${optsHtml}
+      ${feedbackHtml}
+
+      <div class="btn-row" style="margin-top:12px;">
+        <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
+        <button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtTbNext()">Next &rarr;</button>
+      </div>
+    </div>`;
+
+  const tbStripEl = document.getElementById("cbt-tb-strip");
+  cbtTbScrollChipIntoView(tbStripEl);
+  cbtTbBindDesktopStripScroll(tbStripEl);
+}
+
+/* =========================================================
+   8. UNIVERSAL SMOOTH LEFT / RIGHT QUESTION SLIDER (ALL 7 EXAM MODES)
+   - Live Exam (runner & filtered), PYQ Exam (runner & filtered),
+     Personal Self-Quiz (runner & filtered), Daily 10-Q Blitz,
+     Direct-Tap Testbook Practice, Mistake Vault Revision Quiz,
+     and Flashcard Flip Mode!
+   - Smooth 60fps GPU drag-follow (translate3d) + directional slide-in
+   - Strict vertical-scroll & horizontal-strip guard (zero false triggers)
+========================================================= */
+let cbtSwipeState = {
+  active: false,
+  horizontalLocked: false,
+  verticalLocked: false,
+  startX: 0,
+  startY: 0,
+  lastDx: 0,
+  startTime: 0,
+  target: null
+};
+
+function cbtGetActiveSliderTarget() {
+  const mainView = document.getElementById("main-view");
+  if (!mainView) return null;
+
+  // 1. Daily 10-Q Blitz
+  if (cbtBlitzActive && cbtBlitzRun && !cbtBlitzRun.finished) {
+    const total = cbtBlitzRun.questions.length;
+    return {
+      cardEl: mainView.querySelector(".exam-body > .card"),
+      canPrev: cbtBlitzRun.qIdx > 0,
+      canNext: cbtBlitzRun.qIdx < total - 1,
+      goPrev: () => cbtBlitzPrev(),
+      goNext: () => cbtBlitzNext()
+    };
+  }
+
+  // 2. Live Group / Admin Exam
+  if (typeof examSubjectId !== "undefined" && examSubjectId && typeof examScreenMode !== "undefined" && (examScreenMode === "runner" || examScreenMode === "filtered")) {
+    const isFilt = examScreenMode === "filtered";
+    let canPrev = true;
+    let canNext = true;
+    if (isFilt) {
+      canPrev = typeof filteredIdx === "number" && filteredIdx > 0;
+      canNext = typeof filteredQueue !== "undefined" && filteredIdx < filteredQueue.length - 1;
+    } else if (typeof getEligibleSetsForUser === "function" && currentUser) {
+      const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+      const fIdx = sets.findIndex((x) => x.user.id === examAuthorId);
+      const curLen = fIdx >= 0 ? sets[fIdx].set.questions.length : 0;
+      canPrev = !(fIdx <= 0 && examQIndex <= 0);
+      canNext = !(fIdx === sets.length - 1 && examQIndex >= curLen - 1);
+    }
+    return {
+      cardEl: mainView.querySelector(".exam-body > .card"),
+      canPrev,
+      canNext,
+      goPrev: () => (isFilt ? (typeof prevReviewQ === "function" && prevReviewQ()) : (typeof prevExamQ === "function" && prevExamQ())),
+      goNext: () => (isFilt ? (typeof nextReviewQ === "function" && nextReviewQ()) : (typeof nextExamQ === "function" && nextExamQ()))
+    };
+  }
+
+  // 3. PYQ Chapter / Full Mock Exam
+  if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && (pyqRun.screenMode === "runner" || pyqRun.screenMode === "filtered")) {
+    const isFilt = pyqRun.screenMode === "filtered";
+    let canPrev = true;
+    let canNext = true;
+    if (isFilt) {
+      canPrev = pyqRun.filteredIdx > 0;
+      canNext = pyqRun.filteredIdx < pyqRun.filteredQueue.length - 1;
+    } else {
+      const curSec = pyqRun.sections && pyqRun.sections[pyqRun.activeSecIdx];
+      canPrev = !(pyqRun.activeSecIdx === 0 && pyqRun.qIdx === 0);
+      canNext = !(pyqRun.activeSecIdx === pyqRun.sections.length - 1 && curSec && pyqRun.qIdx >= curSec.questions.length - 1);
+    }
+    return {
+      cardEl: mainView.querySelector(".exam-body > .card"),
+      canPrev,
+      canNext,
+      goPrev: () => typeof pyqPrevQ === "function" && pyqPrevQ(),
+      goNext: () => typeof pyqNextQ === "function" && pyqNextQ()
+    };
+  }
+
+  // 4. Personal Self-Quiz Exam
+  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && (pqRun.screenMode === "runner" || pqRun.screenMode === "filtered")) {
+    const isFilt = pqRun.screenMode === "filtered";
+    const canPrev = isFilt ? pqRun.filteredIdx > 0 : pqRun.qIdx > 0;
+    const canNext = isFilt
+      ? pqRun.filteredIdx < pqRun.filteredQueue.length - 1
+      : pqRun.qIdx < pqActiveQuiz.questions.length - 1;
+    return {
+      cardEl: mainView.querySelector(".exam-body > .card"),
+      canPrev,
+      canNext,
+      goPrev: () => typeof pqPrevQ === "function" && pqPrevQ(),
+      goNext: () => typeof pqNextQ === "function" && pqNextQ()
+    };
+  }
+
+  // 5. Direct-Tap Testbook Practice
+  if (cbtTbActive && cbtTbState.items.length) {
+    return {
+      cardEl: mainView.querySelector(":scope > .card"),
+      canPrev: cbtTbState.idx > 0,
+      canNext: cbtTbState.idx < cbtTbState.items.length - 1,
+      goPrev: () => cbtTbPrev(),
+      goNext: () => cbtTbNext()
+    };
+  }
+
+  // 6 & 7. Mistake Vault Revision Quiz & Flashcard Flip Mode
+  if (typeof revQuizActive !== "undefined" && revQuizActive && typeof revQuizFinished !== "undefined" && !revQuizFinished && Array.isArray(revQuizItems) && revQuizItems.length) {
+    const isFlash = typeof revFlashMode !== "undefined" && revFlashMode;
+    return {
+      cardEl: mainView.querySelector(":scope > .card"),
+      canPrev: revQuizIdx > 0,
+      canNext: revQuizIdx < revQuizItems.length - 1,
+      goPrev: () => {
+        if (isFlash && typeof cbtFlashPrevCard === "function") cbtFlashPrevCard();
+        else if (typeof cbtRevQuizPrev === "function") cbtRevQuizPrev();
+      },
+      goNext: () => {
+        if (isFlash && typeof cbtFlashNextCard === "function") cbtFlashNextCard();
+        else if (typeof cbtRevQuizNext === "function") cbtRevQuizNext();
+      }
+    };
+  }
+
+  return null;
+}
+
+function cbtAnimateCardSlideIn(direction) {
+  requestAnimationFrame(() => {
+    const mainView = document.getElementById("main-view");
+    if (!mainView) return;
+    const card = mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card");
+    if (!card) return;
+    const cls = direction === "next" ? "cbt-slide-next" : "cbt-slide-prev";
+    card.classList.remove("cbt-slide-next", "cbt-slide-prev");
+    void card.offsetWidth;
+    card.classList.add(cls);
+  });
+}
+
+function cbtSpringBackCard(cardEl) {
+  if (!cardEl) return;
+  cardEl.classList.remove("cbt-swipe-dragging");
+  cardEl.classList.add("cbt-swipe-spring");
+  cardEl.style.transform = "";
+  setTimeout(() => {
+    if (cardEl) cardEl.classList.remove("cbt-swipe-spring");
+  }, 180);
+}
+
+function cbtExInitSmartSwipe() {
+  const mainView = document.getElementById("main-view");
+  if (!mainView || mainView.__cbtSwipeBound) return;
+  mainView.__cbtSwipeBound = true;
+
+  const ignoreSelector = ".cbt-qstrip-bar, .friend-strip, .quick-bar, .result-switcher, .stats-chart-wrap, .pyq-exam-chip-row, input, textarea, select";
+
+  mainView.addEventListener(
+    "touchstart",
+    (ev) => {
+      cbtSwipeState.active = false;
+      cbtSwipeState.horizontalLocked = false;
+      cbtSwipeState.verticalLocked = false;
+      cbtSwipeState.lastDx = 0;
+      cbtSwipeState.target = null;
+
+      if (!ev.touches || ev.touches.length !== 1) return;
+      if (cbtExIsTypingOrOverlayOpen()) return;
+      const el = ev.target;
+      if (el && el.closest && el.closest(ignoreSelector)) return;
+
+      const target = cbtGetActiveSliderTarget();
+      if (!target) return;
+
+      cbtSwipeState.active = true;
+      cbtSwipeState.startX = ev.touches[0].clientX;
+      cbtSwipeState.startY = ev.touches[0].clientY;
+      cbtSwipeState.startTime = Date.now();
+      cbtSwipeState.target = target;
+    },
+    { passive: true }
+  );
+
+  mainView.addEventListener(
+    "touchmove",
+    (ev) => {
+      if (!cbtSwipeState.active || cbtSwipeState.verticalLocked || !ev.touches || ev.touches.length !== 1) return;
+      const dx = ev.touches[0].clientX - cbtSwipeState.startX;
+      const dy = ev.touches[0].clientY - cbtSwipeState.startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+
+      if (!cbtSwipeState.horizontalLocked) {
+        if (absY > 14 && absY > absX) {
+          cbtSwipeState.verticalLocked = true;
+          return;
+        }
+        if (absX > 14 && absX > absY * 1.3) {
+          cbtSwipeState.horizontalLocked = true;
+        } else {
+          return;
+        }
+      }
+
+      cbtSwipeState.lastDx = dx;
+      const t = cbtSwipeState.target;
+      if (t && t.cardEl) {
+        const canMove = dx < 0 ? t.canNext : t.canPrev;
+        const factor = canMove ? 0.42 : 0.14;
+        const clamped = Math.max(-105, Math.min(105, Math.round(dx * factor)));
+        t.cardEl.classList.remove("cbt-swipe-spring");
+        t.cardEl.classList.add("cbt-swipe-dragging");
+        t.cardEl.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      }
+    },
+    { passive: true }
+  );
+
+  const handleSwipeEnd = (ev, cancelled = false) => {
+    if (!cbtSwipeState.active) return;
+    const t = cbtSwipeState.target;
+    const wasHoriz = cbtSwipeState.horizontalLocked;
+    const dt = Date.now() - cbtSwipeState.startTime;
+    let dx = cbtSwipeState.lastDx;
+    let dy = 0;
+
+    if (!cancelled && ev && ev.changedTouches && ev.changedTouches.length === 1) {
+      dx = ev.changedTouches[0].clientX - cbtSwipeState.startX;
+      dy = ev.changedTouches[0].clientY - cbtSwipeState.startY;
+    }
+
+    cbtSwipeState.active = false;
+    cbtSwipeState.horizontalLocked = false;
+    cbtSwipeState.verticalLocked = false;
+    cbtSwipeState.target = null;
+
+    if (cancelled || !t) {
+      if (t && t.cardEl) cbtSpringBackCard(t.cardEl);
+      return;
+    }
+
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    const passedThreshold = (absX >= 55 && absX > absY * 1.3) || (absX >= 36 && dt < 240 && absX > absY * 1.35);
+
+    if (passedThreshold && dt < 700) {
+      const isLeftSwipe = dx < 0;
+      if (isLeftSwipe && t.canNext) {
+        if (t.cardEl) {
+          t.cardEl.classList.remove("cbt-swipe-dragging");
+          t.cardEl.style.transform = "";
+        }
+        if (typeof haptic === "function") haptic(8);
+        t.goNext();
+        cbtAnimateCardSlideIn("next");
+        return;
+      }
+      if (!isLeftSwipe && t.canPrev) {
+        if (t.cardEl) {
+          t.cardEl.classList.remove("cbt-swipe-dragging");
+          t.cardEl.style.transform = "";
+        }
+        if (typeof haptic === "function") haptic(8);
+        t.goPrev();
+        cbtAnimateCardSlideIn("prev");
+        return;
+      }
+    }
+
+    if (wasHoriz && t.cardEl) {
+      cbtSpringBackCard(t.cardEl);
+    }
+  };
+
+  mainView.addEventListener("touchend", (ev) => handleSwipeEnd(ev, false), { passive: true });
+  mainView.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
+}
+
+// Capture-phase Hardware Back Button support for Direct-Tap Testbook Practice
+window.addEventListener(
+  "popstate",
+  (ev) => {
+    if (!cbtTbActive) return;
+    const modOv = document.getElementById("modal-overlay");
+    if (modOv && !modOv.classList.contains("hidden")) return;
+    ev.stopImmediatePropagation();
+    cbtClosePyqDirectPractice(true);
   },
   true
 );
