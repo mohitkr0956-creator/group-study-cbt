@@ -1761,13 +1761,13 @@ function cbtTbRenderDirectScreen() {
 
   const expText = q.explanation ? String(q.explanation).trim() : "";
   const feedbackHtml = picked && expText
-    ? `<div class="exp-box" style="margin-top:10px;"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
     : "";
 
   view.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+    <div class="cbt-tb-head">
       <button type="button" class="btn btn-sm btn-outline" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
-      <div style="min-width:0;flex:1;text-align:center;font-size:13.5px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+      <div class="cbt-tb-title">
         ${esc(cbtTbState.title)}
       </div>
       <span class="q-num-badge" style="flex-shrink:0;">Q ${item.qNum}/${total}</span>
@@ -1775,8 +1775,8 @@ function cbtTbRenderDirectScreen() {
 
     <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
 
-    <div class="card" style="padding:15px;">
-      <div class="card-header" style="margin-bottom:10px;align-items:center;">
+    <div class="card cbt-tb-card">
+      <div class="card-header cbt-tb-card-head">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <span class="q-num-badge">Q${item.qNum}</span>
           ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
@@ -1785,11 +1785,11 @@ function cbtTbRenderDirectScreen() {
         ${recPill}
       </div>
 
-      <div class="q-text" style="font-size:15.5px;margin-bottom:12px;">${esc(q.text)}</div>
+      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
       ${optsHtml}
       ${feedbackHtml}
 
-      <div class="btn-row" style="margin-top:12px;">
+      <div class="btn-row cbt-tb-nav-row">
         <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
         <button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtTbNext()">Next &rarr;</button>
       </div>
@@ -1801,13 +1801,12 @@ function cbtTbRenderDirectScreen() {
 }
 
 /* =========================================================
-   8. UNIVERSAL SMOOTH LEFT / RIGHT QUESTION SLIDER (ALL 7 EXAM MODES)
-   - Live Exam (runner & filtered), PYQ Exam (runner & filtered),
-     Personal Self-Quiz (runner & filtered), Daily 10-Q Blitz,
-     Direct-Tap Testbook Practice, Mistake Vault Revision Quiz,
-     and Flashcard Flip Mode!
-   - Smooth 60fps GPU drag-follow (translate3d) + directional slide-in
-   - Strict vertical-scroll & horizontal-strip guard (zero false triggers)
+   8. UNIVERSAL NATIVE-FEEL QUESTION SLIDER (ALL 7 EXAM MODES)
+   - Zero page/card layout break (never drags card off margins!)
+   - Effortless light-touch swipe (30px or fast 20px flick)
+   - Non-passive horizontal lock prevents diagonal scroll fight
+   - Silky 2-phase slide-out -> synchronous slide-in (0 flash!)
+   - Stray-click guard prevents accidental option tap on swipe
 ========================================================= */
 let cbtSwipeState = {
   active: false,
@@ -1816,9 +1815,12 @@ let cbtSwipeState = {
   startX: 0,
   startY: 0,
   lastDx: 0,
+  lastDy: 0,
   startTime: 0,
   target: null
 };
+let cbtSwipeAnimating = false;
+let cbtSwipeSuppressClickUntil = 0;
 
 function cbtGetActiveSliderTarget() {
   const mainView = document.getElementById("main-view");
@@ -1930,27 +1932,42 @@ function cbtGetActiveSliderTarget() {
   return null;
 }
 
-function cbtAnimateCardSlideIn(direction) {
-  requestAnimationFrame(() => {
-    const mainView = document.getElementById("main-view");
-    if (!mainView) return;
-    const card = mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card");
-    if (!card) return;
-    const cls = direction === "next" ? "cbt-slide-next" : "cbt-slide-prev";
-    card.classList.remove("cbt-slide-next", "cbt-slide-prev");
-    void card.offsetWidth;
-    card.classList.add(cls);
-  });
-}
+function cbtRunSmoothSlideTransition(target, direction) {
+  if (!target || cbtSwipeAnimating) return;
+  const mainView = document.getElementById("main-view");
+  if (!mainView) return;
 
-function cbtSpringBackCard(cardEl) {
-  if (!cardEl) return;
-  cardEl.classList.remove("cbt-swipe-dragging");
-  cardEl.classList.add("cbt-swipe-spring");
-  cardEl.style.transform = "";
-  setTimeout(() => {
-    if (cardEl) cardEl.classList.remove("cbt-swipe-spring");
-  }, 180);
+  cbtSwipeAnimating = true;
+  cbtSwipeSuppressClickUntil = Date.now() + 300;
+  if (typeof haptic === "function") haptic(8);
+
+  const goFn = direction === "next" ? target.goNext : target.goPrev;
+  const exitCls = direction === "next" ? "cbt-slide-out-next" : "cbt-slide-out-prev";
+  const enterCls = direction === "next" ? "cbt-slide-in-next" : "cbt-slide-in-prev";
+
+  const finishSwap = () => {
+    try {
+      goFn();
+      const newCard = mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card");
+      if (newCard) {
+        newCard.classList.remove("anim-in", "cbt-slide-out-next", "cbt-slide-out-prev", "cbt-slide-in-next", "cbt-slide-in-prev");
+        newCard.classList.add(enterCls);
+        setTimeout(() => {
+          if (newCard) newCard.classList.remove(enterCls);
+        }, 230);
+      }
+    } finally {
+      setTimeout(() => { cbtSwipeAnimating = false; }, 160);
+    }
+  };
+
+  if (target.cardEl) {
+    target.cardEl.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+    target.cardEl.classList.add(exitCls);
+    setTimeout(finishSwap, 85);
+  } else {
+    finishSwap();
+  }
 }
 
 function cbtExInitSmartSwipe() {
@@ -1960,6 +1977,18 @@ function cbtExInitSmartSwipe() {
 
   const ignoreSelector = ".cbt-qstrip-bar, .friend-strip, .quick-bar, .result-switcher, .stats-chart-wrap, .pyq-exam-chip-row, input, textarea, select";
 
+  // Capture-phase stray-click guard right after a horizontal swipe
+  mainView.addEventListener(
+    "click",
+    (ev) => {
+      if (Date.now() < cbtSwipeSuppressClickUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    },
+    true
+  );
+
   mainView.addEventListener(
     "touchstart",
     (ev) => {
@@ -1967,10 +1996,17 @@ function cbtExInitSmartSwipe() {
       cbtSwipeState.horizontalLocked = false;
       cbtSwipeState.verticalLocked = false;
       cbtSwipeState.lastDx = 0;
+      cbtSwipeState.lastDy = 0;
       cbtSwipeState.target = null;
 
+      if (cbtSwipeAnimating) return;
       if (!ev.touches || ev.touches.length !== 1) return;
       if (cbtExIsTypingOrOverlayOpen()) return;
+
+      const x0 = ev.touches[0].clientX;
+      // Leave 16px edge zone for Android system back gesture
+      if (x0 < 16 || x0 > (window.innerWidth || 9999) - 16) return;
+
       const el = ev.target;
       if (el && el.closest && el.closest(ignoreSelector)) return;
 
@@ -1978,7 +2014,7 @@ function cbtExInitSmartSwipe() {
       if (!target) return;
 
       cbtSwipeState.active = true;
-      cbtSwipeState.startX = ev.touches[0].clientX;
+      cbtSwipeState.startX = x0;
       cbtSwipeState.startY = ev.touches[0].clientY;
       cbtSwipeState.startTime = Date.now();
       cbtSwipeState.target = target;
@@ -1986,6 +2022,7 @@ function cbtExInitSmartSwipe() {
     { passive: true }
   );
 
+  // Non-passive touchmove ONLY cancels default when horizontal swipe is locked
   mainView.addEventListener(
     "touchmove",
     (ev) => {
@@ -1996,11 +2033,11 @@ function cbtExInitSmartSwipe() {
       const absY = Math.abs(dy);
 
       if (!cbtSwipeState.horizontalLocked) {
-        if (absY > 14 && absY > absX) {
+        if (absY > 12 && absY > absX * 1.15) {
           cbtSwipeState.verticalLocked = true;
           return;
         }
-        if (absX > 14 && absX > absY * 1.3) {
+        if (absX > 8 && absX > absY * 1.05) {
           cbtSwipeState.horizontalLocked = true;
         } else {
           return;
@@ -2008,17 +2045,10 @@ function cbtExInitSmartSwipe() {
       }
 
       cbtSwipeState.lastDx = dx;
-      const t = cbtSwipeState.target;
-      if (t && t.cardEl) {
-        const canMove = dx < 0 ? t.canNext : t.canPrev;
-        const factor = canMove ? 0.42 : 0.14;
-        const clamped = Math.max(-105, Math.min(105, Math.round(dx * factor)));
-        t.cardEl.classList.remove("cbt-swipe-spring");
-        t.cardEl.classList.add("cbt-swipe-dragging");
-        t.cardEl.style.transform = `translate3d(${clamped}px, 0, 0)`;
-      }
+      cbtSwipeState.lastDy = dy;
+      if (ev.cancelable) ev.preventDefault();
     },
-    { passive: true }
+    { passive: false }
   );
 
   const handleSwipeEnd = (ev, cancelled = false) => {
@@ -2027,7 +2057,7 @@ function cbtExInitSmartSwipe() {
     const wasHoriz = cbtSwipeState.horizontalLocked;
     const dt = Date.now() - cbtSwipeState.startTime;
     let dx = cbtSwipeState.lastDx;
-    let dy = 0;
+    let dy = cbtSwipeState.lastDy;
 
     if (!cancelled && ev && ev.changedTouches && ev.changedTouches.length === 1) {
       dx = ev.changedTouches[0].clientX - cbtSwipeState.startX;
@@ -2039,41 +2069,25 @@ function cbtExInitSmartSwipe() {
     cbtSwipeState.verticalLocked = false;
     cbtSwipeState.target = null;
 
-    if (cancelled || !t) {
-      if (t && t.cardEl) cbtSpringBackCard(t.cardEl);
-      return;
-    }
+    if (cancelled || !t || cbtSwipeAnimating) return;
 
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    const passedThreshold = (absX >= 55 && absX > absY * 1.3) || (absX >= 36 && dt < 240 && absX > absY * 1.35);
+    const isLightSwipe = absX >= 30 && absX > absY * 1.05 && dt < 900;
+    const isQuickFlick = absX >= 20 && absX > absY * 1.1 && dt < 260;
 
-    if (passedThreshold && dt < 700) {
+    if (isLightSwipe || isQuickFlick) {
       const isLeftSwipe = dx < 0;
       if (isLeftSwipe && t.canNext) {
-        if (t.cardEl) {
-          t.cardEl.classList.remove("cbt-swipe-dragging");
-          t.cardEl.style.transform = "";
-        }
-        if (typeof haptic === "function") haptic(8);
-        t.goNext();
-        cbtAnimateCardSlideIn("next");
+        cbtRunSmoothSlideTransition(t, "next");
         return;
       }
       if (!isLeftSwipe && t.canPrev) {
-        if (t.cardEl) {
-          t.cardEl.classList.remove("cbt-swipe-dragging");
-          t.cardEl.style.transform = "";
-        }
-        if (typeof haptic === "function") haptic(8);
-        t.goPrev();
-        cbtAnimateCardSlideIn("prev");
+        cbtRunSmoothSlideTransition(t, "prev");
         return;
       }
-    }
-
-    if (wasHoriz && t.cardEl) {
-      cbtSpringBackCard(t.cardEl);
+    } else if (wasHoriz) {
+      cbtSwipeSuppressClickUntil = Date.now() + 200;
     }
   };
 
