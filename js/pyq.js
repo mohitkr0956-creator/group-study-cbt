@@ -224,9 +224,12 @@ async function loadPyqIndex(force = false) {
 }
 
 async function fetchPyqQuestions(pyqId, force = false) {
-  if (!force && pyqBankCache[pyqId]) return pyqBankCache[pyqId];
+  if (!force && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
   const doc = await fs.collection("pyqBank").doc(pyqId).get();
-  if (!doc.exists) return [];
+  if (!doc.exists) {
+    pyqBankCache[pyqId] = [];
+    return [];
+  }
   const qs = Array.isArray(doc.data().questions) ? doc.data().questions : [];
   pyqBankCache[pyqId] = qs;
   return qs;
@@ -310,7 +313,7 @@ function renderPyqAdminLauncherHtml() {
 
 function hydrateAllTestsPyqSections() {
   if (!currentUser) return;
-  Promise.all([loadPyqIndex(false), typeof cbtCloudSyncLoad === "function" ? cbtCloudSyncLoad(false) : Promise.resolve()]).then(() => {
+  loadPyqIndex(false).then(() => {
     if (activeTab !== "history" || historyFolder || historySubjectId || pyqViewActive) return;
     const fullBox = document.getElementById("alltests-pyq-full-slot");
     const subBox = document.getElementById("alltests-pyq-subjects-slot");
@@ -3466,7 +3469,10 @@ function renderPyqStatsWidget(containerId) {
   const el = document.getElementById(containerId);
   if (!el || !currentUser) return;
 
-  loadPyqIndex(false).then(() => {
+  Promise.all([
+    loadPyqIndex(false),
+    typeof cbtCloudSyncLoad === "function" ? cbtCloudSyncLoad(false) : Promise.resolve()
+  ]).then(() => {
     const box = document.getElementById(containerId);
     if (!box) return;
     const daily = getDailyPracticeStats();
