@@ -2038,8 +2038,8 @@ html[data-theme="dark"] .nav-item.active {
   align-items: center;
 }
 .cbt-tb-qtext {
-  font-size: 15px;
-  margin-bottom: 10px;
+  font-size: 15.5px;
+  margin-bottom: 11px;
 }
 .cbt-tb-exp {
   margin-top: 8px;
@@ -2076,19 +2076,20 @@ html[data-theme="dark"] .nav-item.active {
     margin-bottom: 6px !important;
   }
   .cbt-tb-qtext {
-    margin-bottom: 8px !important;
-    line-height: 1.43 !important;
+    margin-bottom: 9px !important;
+    line-height: 1.48 !important;
   }
   .cbt-tb-card .option-btn {
-    padding: 7.5px 10px;
-    margin-bottom: 5.5px;
-    font-size: 13px;
+    padding: 8.5px 10.5px;
+    margin-bottom: 6px;
+    font-size: 13.5px;
+    line-height: 1.4;
   }
   .cbt-tb-exp {
-    margin-top: 6px !important;
-    padding: 7px 10px !important;
-    font-size: 12px !important;
-    line-height: 1.4 !important;
+    margin-top: 7px !important;
+    padding: 7.5px 10.5px !important;
+    font-size: 12.5px !important;
+    line-height: 1.45 !important;
   }
   .cbt-tb-nav-row {
     margin-top: 8px !important;
