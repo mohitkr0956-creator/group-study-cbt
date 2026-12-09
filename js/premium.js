@@ -19,10 +19,20 @@ let revQuizAnswers = {};
 let revQuizFinished = false;
 let revQuizStreakCredited = false;
 let revQuizMeta = { title: "Revision Practice", backToSubId: null };
+let revFlashMode = false;
+let revFlashFlipped = false;
 
 // Leitner Box Spaced Repetition Constants (100% localStorage, zero Firestore writes)
+// Strict Time-Lock (1d -> 3d -> 7d -> 14d) + Midnight Calendar Unlock + Zero-Penalty Missed-Day Grace
 const CBT_LEITNER_DAYS = { 1: 1, 2: 3, 3: 7, 4: 14 };
 const CBT_DAY_MS = 24 * 60 * 60 * 1000;
+
+function cbtLeitnerStartOfDayMs(ts = Date.now(), addDays = 0) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  if (addDays) d.setDate(d.getDate() + addDays);
+  return d.getTime();
+}
 
 function cbtLeitnerKey() {
   return currentUser ? `cbt_leitner_v1_${currentUser.id}` : "";
@@ -47,50 +57,71 @@ function cbtLeitnerSaveMap(map) {
   } catch (_) {}
 }
 
-function cbtLeitnerGetState(uidKey, mapRef = null) {
+function cbtLeitnerGetState(uidKey, mapRef = null, nowMs = Date.now()) {
   const map = mapRef || cbtLeitnerLoadMap();
   const entry = map[uidKey];
   if (!entry || !entry.box) {
-    return { box: 1, nextDue: 0, isDue: true, isMastered: false, daysLeft: 0 };
+    return { box: 1, nextDue: 0, isDue: true, isLocked: false, isMastered: false, daysLeft: 0, overdueDays: 0 };
   }
-  const now = Date.now();
   const box = Math.max(1, Math.min(4, Number(entry.box) || 1));
   const nextDue = Number(entry.nextDue) || 0;
-  const isDue = nextDue <= now;
-  const daysLeft = isDue ? 0 : Math.max(1, Math.ceil((nextDue - now) / CBT_DAY_MS));
+  const todayStart = cbtLeitnerStartOfDayMs(nowMs, 0);
+  // Calendar-day unlock: if nextDue is today or earlier -> unlocked (Due)!
+  const dueDayStart = nextDue > 0 ? cbtLeitnerStartOfDayMs(nextDue, 0) : 0;
+  const isDue = nextDue <= nowMs || (dueDayStart > 0 && dueDayStart <= todayStart);
+  const daysLeft = isDue ? 0 : Math.max(1, Math.round((dueDayStart - todayStart) / CBT_DAY_MS));
+  const overdueDays = isDue && dueDayStart > 0 && todayStart > dueDayStart
+    ? Math.floor((todayStart - dueDayStart) / CBT_DAY_MS)
+    : 0;
   return {
     box,
     nextDue,
     isDue,
+    isLocked: !isDue,
     isMastered: box >= 4 && !isDue,
-    daysLeft
+    daysLeft,
+    overdueDays
   };
 }
 
-function cbtLeitnerRecordOutcome(uidKey, isCorrect) {
-  if (!currentUser || !uidKey) return;
+function cbtLeitnerRecordOutcome(uidKey, isCorrect, nowMs = Date.now()) {
+  if (!currentUser || !uidKey) return false;
   const map = cbtLeitnerLoadMap();
-  const prev = map[uidKey];
-  const prevBox = prev && prev.box ? Math.max(1, Math.min(4, Number(prev.box))) : 1;
+  const curState = cbtLeitnerGetState(uidKey, map, nowMs);
+  // STRICT LOCK: Locked cards CANNOT be promoted early on the same day!
+  if (!curState.isDue) return false;
+
+  const prevBox = curState.box;
   const nextBox = isCorrect ? Math.min(4, prevBox + 1) : 1;
   const waitDays = CBT_LEITNER_DAYS[nextBox] || 1;
+  // Unlock cleanly at 12:00 AM local calendar time after waitDays
+  const nextDueMs = cbtLeitnerStartOfDayMs(nowMs, waitDays);
+
   map[uidKey] = {
     box: nextBox,
-    lastAt: Date.now(),
-    nextDue: Date.now() + waitDays * CBT_DAY_MS
+    lastAt: nowMs,
+    nextDue: nextDueMs
   };
   cbtLeitnerSaveMap(map);
+  return true;
+}
+
+function cbtLeitnerDaysLabel(days) {
+  if (days <= 0) return "Aaj";
+  if (days === 1) return "Kal (1d)";
+  return `${days} din baad`;
 }
 
 function cbtLeitnerFormatBadgeHtml(st) {
   if (!st) return "";
   if (st.isMastered) {
-    return `<span class="badge badge-live">✅ Box 4 • Mastered</span>`;
+    return `<span class="badge badge-live">✅ Box 4 • 🔒 ${st.daysLeft}d</span>`;
   }
   if (st.isDue) {
-    return `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">📦 Box ${st.box} • Due</span>`;
+    const lateTag = st.overdueDays > 0 ? ` • +${st.overdueDays}d` : "";
+    return `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">🔓 Box ${st.box} • Due${lateTag}</span>`;
   }
-  return `<span class="badge badge-completed">📦 Box ${st.box} • ${st.daysLeft}d</span>`;
+  return `<span class="badge badge-completed">🔒 Box ${st.box} • ${st.daysLeft === 1 ? "Kal" : `${st.daysLeft}d`}</span>`;
 }
 
 /* =========================================================
@@ -721,15 +752,15 @@ function renderStatsDashboard() {
         .join("")
     : `<div class="muted" style="font-size:13px;">Is category me abhi koi test nahi diya hai.</div>`;
 
-  // Score Progression Chart (Last 8 tests in selected scope)
-  const recentTests = scopedRecords.slice(-8);
+  // Score Progression Chart (Up to 25 recent tests — Horizontal Scrollable)
+  const recentTests = scopedRecords.slice(-25);
   const chartBarsHtml = recentTests.length
     ? recentTests
         .map((item) => {
           const pct = Math.max(4, Math.min(100, Math.round(item.result.percent)));
-          const shortTitle = item.title.length > 10 ? item.title.slice(0, 10) + ".." : item.title;
+          const shortTitle = item.title.length > 11 ? item.title.slice(0, 11) + ".." : item.title;
           return `
-            <div class="chart-col" onclick="openStatsChartRecord('${item.sourceType}', '${escJs(item.rawId)}')">
+            <div class="chart-col" title="${esc(item.title)} (${Math.round(item.result.percent)}%)" onclick="openStatsChartRecord('${item.sourceType}', '${escJs(item.rawId)}')">
               <div class="chart-pct">${Math.round(item.result.percent)}%</div>
               <div class="chart-track">
                 <div class="chart-fill" style="height:${pct}%"></div>
@@ -784,17 +815,30 @@ function renderStatsDashboard() {
     return true;
   });
 
-  // Compute Leitner Box stats once (zero duplicate calls!)
+  // Compute Leitner Box stats once (strict lock + per-box due + next unlock countdown)
   const lMap = cbtLeitnerLoadMap();
   const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const boxDueCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
   let dueCount = 0;
   let masteredCount = 0;
+  let nextUnlockMinDays = Infinity;
+  let nextUnlockCount = 0;
 
   scopedVaultBase.forEach((item) => {
     if (!item.isWrong && !item.isStarred) return;
     const lst = cbtLeitnerGetState(item.uidKey, lMap);
     boxCounts[lst.box] = (boxCounts[lst.box] || 0) + 1;
-    if (lst.isDue) dueCount++;
+    if (lst.isDue) {
+      dueCount++;
+      boxDueCounts[lst.box] = (boxDueCounts[lst.box] || 0) + 1;
+    } else if (lst.daysLeft > 0) {
+      if (lst.daysLeft < nextUnlockMinDays) {
+        nextUnlockMinDays = lst.daysLeft;
+        nextUnlockCount = 1;
+      } else if (lst.daysLeft === nextUnlockMinDays) {
+        nextUnlockCount++;
+      }
+    }
     if (lst.isMastered) masteredCount++;
   });
 
@@ -890,12 +934,46 @@ function renderStatsDashboard() {
   ]
     .map(({ b, lbl }) => {
       const isAct = vaultFilter === `box${b}`;
-      return `<div class="leitner-box-pill" style="cursor:pointer;${isAct ? "border-color:var(--primary);background:var(--primary-soft);" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
-        <strong>${boxCounts[b]}</strong>
+      const totalB = boxCounts[b] || 0;
+      const dueB = boxDueCounts[b] || 0;
+      const subHtml =
+        totalB === 0
+          ? `<span class="leitner-box-sub">—</span>`
+          : dueB > 0
+          ? `<span class="leitner-box-sub has-due">🔓 ${dueB} Due</span>`
+          : `<span class="leitner-box-sub is-locked">🔒 Locked</span>`;
+      return `<div class="leitner-box-pill ${isAct ? "box-active" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
+        <strong>${totalB}</strong>
         <span>${lbl}</span>
+        ${subHtml}
       </div>`;
     })
     .join("");
+
+  // Compute unlocked (practiceable) count for current active vault filter
+  const isSkippedFilter = vaultFilter === "skipped";
+  let filterDueCount = 0;
+  let filterNextDays = Infinity;
+  filteredVault.forEach((item) => {
+    if (isSkippedFilter) {
+      filterDueCount++;
+      return;
+    }
+    const lst = cbtLeitnerGetState(item.uidKey, lMap);
+    if (lst.isDue) filterDueCount++;
+    else if (lst.daysLeft > 0 && lst.daysLeft < filterNextDays) filterNextDays = lst.daysLeft;
+  });
+
+  const headerPracticeBtnHtml = !filteredVault.length
+    ? ""
+    : filterDueCount > 0
+    ? `<button class="btn btn-sm btn-success" onclick="startRevisionQuiz()">▶ ${isSkippedFilter ? "Practice" : "Due Test"} (${Math.min(filterDueCount, 25)})</button>`
+    : `<button class="btn btn-sm btn-outline" style="opacity:0.82;" onclick="startRevisionQuiz()">🔒 Locked (${filterNextDays < Infinity ? (filterNextDays === 1 ? "Kal" : `${filterNextDays}d`) : "Wait"})</button>`;
+
+  const nextUnlockBannerText =
+    nextUnlockMinDays < Infinity
+      ? `Agla unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
+      : "Sabhi cards revised hain!";
 
   view.innerHTML = `
     <div class="section-title" style="margin-top:0;">
@@ -940,17 +1018,18 @@ function renderStatsDashboard() {
     </div>
 
     <div class="card anim-in">
-      <div class="section-title" style="margin-top:0;">Score Progression (Recent Tests)</div>
-      <div class="stats-chart">${chartBarsHtml}</div>
+      <div class="section-title" style="margin-top:0;">
+        <span>Score Progression (${recentTests.length} Tests)</span>
+        ${recentTests.length > 4 ? `<span class="muted" style="font-size:11px;font-weight:700;">← Swipe →</span>` : ""}
+      </div>
+      <div id="stats-chart-scroll" class="stats-chart-wrap">
+        <div class="stats-chart">${chartBarsHtml}</div>
+      </div>
     </div>
 
     <div id="vault-section-anchor" class="section-title">
       <span>Mistake Notebook & ★ Star Vault</span>
-      ${
-        filteredVault.length
-          ? `<button class="btn btn-sm btn-success" onclick="startRevisionQuiz()">▶ Practice (${Math.min(filteredVault.length, 25)})</button>`
-          : ""
-      }
+      ${headerPracticeBtnHtml}
     </div>
 
     <div class="card anim-in" style="padding:13px;">
@@ -959,7 +1038,7 @@ function renderStatsDashboard() {
         ${
           dueCount > 0
             ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
-            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ke sabhi Mistake/Star cards revised hain!${masteredCount ? ` (${masteredCount} Mastered)` : ""}</div>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ka target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
         }
       </div>
 
@@ -974,9 +1053,12 @@ function renderStatsDashboard() {
         <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderStatsDashboard();">${catOptions}</select>
         <select onchange="vaultSubjectFilter=this.value; renderStatsDashboard();">${subOptions}</select>
       </div>
-      <div style="margin-bottom:8px;">
-        <button type="button" class="btn btn-sm btn-full ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
-          ${vaultShowAnswers ? "👁 Hide Answers & Tricks" : "👁 Show Answers & Tricks"}
+      <div class="btn-row" style="margin:0 0 8px;">
+        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" style="flex:1;" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
+          ${vaultShowAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
+        </button>
+        <button type="button" class="btn btn-sm btn-purple" style="flex:1;" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
+          ⚡ Flashcards (${Math.min(filteredVault.length, 30)})
         </button>
       </div>
       <div class="filter-bar" style="margin-bottom:0;">
@@ -990,6 +1072,10 @@ function renderStatsDashboard() {
 
     ${vaultCardsHtml}
   `;
+  const chartScroll = document.getElementById("stats-chart-scroll");
+  if (chartScroll && chartScroll.scrollWidth > chartScroll.clientWidth) {
+    chartScroll.scrollLeft = chartScroll.scrollWidth;
+  }
   if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
 }
 
@@ -999,7 +1085,9 @@ function renderStatsDashboard() {
 function startRevisionQuiz() {
   const data = collectMyVaultAndStats();
   const lMap = cbtLeitnerLoadMap();
-  let pool = data.vaultItems.filter((item) => {
+  const isSkippedMode = vaultFilter === "skipped";
+
+  const matchedAll = data.vaultItems.filter((item) => {
     if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
     if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
     if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
@@ -1016,7 +1104,7 @@ function startRevisionQuiz() {
     return item.isWrong || item.isStarred;
   });
 
-  if (!pool.length) {
+  if (!matchedAll.length) {
     showToast(
       vaultFilter === "due" ? "🎉 Aaj ke saare Leitner due questions complete hain!" : "Practice ke liye koi question nahi mila.",
       vaultFilter === "due" ? "success" : "warn"
@@ -1024,8 +1112,34 @@ function startRevisionQuiz() {
     return;
   }
 
-  if (vaultFilter === "due") {
-    pool = pool.slice().sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
+  // STRICT LEITNER LOCK: Only unlocked (isDue) questions enter exam (Skipped is free practice)
+  let pool = isSkippedMode
+    ? matchedAll
+    : matchedAll.filter((item) => cbtLeitnerGetState(item.uidKey, lMap).isDue);
+
+  if (!pool.length) {
+    let minDays = Infinity;
+    matchedAll.forEach((item) => {
+      const d = cbtLeitnerGetState(item.uidKey, lMap).daysLeft;
+      if (d > 0 && d < minDays) minDays = d;
+    });
+    const whenTxt = minDays < Infinity ? cbtLeitnerDaysLabel(minDays) : "time pura hone par";
+    haptic(20);
+    showToast(
+      `🔒 Ye ${matchedAll.length} sawal abhi locked hain — agla unlock ${whenTxt}! Tab tak 'Show Answers & Tricks' se padh sakte ho.`,
+      "warn"
+    );
+    return;
+  }
+
+  // Priority order: Box 1 -> Box 2 -> Box 3 -> Box 4 (overdue oldest first inside each box)
+  if (!isSkippedMode) {
+    pool = pool.slice().sort((a, b) => {
+      const sa = cbtLeitnerGetState(a.uidKey, lMap);
+      const sb = cbtLeitnerGetState(b.uidKey, lMap);
+      if (sa.box !== sb.box) return sa.box - sb.box;
+      return (sa.nextDue || 0) - (sb.nextDue || 0);
+    });
   } else {
     pool = pool.slice().sort(() => Math.random() - 0.5);
   }
@@ -1036,19 +1150,24 @@ function startRevisionQuiz() {
   revQuizFinished = false;
   revQuizStreakCredited = false;
   revQuizActive = true;
+  revFlashMode = false;
+  revFlashFlipped = false;
 
   const titlePrefix =
     vaultFilter === "due"
       ? "Leitner Due Today"
       : /^box[1-4]$/.test(vaultFilter)
       ? `Leitner Box ${vaultFilter.slice(3)} Revision`
+      : isSkippedMode
+      ? "Skipped Questions Practice"
       : vaultCategoryFilter !== "all"
       ? `${vaultCategoryFilter} Revision`
-      : "Mistake & Star Revision";
+      : "Mistake & Star Due Revision";
 
   revQuizMeta = {
     title: `${titlePrefix} (${revQuizItems.length} Qs)`,
-    backToSubId: null
+    backToSubId: null,
+    isSkippedMode
   };
   haptic(15);
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -1088,6 +1207,8 @@ function startTestReattemptPractice(subId) {
   revQuizFinished = false;
   revQuizStreakCredited = false;
   revQuizActive = true;
+  revFlashMode = false;
+  revFlashFlipped = false;
   revQuizMeta = {
     title: `Re-Attempt Practice • ${sub.title}`,
     backToSubId: subId
@@ -1099,6 +1220,8 @@ function startTestReattemptPractice(subId) {
 
 function exitRevisionQuiz() {
   revQuizActive = false;
+  revFlashMode = false;
+  revFlashFlipped = false;
   if (revQuizMeta && revQuizMeta.backToSubId) {
     openHistorySubject(revQuizMeta.backToSubId);
   } else {
@@ -1170,9 +1293,16 @@ function renderRevisionQuiz() {
     })
     .join("");
 
+  const isLeitnerSession = !isHistoryPractice && !(revQuizMeta && revQuizMeta.isSkippedMode);
+  const nextStateAfterAns = chosen && isLeitnerSession ? cbtLeitnerGetState(item.uidKey) : null;
+  const leitnerMoveNote = nextStateAfterAns
+    ? chosen === item.q.correct
+      ? ` (Box ${nextStateAfterAns.box} me lock • ${cbtLeitnerDaysLabel(nextStateAfterAns.daysLeft)} unlock)`
+      : ` (Box 1 • Kal phir test hoga)`
+    : "";
   const expHtml = chosen
     ? `<div class="exp-box anim-in">
-         <div><b>${chosen === item.q.correct ? "✓ Bilkul Right! (Next Leitner Box ↑)" : `✕ Wrong (Box 1 Reset) — Right Answer: Option ${item.q.correct}`}</b></div>
+         <div><b>${chosen === item.q.correct ? `✓ Bilkul Right!${leitnerMoveNote}` : `✕ Wrong${leitnerMoveNote} — Sahi Answer: Option ${item.q.correct}`}</b></div>
          ${item.q.explanation ? `<div style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
        </div>`
     : "";
@@ -1204,7 +1334,7 @@ function renderRevisionQuiz() {
 function pickRevisionOpt(uidKey, opt) {
   if (revQuizAnswers[uidKey]) return;
   haptic(12);
-  if (revQuizMeta && !revQuizMeta.backToSubId) {
+  if (revQuizMeta && !revQuizMeta.backToSubId && !revQuizMeta.isSkippedMode) {
     const item = revQuizItems.find((x) => x.uidKey === uidKey);
     if (item && item.q) {
       cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
@@ -1212,6 +1342,218 @@ function pickRevisionOpt(uidKey, opt) {
   }
   revQuizAnswers[uidKey] = opt;
   renderRevisionQuiz();
+}
+
+/* =========================================================
+   3B. ACTIVE RECALL FLASHCARD FLIP MODE (BINA OPTIONS)
+   - Pehle sirf sawal dikhta hai (no A/B/C/D options!)
+   - Tap karke flip karo -> Sahi Answer + Trick dikhega
+   - Due cards par 'Yaad Tha / Bhool Gaya' Leitner Box update karega
+   - Locked cards par safe practice-only mode (no early unlock)
+========================================================= */
+function startVaultFlashcards(retryItems = null) {
+  const lMap = cbtLeitnerLoadMap();
+  const isSkippedMode = vaultFilter === "skipped";
+  let pool = [];
+
+  if (Array.isArray(retryItems) && retryItems.length) {
+    pool = retryItems.slice();
+  } else {
+    const data = collectMyVaultAndStats();
+    pool = data.vaultItems.filter((item) => {
+      if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
+      if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
+      if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
+      if (vaultFilter === "wrong") return item.isWrong;
+      if (vaultFilter === "starred") return item.isStarred;
+      if (vaultFilter === "skipped") return item.isSkipped;
+      if (vaultFilter === "due") {
+        return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
+      }
+      if (/^box[1-4]$/.test(vaultFilter)) {
+        const targetB = Number(vaultFilter.slice(3));
+        return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).box === targetB;
+      }
+      return item.isWrong || item.isStarred;
+    });
+
+    if (!pool.length) {
+      showToast("Flashcards ke liye is filter me koi question nahi hai.", "warn");
+      return;
+    }
+
+    // Put Due cards first (Box 1 -> 4), then locked cards for recall practice
+    pool = pool.slice().sort((a, b) => {
+      const sa = cbtLeitnerGetState(a.uidKey, lMap);
+      const sb = cbtLeitnerGetState(b.uidKey, lMap);
+      if (sa.isDue !== sb.isDue) return sa.isDue ? -1 : 1;
+      if (sa.box !== sb.box) return sa.box - sb.box;
+      return (sa.nextDue || 0) - (sb.nextDue || 0);
+    });
+  }
+
+  revQuizItems = pool.slice(0, 30);
+  revQuizIdx = 0;
+  revQuizAnswers = {};
+  revQuizFinished = false;
+  revQuizStreakCredited = false;
+  revQuizActive = true;
+  revFlashMode = true;
+  revFlashFlipped = false;
+  revQuizMeta = {
+    title: Array.isArray(retryItems)
+      ? `Flashcard Retry (${revQuizItems.length} Qs)`
+      : `⚡ Flashcards (${revQuizItems.length} Qs)`,
+    backToSubId: null,
+    isSkippedMode
+  };
+
+  if (typeof cbtNavRecord === "function") {
+    cbtNavRecord({ type: "revQuiz" });
+  }
+  haptic(14);
+  window.scrollTo({ top: 0, behavior: "instant" });
+  renderVaultFlashcardScreen();
+}
+
+function flipVaultFlashcard() {
+  if (!revQuizActive || !revFlashMode || revQuizFinished) return;
+  haptic(10);
+  revFlashFlipped = !revFlashFlipped;
+  renderVaultFlashcardScreen();
+}
+
+function rateVaultFlashcard(remembered) {
+  if (!revQuizActive || !revFlashMode || revQuizFinished) return;
+  const item = revQuizItems[revQuizIdx];
+  if (!item) return;
+
+  haptic(remembered ? 12 : 20);
+  revQuizAnswers[item.uidKey] = remembered ? "right" : "wrong";
+
+  // Update Leitner Box strictly if card is Due (locked cards stay locked safely)
+  if (!revQuizMeta.isSkippedMode) {
+    cbtLeitnerRecordOutcome(item.uidKey, Boolean(remembered));
+  }
+
+  if (revQuizIdx < revQuizItems.length - 1) {
+    revQuizIdx++;
+    revFlashFlipped = false;
+    window.scrollTo({ top: 0, behavior: "instant" });
+    renderVaultFlashcardScreen();
+  } else {
+    finishVaultFlashcards();
+  }
+}
+
+function finishVaultFlashcards() {
+  revQuizFinished = true;
+  if (!revQuizStreakCredited) {
+    const solved = Object.keys(revQuizAnswers).length;
+    if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
+      recordDailyPracticeProgress(solved);
+    }
+    revQuizStreakCredited = true;
+  }
+  renderVaultFlashcardScreen();
+}
+
+function retryForgottenFlashcards() {
+  const forgotten = revQuizItems.filter((it) => revQuizAnswers[it.uidKey] === "wrong");
+  if (!forgotten.length) return;
+  startVaultFlashcards(forgotten);
+}
+
+function renderVaultFlashcardScreen() {
+  if (!revQuizActive || !revFlashMode) return exitRevisionQuiz();
+  const view = document.getElementById("main-view");
+
+  if (revQuizFinished) {
+    let yaad = 0, bhool = 0;
+    revQuizItems.forEach((it) => {
+      const r = revQuizAnswers[it.uidKey];
+      if (r === "right") yaad++;
+      else if (r === "wrong") bhool++;
+    });
+    const solved = yaad + bhool;
+
+    view.innerHTML = `
+      <div class="card hero-result-card anim-in">
+        <h3>⚡ Flashcard Session Complete!</h3>
+        <div class="hero-sub">${esc(revQuizMeta.title)}${solved ? ` • +${solved} Qs Daily Streak Updated` : ""}</div>
+        <div class="stat-grid-3" style="margin-top:14px;">
+          <div class="stat-box"><div class="stat-val">${revQuizItems.length}</div><div class="stat-lbl">Total Cards</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#34d399">${yaad}</div><div class="stat-lbl">✓ Yaad Tha</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#fb7185">${bhool}</div><div class="stat-lbl">✕ Bhool Gaya</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:14px;">
+          ${
+            bhool > 0
+              ? `<button type="button" class="btn btn-warn btn-full" onclick="retryForgottenFlashcards()">🔄 Sirf ${bhool} Bhool Gaya Wale Dobara Flip Karo</button>`
+              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Sabhi cards 100% yaad the!</div>`
+          }
+          <button type="button" class="btn btn-outline btn-full" onclick="exitRevisionQuiz()">&larr; Back to My Stats</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const item = revQuizItems[revQuizIdx];
+  const total = revQuizItems.length;
+  const pct = Math.round(((revQuizIdx + (revFlashFlipped ? 0.5 : 0)) / Math.max(1, total)) * 100);
+  const lState = !revQuizMeta.isSkippedMode ? cbtLeitnerGetState(item.uidKey) : null;
+  const lBadge = lState ? cbtLeitnerFormatBadgeHtml(lState) : "";
+  const lockHint =
+    lState && !lState.isDue
+      ? `<span class="muted" style="font-size:11px;">🔒 Practice Only (Box Lock Safe)</span>`
+      : lState
+      ? `<span class="muted" style="font-size:11px;color:var(--success);font-weight:700;">🔓 Due • Leitner Update ON</span>`
+      : "";
+
+  const ansText = (item.q.options && item.q.options[item.q.correct]) || "";
+
+  const faceHtml = !revFlashFlipped
+    ? `<div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;cursor:pointer;" onclick="flipVaultFlashcard()">
+         <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">
+           🧠 Bina options ke mann me sahi answer socho...
+         </div>
+         <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap To Flip (Answer Dekho)</button>
+       </div>`
+    : `<div class="vault-ans-box anim-in" style="margin-top:12px;padding:12px 13px;">
+         <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
+         ${item.q.explanation ? `<div style="margin-top:7px;font-size:13px;line-height:1.45;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
+       </div>
+       <div class="btn-row" style="margin-top:12px;">
+         <button type="button" class="btn btn-danger-outline" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(false)">✕ Bhool Gaya</button>
+         <button type="button" class="btn btn-success" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(true)">✓ Yaad Tha</button>
+       </div>`;
+
+  view.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+      <button type="button" class="btn btn-sm btn-outline" onclick="exitRevisionQuiz()">&larr; Exit</button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        ${lBadge}
+        <span class="q-num-badge">⚡ ${revQuizIdx + 1} / ${total}</span>
+      </div>
+    </div>
+
+    <div class="mastery-bar-track" style="height:6px;margin-bottom:12px;">
+      <div class="mastery-bar-fill" style="width:${Math.max(4, pct)}%;background:linear-gradient(90deg,#7c3aed,#4f46e5,#06b6d4);"></div>
+    </div>
+
+    <div class="card anim-in" style="padding:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
+        ${lockHint}
+      </div>
+      <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" onclick="if(!revFlashFlipped) flipVaultFlashcard();">${esc(item.q.text)}</div>
+      ${faceHtml}
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+      <button type="button" class="btn btn-sm btn-outline" ${revQuizIdx === 0 ? "disabled" : ""} onclick="revQuizIdx--; revFlashFlipped=false; renderVaultFlashcardScreen();">&larr; Prev Card</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="finishVaultFlashcards()">Finish Early</button>
+    </div>`;
 }
 
 /* =========================================================
