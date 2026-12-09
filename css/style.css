@@ -1006,14 +1006,22 @@ textarea { resize: vertical; min-height: 78px; }
 .exp-box {
   margin-top: 10px;
   padding: 10px 13px;
-  background: linear-gradient(135deg, #eef2ff, #f0f9ff);
-  border: 1px solid #c7d2fe;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
   border-radius: 13px;
   font-size: 13px;
+  font-weight: 500;
   line-height: 1.48;
-  color: #1e1b4b;
+  color: #78350f;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.exp-box b,
+.exp-box strong {
+  color: #b45309;
+  font-weight: 800;
 }
 
 .vault-ans-box {
@@ -1891,7 +1899,18 @@ html[data-theme="dark"] .friend-pill.active {
   color: #ffffff !important;
 }
 
-html[data-theme="dark"] .exp-box,
+html[data-theme="dark"] .exp-box {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(217, 119, 6, 0.08)) !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
+  border-left: 4px solid #f59e0b !important;
+  color: #fef3c7 !important;
+}
+
+html[data-theme="dark"] .exp-box b,
+html[data-theme="dark"] .exp-box strong {
+  color: #fbbf24 !important;
+}
+
 html[data-theme="dark"] .vault-ans-box,
 html[data-theme="dark"] .ai-key-box,
 html[data-theme="dark"] .bulk-format-hint {
