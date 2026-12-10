@@ -10,6 +10,8 @@ let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | 'NTPC' | 
 let vaultFilter = "all";          // 'all' | 'due' | 'wrong' | 'starred' | 'skipped' | 'box1'..'box4'
 let vaultSubjectFilter = "all";   // 'all' | specific test/chapter key
 let vaultShowAnswers = false;
+let vaultPage = 1;
+const VAULT_PAGE_SIZE = 30;
 
 // Mini Revision & Re-Attempt Quiz State (Local practice only, cloud data untouched)
 let revQuizActive = false;
@@ -349,6 +351,10 @@ async function renderStatsTab(forceReload = false) {
     typeof cbtCloudSyncLoad === "function" &&
     (forceReload || typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
 
+  if (forceReload || statsLoadedForUid !== currentUser.id) {
+    vaultPage = 1;
+  }
+
   // Explicit Sync button par hi spinner dikhao; normal My Stats click par 0ms instant open!
   if (forceReload) {
     setLoading(true, "Syncing...");
@@ -656,6 +662,7 @@ function selectStatsCategoryForVault(folderKey, sourceType = "") {
       : "all";
   vaultCategoryFilter = folderKey;
   vaultSubjectFilter = "all";
+  vaultPage = 1;
   renderStatsDashboard();
   const el = document.getElementById("vault-section-anchor");
   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -665,7 +672,18 @@ function toggleLeitnerBoxFilter(boxNum) {
   haptic(8);
   const target = `box${boxNum}`;
   vaultFilter = vaultFilter === target ? "all" : target;
+  vaultPage = 1;
   renderStatsDashboard();
+}
+
+function goVaultPage(pageNum) {
+  haptic(8);
+  vaultPage = Math.max(1, Number(pageNum) || 1);
+  renderStatsDashboard();
+  requestAnimationFrame(() => {
+    const el = document.getElementById("vault-section-anchor");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 }
 
 function startLeitnerDueQuiz() {
@@ -918,9 +936,40 @@ function renderStatsDashboard() {
     filteredVault = filteredVault.slice().reverse();
   }
 
-  const vaultCardsHtml = filteredVault.length
-    ? filteredVault
-        .slice(0, 40)
+  const totalVaultCount = filteredVault.length;
+  const totalVaultPages = Math.max(1, Math.ceil(totalVaultCount / VAULT_PAGE_SIZE));
+  if (vaultPage > totalVaultPages) vaultPage = totalVaultPages;
+  if (vaultPage < 1) vaultPage = 1;
+  const vaultStartIdx = (vaultPage - 1) * VAULT_PAGE_SIZE;
+  const vaultEndIdx = Math.min(totalVaultCount, vaultStartIdx + VAULT_PAGE_SIZE);
+  const pagedVault = filteredVault.slice(vaultStartIdx, vaultEndIdx);
+
+  const vaultTopPagerHtml =
+    totalVaultPages > 1
+      ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);">
+           <span class="muted" style="font-size:11.5px;font-weight:700;">Showing Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</span>
+           <div style="display:flex;align-items:center;gap:6px;">
+             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 9px;font-size:11.5px;" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1})">&larr; Prev</button>
+             <span style="font-size:11.5px;font-weight:800;color:var(--navy);">${vaultPage}/${totalVaultPages}</span>
+             <button type="button" class="btn btn-sm btn-primary" style="padding:4px 9px;font-size:11.5px;" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1})">Next &rarr;</button>
+           </div>
+         </div>`
+      : "";
+
+  const vaultBottomPagerHtml =
+    totalVaultPages > 1
+      ? `<div class="card" style="padding:11px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+           <button type="button" class="btn btn-sm btn-outline" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1})">&larr; Prev 30</button>
+           <div style="text-align:center;line-height:1.25;">
+             <div style="font-size:12.5px;font-weight:800;color:var(--navy);">Page ${vaultPage} / ${totalVaultPages}</div>
+             <div class="muted" style="font-size:11px;">Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</div>
+           </div>
+           <button type="button" class="btn btn-sm btn-primary" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1})">Next 30 &rarr;</button>
+         </div>`
+      : "";
+
+  const vaultCardsHtml = pagedVault.length
+    ? pagedVault
         .map((item, idx) => {
           const isMistakeOrStar = item.isWrong || item.isStarred;
           const lState = isMistakeOrStar ? cbtLeitnerGetState(item.uidKey, lMap) : null;
@@ -954,7 +1003,7 @@ function renderStatsDashboard() {
                 <span class="muted" style="font-size:11.5px;">${subLine}</span>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
               </div>
-              <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${idx + 1}. ${esc(item.q.text)}</div>
+              <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${vaultStartIdx + idx + 1}. ${esc(item.q.text)}</div>
               ${ansBlock}
             </div>`;
         })
@@ -1087,15 +1136,15 @@ function renderStatsDashboard() {
       </div>
 
       <div class="result-switcher" style="padding-bottom:8px;">
-        <button class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
+        <button class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
       </div>
 
       <div class="grid-2" style="margin-bottom:8px;">
-        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderStatsDashboard();">${catOptions}</select>
-        <select onchange="vaultSubjectFilter=this.value; renderStatsDashboard();">${subOptions}</select>
+        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">${catOptions}</select>
+        <select onchange="vaultSubjectFilter=this.value; vaultPage=1; renderStatsDashboard();">${subOptions}</select>
       </div>
       <div class="btn-row" style="margin:0 0 8px;">
         <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" style="flex:1;" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
@@ -1106,15 +1155,17 @@ function renderStatsDashboard() {
         </button>
       </div>
       <div class="filter-bar" style="margin-bottom:0;">
-        <button class="filter-pill ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
-        <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; renderStatsDashboard();">Mistakes + Star (${mistakeOrStarCount})</button>
-        <button class="filter-pill ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; renderStatsDashboard();">Wrong (${wrongCount})</button>
-        <button class="filter-pill ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; renderStatsDashboard();">★ Starred (${starCount})</button>
-        <button class="filter-pill ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; renderStatsDashboard();">Skipped (${skipCount})</button>
+        <button class="filter-pill ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
+        <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderStatsDashboard();">Mistakes + Star (${mistakeOrStarCount})</button>
+        <button class="filter-pill ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderStatsDashboard();">Wrong (${wrongCount})</button>
+        <button class="filter-pill ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderStatsDashboard();">★ Starred (${starCount})</button>
+        <button class="filter-pill ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderStatsDashboard();">Skipped (${skipCount})</button>
       </div>
+      ${vaultTopPagerHtml}
     </div>
 
     ${vaultCardsHtml}
+    ${vaultBottomPagerHtml}
   `;
   const chartScroll = document.getElementById("stats-chart-scroll");
   if (chartScroll && chartScroll.scrollWidth > chartScroll.clientWidth) {
