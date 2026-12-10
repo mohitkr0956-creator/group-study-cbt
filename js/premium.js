@@ -652,6 +652,15 @@ function openStatsChartRecord(sourceType, rawId) {
   }
 }
 
+function scrollToVaultAnchor(mode = "instant") {
+  const el = document.getElementById("vault-section-anchor");
+  if (!el) return;
+  const topbar = document.getElementById("app-topbar");
+  const offset = (topbar ? topbar.offsetHeight : 58) + 8;
+  const targetY = Math.max(0, Math.round(el.getBoundingClientRect().top + (window.scrollY || 0) - offset));
+  window.scrollTo({ top: targetY, behavior: mode === "smooth" ? "smooth" : "instant" });
+}
+
 function selectStatsCategoryForVault(folderKey, sourceType = "") {
   haptic(10);
   vaultSourceFilter =
@@ -663,9 +672,7 @@ function selectStatsCategoryForVault(folderKey, sourceType = "") {
   vaultCategoryFilter = folderKey;
   vaultSubjectFilter = "all";
   vaultPage = 1;
-  renderStatsDashboard();
-  const el = document.getElementById("vault-section-anchor");
-  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  renderVaultSectionOnly({ scrollToVault: "smooth", animateCards: true });
 }
 
 function toggleLeitnerBoxFilter(boxNum) {
@@ -673,22 +680,334 @@ function toggleLeitnerBoxFilter(boxNum) {
   const target = `box${boxNum}`;
   vaultFilter = vaultFilter === target ? "all" : target;
   vaultPage = 1;
-  renderStatsDashboard();
+  renderVaultSectionOnly({ scrollToVault: false, animateCards: true });
 }
 
-function goVaultPage(pageNum) {
+function goVaultPage(pageNum, fromPos = "top") {
   haptic(8);
   vaultPage = Math.max(1, Number(pageNum) || 1);
-  renderStatsDashboard();
-  requestAnimationFrame(() => {
-    const el = document.getElementById("vault-section-anchor");
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  renderVaultSectionOnly({
+    scrollToVault: fromPos === "bottom" ? "instant" : false,
+    animateCards: true
   });
 }
 
 function startLeitnerDueQuiz() {
   vaultFilter = "due";
   startRevisionQuiz();
+}
+
+function buildStatsVaultInnerHtml(data) {
+  if (!["all", "pyq_subject", "pyq_full", "group"].includes(vaultSourceFilter)) {
+    vaultSourceFilter = "all";
+  }
+
+  const vaultSourceRecords = data.testRecords.filter(
+    (t) => vaultSourceFilter === "all" || t.sourceType === vaultSourceFilter
+  );
+  const usedFolderKeys = Array.from(new Set(vaultSourceRecords.map((t) => t.folderKey)));
+  if (vaultCategoryFilter !== "all" && !usedFolderKeys.includes(vaultCategoryFilter)) {
+    vaultCategoryFilter = "all";
+  }
+
+  const matchingTestsForDropdown = vaultSourceRecords.filter(
+    (t) => vaultCategoryFilter === "all" || t.folderKey === vaultCategoryFilter
+  );
+  if (vaultSubjectFilter !== "all" && !matchingTestsForDropdown.some((t) => t.id === vaultSubjectFilter)) {
+    vaultSubjectFilter = "all";
+  }
+
+  const catOptions = [
+    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Subjects (${usedFolderKeys.length})</option>`,
+    ...usedFolderKeys.map((fk) => {
+      const m = getStatsFolderMeta(fk, vaultSourceFilter);
+      return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
+    })
+  ].join("");
+
+  const subOptions = [
+    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters / Tests (${matchingTestsForDropdown.length})</option>`,
+    ...matchingTestsForDropdown.map(
+      (t) => `<option value="${esc(t.id)}" ${vaultSubjectFilter === t.id ? "selected" : ""}>${esc(t.title)}</option>`
+    )
+  ].join("");
+
+  const scopedVaultBase = data.vaultItems.filter((item) => {
+    if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
+    if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
+    if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
+    return true;
+  });
+
+  // Compute Leitner Box stats once (strict lock + per-box due + next unlock countdown)
+  const lMap = cbtLeitnerLoadMap();
+  const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const boxDueCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  let dueCount = 0;
+  let masteredCount = 0;
+  let nextUnlockMinDays = Infinity;
+  let nextUnlockCount = 0;
+
+  scopedVaultBase.forEach((item) => {
+    if (!item.isWrong && !item.isStarred) return;
+    const lst = cbtLeitnerGetState(item.uidKey, lMap);
+    boxCounts[lst.box] = (boxCounts[lst.box] || 0) + 1;
+    if (lst.isDue) {
+      dueCount++;
+      boxDueCounts[lst.box] = (boxDueCounts[lst.box] || 0) + 1;
+    } else if (lst.daysLeft > 0) {
+      if (lst.daysLeft < nextUnlockMinDays) {
+        nextUnlockMinDays = lst.daysLeft;
+        nextUnlockCount = 1;
+      } else if (lst.daysLeft === nextUnlockMinDays) {
+        nextUnlockCount++;
+      }
+    }
+    if (lst.isMastered) masteredCount++;
+  });
+
+  const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
+  const starCount = scopedVaultBase.filter((x) => x.isStarred).length;
+  const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
+  const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
+
+  const vaultPyqSubCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_subject" && (x.isWrong || x.isStarred)).length;
+  const vaultPyqFullCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_full" && (x.isWrong || x.isStarred)).length;
+  const vaultGroupCnt = data.vaultItems.filter((x) => x.sourceType === "group" && (x.isWrong || x.isStarred)).length;
+  const vaultAllSrcCnt = vaultPyqSubCnt + vaultPyqFullCnt + vaultGroupCnt;
+
+  let filteredVault = scopedVaultBase.filter((item) => {
+    if (vaultFilter === "wrong") return item.isWrong;
+    if (vaultFilter === "starred") return item.isStarred;
+    if (vaultFilter === "skipped") return item.isSkipped;
+    if (vaultFilter === "due") {
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
+    }
+    if (/^box[1-4]$/.test(vaultFilter)) {
+      const targetB = Number(vaultFilter.slice(3));
+      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).box === targetB;
+    }
+    return item.isWrong || item.isStarred;
+  });
+
+  if (vaultFilter === "due") {
+    filteredVault = filteredVault
+      .slice()
+      .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
+  } else {
+    filteredVault = filteredVault.slice().reverse();
+  }
+
+  const totalVaultCount = filteredVault.length;
+  const totalVaultPages = Math.max(1, Math.ceil(totalVaultCount / VAULT_PAGE_SIZE));
+  if (vaultPage > totalVaultPages) vaultPage = totalVaultPages;
+  if (vaultPage < 1) vaultPage = 1;
+  const vaultStartIdx = (vaultPage - 1) * VAULT_PAGE_SIZE;
+  const vaultEndIdx = Math.min(totalVaultCount, vaultStartIdx + VAULT_PAGE_SIZE);
+  const pagedVault = filteredVault.slice(vaultStartIdx, vaultEndIdx);
+
+  const vaultTopPagerHtml =
+    totalVaultPages > 1
+      ? `<div class="vault-pager-inline">
+           <span class="muted" style="font-size:11.5px;font-weight:700;">Showing Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</span>
+           <div style="display:flex;align-items:center;gap:6px;">
+             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 9px;font-size:11.5px;" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1}, 'top')">&larr; Prev</button>
+             <span style="font-size:11.5px;font-weight:800;color:var(--navy);">${vaultPage}/${totalVaultPages}</span>
+             <button type="button" class="btn btn-sm btn-primary" style="padding:4px 9px;font-size:11.5px;" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1}, 'top')">Next &rarr;</button>
+           </div>
+         </div>`
+      : "";
+
+  const vaultBottomPagerHtml =
+    totalVaultPages > 1
+      ? `<div class="card vault-bottom-pager">
+           <button type="button" class="btn btn-sm btn-outline" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1}, 'bottom')">&larr; Prev 30</button>
+           <div style="text-align:center;line-height:1.25;">
+             <div style="font-size:12.5px;font-weight:800;color:var(--navy);">Page ${vaultPage} / ${totalVaultPages}</div>
+             <div class="muted" style="font-size:11px;">Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</div>
+           </div>
+           <button type="button" class="btn btn-sm btn-primary" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1}, 'bottom')">Next 30 &rarr;</button>
+         </div>`
+      : "";
+
+  const vaultCardsHtml = pagedVault.length
+    ? pagedVault
+        .map((item, idx) => {
+          const isMistakeOrStar = item.isWrong || item.isStarred;
+          const lState = isMistakeOrStar ? cbtLeitnerGetState(item.uidKey, lMap) : null;
+          const tags = [
+            lState ? cbtLeitnerFormatBadgeHtml(lState) : "",
+            item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : "",
+            item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : "",
+            !item.isWrong && item.isSkipped ? `<span class="badge badge-skip">Skipped</span>` : "",
+            item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""
+          ]
+            .filter(Boolean)
+            .join(" ");
+
+          const ansBlock = vaultShowAnswers
+            ? `<div class="vault-ans-box">
+                 <div><b>Right Answer:</b> Option ${item.q.correct} — ${esc(item.q.options[item.q.correct])}</div>
+                 ${item.q.explanation ? `<div class="exp-text" style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
+               </div>`
+            : `<div class="meta-row" style="margin:6px 0 0;">
+                 <span><b>A:</b> ${esc(item.q.options.A)}</span>
+                 <span><b>B:</b> ${esc(item.q.options.B)}</span>
+                 <span><b>C:</b> ${esc(item.q.options.C)}</span>
+                 <span><b>D:</b> ${esc(item.q.options.D)}</span>
+               </div>`;
+
+          const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
+
+          return `
+            <div class="card vault-card perf-card" style="padding:14px;">
+              <div class="card-header" style="margin-bottom:6px;">
+                <span class="muted" style="font-size:11.5px;">${subLine}</span>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
+              </div>
+              <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${vaultStartIdx + idx + 1}. ${esc(item.q.text)}</div>
+              ${ansBlock}
+            </div>`;
+        })
+        .join("")
+    : `<div class="card muted">${vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai."}</div>`;
+
+  const leitnerBoxesHtml = [
+    { b: 1, lbl: "Box 1 (1d)" },
+    { b: 2, lbl: "Box 2 (3d)" },
+    { b: 3, lbl: "Box 3 (7d)" },
+    { b: 4, lbl: "Box 4 (14d)" }
+  ]
+    .map(({ b, lbl }) => {
+      const isAct = vaultFilter === `box${b}`;
+      const totalB = boxCounts[b] || 0;
+      const dueB = boxDueCounts[b] || 0;
+      const subHtml =
+        totalB === 0
+          ? `<span class="leitner-box-sub">—</span>`
+          : dueB > 0
+          ? `<span class="leitner-box-sub has-due">🔓 ${dueB} Due</span>`
+          : `<span class="leitner-box-sub is-locked">🔒 Locked</span>`;
+      return `<div class="leitner-box-pill ${isAct ? "box-active" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
+        <strong>${totalB}</strong>
+        <span>${lbl}</span>
+        ${subHtml}
+      </div>`;
+    })
+    .join("");
+
+  // Compute unlocked (practiceable) count for current active vault filter
+  const isSkippedFilter = vaultFilter === "skipped";
+  let filterDueCount = 0;
+  let filterNextDays = Infinity;
+  filteredVault.forEach((item) => {
+    if (isSkippedFilter) {
+      filterDueCount++;
+      return;
+    }
+    const lst = cbtLeitnerGetState(item.uidKey, lMap);
+    if (lst.isDue) filterDueCount++;
+    else if (lst.daysLeft > 0 && lst.daysLeft < filterNextDays) filterNextDays = lst.daysLeft;
+  });
+
+  const headerPracticeBtnHtml = !filteredVault.length
+    ? ""
+    : filterDueCount > 0
+    ? `<button class="btn btn-sm btn-success" onclick="startRevisionQuiz()">▶ ${isSkippedFilter ? "Practice" : "Due Test"} (${Math.min(filterDueCount, 25)})</button>`
+    : `<button class="btn btn-sm btn-outline" style="opacity:0.82;" onclick="startRevisionQuiz()">🔒 Locked (${filterNextDays < Infinity ? (filterNextDays === 1 ? "Kal" : `${filterNextDays}d`) : "Wait"})</button>`;
+
+  const nextUnlockBannerText =
+    nextUnlockMinDays < Infinity
+      ? `Agla unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
+      : "Sabhi cards revised hain!";
+
+  return `
+    <div id="vault-section-anchor" class="section-title">
+      <span>Mistake Notebook & ★ Star Vault</span>
+      ${headerPracticeBtnHtml}
+    </div>
+
+    <div class="card vault-ctrl-card">
+      <div style="margin-bottom:9px;">
+        <div class="leitner-strip">${leitnerBoxesHtml}</div>
+        ${
+          dueCount > 0
+            ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ka target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
+        }
+      </div>
+
+      <div id="vault-source-strip" class="result-switcher" style="padding-bottom:8px;">
+        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">All (${vaultAllSrcCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">🎯 Full (${vaultPyqFullCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">👥 Group (${vaultGroupCnt})</button>
+      </div>
+
+      <div class="vault-select-row">
+        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">${catOptions}</select>
+        <select onchange="vaultSubjectFilter=this.value; vaultPage=1; renderVaultSectionOnly({animateCards:true});">${subOptions}</select>
+      </div>
+
+      <div class="vault-chip-row-2">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Mistakes + ★ (${mistakeOrStarCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">⏰ Due Today (${dueCount})</button>
+      </div>
+
+      <div class="vault-chip-row-3">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Wrong (${wrongCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">★ Star (${starCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Skip (${skipCount})</button>
+      </div>
+
+      <div class="vault-action-row">
+        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderVaultSectionOnly({animateCards:false});">
+          ${vaultShowAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
+        </button>
+        <button type="button" class="btn btn-sm btn-purple" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
+          ⚡ Flashcards (${Math.min(filteredVault.length, 30)})
+        </button>
+      </div>
+      ${vaultTopPagerHtml}
+    </div>
+
+    <div id="vault-cards-wrap">
+      ${vaultCardsHtml}
+      ${vaultBottomPagerHtml}
+    </div>`;
+}
+
+function renderVaultSectionOnly(opts = {}) {
+  const root = document.getElementById("stats-vault-root");
+  if (!root) {
+    renderStatsDashboard();
+    if (opts.scrollToVault) scrollToVaultAnchor(opts.scrollToVault);
+    return;
+  }
+
+  const prevStrip = document.getElementById("vault-source-strip");
+  const savedStripLeft = prevStrip ? prevStrip.scrollLeft : 0;
+
+  const data = collectMyVaultAndStats();
+  root.innerHTML = buildStatsVaultInnerHtml(data);
+
+  const newStrip = document.getElementById("vault-source-strip");
+  if (newStrip && savedStripLeft > 0) {
+    newStrip.scrollLeft = savedStripLeft;
+  }
+
+  if (opts.scrollToVault) {
+    scrollToVaultAnchor(opts.scrollToVault);
+  }
+
+  if (opts.animateCards) {
+    const cardsWrap = document.getElementById("vault-cards-wrap");
+    if (cardsWrap) {
+      cardsWrap.classList.remove("cbt-vault-fade");
+      void cardsWrap.offsetWidth;
+      cardsWrap.classList.add("cbt-vault-fade");
+    }
+  }
 }
 
 function renderStatsDashboard() {
@@ -833,183 +1152,6 @@ function renderStatsDashboard() {
         .join("")
     : `<div class="muted" style="font-size:13px;padding:12px 0;">Is filter me abhi koi test nahi hai.</div>`;
 
-  // =========================================================
-  // MISTAKE NOTEBOOK & INTERACTIVE LEITNER BOX VAULT
-  // =========================================================
-  if (!["all", "pyq_subject", "pyq_full", "group"].includes(vaultSourceFilter)) {
-    vaultSourceFilter = "all";
-  }
-
-  const vaultSourceRecords = data.testRecords.filter(
-    (t) => vaultSourceFilter === "all" || t.sourceType === vaultSourceFilter
-  );
-  const usedFolderKeys = Array.from(new Set(vaultSourceRecords.map((t) => t.folderKey)));
-  if (vaultCategoryFilter !== "all" && !usedFolderKeys.includes(vaultCategoryFilter)) {
-    vaultCategoryFilter = "all";
-  }
-
-  const matchingTestsForDropdown = vaultSourceRecords.filter(
-    (t) => vaultCategoryFilter === "all" || t.folderKey === vaultCategoryFilter
-  );
-  if (vaultSubjectFilter !== "all" && !matchingTestsForDropdown.some((t) => t.id === vaultSubjectFilter)) {
-    vaultSubjectFilter = "all";
-  }
-
-  const catOptions = [
-    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Subjects (${usedFolderKeys.length})</option>`,
-    ...usedFolderKeys.map((fk) => {
-      const m = getStatsFolderMeta(fk, vaultSourceFilter);
-      return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
-    })
-  ].join("");
-
-  const subOptions = [
-    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters / Tests (${matchingTestsForDropdown.length})</option>`,
-    ...matchingTestsForDropdown.map(
-      (t) => `<option value="${esc(t.id)}" ${vaultSubjectFilter === t.id ? "selected" : ""}>${esc(t.title)}</option>`
-    )
-  ].join("");
-
-  const scopedVaultBase = data.vaultItems.filter((item) => {
-    if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
-    if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
-    if (vaultSubjectFilter !== "all" && item.subId !== vaultSubjectFilter) return false;
-    return true;
-  });
-
-  // Compute Leitner Box stats once (strict lock + per-box due + next unlock countdown)
-  const lMap = cbtLeitnerLoadMap();
-  const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  const boxDueCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  let dueCount = 0;
-  let masteredCount = 0;
-  let nextUnlockMinDays = Infinity;
-  let nextUnlockCount = 0;
-
-  scopedVaultBase.forEach((item) => {
-    if (!item.isWrong && !item.isStarred) return;
-    const lst = cbtLeitnerGetState(item.uidKey, lMap);
-    boxCounts[lst.box] = (boxCounts[lst.box] || 0) + 1;
-    if (lst.isDue) {
-      dueCount++;
-      boxDueCounts[lst.box] = (boxDueCounts[lst.box] || 0) + 1;
-    } else if (lst.daysLeft > 0) {
-      if (lst.daysLeft < nextUnlockMinDays) {
-        nextUnlockMinDays = lst.daysLeft;
-        nextUnlockCount = 1;
-      } else if (lst.daysLeft === nextUnlockMinDays) {
-        nextUnlockCount++;
-      }
-    }
-    if (lst.isMastered) masteredCount++;
-  });
-
-  const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
-  const starCount = scopedVaultBase.filter((x) => x.isStarred).length;
-  const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
-  const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
-
-  const vaultPyqSubCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_subject" && (x.isWrong || x.isStarred)).length;
-  const vaultPyqFullCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_full" && (x.isWrong || x.isStarred)).length;
-  const vaultGroupCnt = data.vaultItems.filter((x) => x.sourceType === "group" && (x.isWrong || x.isStarred)).length;
-  const vaultAllSrcCnt = vaultPyqSubCnt + vaultPyqFullCnt + vaultGroupCnt;
-
-  let filteredVault = scopedVaultBase.filter((item) => {
-    if (vaultFilter === "wrong") return item.isWrong;
-    if (vaultFilter === "starred") return item.isStarred;
-    if (vaultFilter === "skipped") return item.isSkipped;
-    if (vaultFilter === "due") {
-      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
-    }
-    if (/^box[1-4]$/.test(vaultFilter)) {
-      const targetB = Number(vaultFilter.slice(3));
-      return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).box === targetB;
-    }
-    return item.isWrong || item.isStarred;
-  });
-
-  if (vaultFilter === "due") {
-    filteredVault = filteredVault
-      .slice()
-      .sort((a, b) => cbtLeitnerGetState(a.uidKey, lMap).box - cbtLeitnerGetState(b.uidKey, lMap).box);
-  } else {
-    filteredVault = filteredVault.slice().reverse();
-  }
-
-  const totalVaultCount = filteredVault.length;
-  const totalVaultPages = Math.max(1, Math.ceil(totalVaultCount / VAULT_PAGE_SIZE));
-  if (vaultPage > totalVaultPages) vaultPage = totalVaultPages;
-  if (vaultPage < 1) vaultPage = 1;
-  const vaultStartIdx = (vaultPage - 1) * VAULT_PAGE_SIZE;
-  const vaultEndIdx = Math.min(totalVaultCount, vaultStartIdx + VAULT_PAGE_SIZE);
-  const pagedVault = filteredVault.slice(vaultStartIdx, vaultEndIdx);
-
-  const vaultTopPagerHtml =
-    totalVaultPages > 1
-      ? `<div class="vault-pager-inline">
-           <span class="muted" style="font-size:11.5px;font-weight:700;">Showing Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</span>
-           <div style="display:flex;align-items:center;gap:6px;">
-             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 9px;font-size:11.5px;" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1})">&larr; Prev</button>
-             <span style="font-size:11.5px;font-weight:800;color:var(--navy);">${vaultPage}/${totalVaultPages}</span>
-             <button type="button" class="btn btn-sm btn-primary" style="padding:4px 9px;font-size:11.5px;" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1})">Next &rarr;</button>
-           </div>
-         </div>`
-      : "";
-
-  const vaultBottomPagerHtml =
-    totalVaultPages > 1
-      ? `<div class="card" style="padding:11px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-           <button type="button" class="btn btn-sm btn-outline" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1})">&larr; Prev 30</button>
-           <div style="text-align:center;line-height:1.25;">
-             <div style="font-size:12.5px;font-weight:800;color:var(--navy);">Page ${vaultPage} / ${totalVaultPages}</div>
-             <div class="muted" style="font-size:11px;">Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</div>
-           </div>
-           <button type="button" class="btn btn-sm btn-primary" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1})">Next 30 &rarr;</button>
-         </div>`
-      : "";
-
-  const vaultCardsHtml = pagedVault.length
-    ? pagedVault
-        .map((item, idx) => {
-          const isMistakeOrStar = item.isWrong || item.isStarred;
-          const lState = isMistakeOrStar ? cbtLeitnerGetState(item.uidKey, lMap) : null;
-          const tags = [
-            lState ? cbtLeitnerFormatBadgeHtml(lState) : "",
-            item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : "",
-            item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : "",
-            !item.isWrong && item.isSkipped ? `<span class="badge badge-skip">Skipped</span>` : "",
-            item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""
-          ]
-            .filter(Boolean)
-            .join(" ");
-
-          const ansBlock = vaultShowAnswers
-            ? `<div class="vault-ans-box">
-                 <div><b>Right Answer:</b> Option ${item.q.correct} — ${esc(item.q.options[item.q.correct])}</div>
-                 ${item.q.explanation ? `<div class="exp-text" style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
-               </div>`
-            : `<div class="meta-row" style="margin:6px 0 0;">
-                 <span><b>A:</b> ${esc(item.q.options.A)}</span>
-                 <span><b>B:</b> ${esc(item.q.options.B)}</span>
-                 <span><b>C:</b> ${esc(item.q.options.C)}</span>
-                 <span><b>D:</b> ${esc(item.q.options.D)}</span>
-               </div>`;
-
-          const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
-
-          return `
-            <div class="card vault-card perf-card" style="padding:14px;">
-              <div class="card-header" style="margin-bottom:6px;">
-                <span class="muted" style="font-size:11.5px;">${subLine}</span>
-                <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
-              </div>
-              <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${vaultStartIdx + idx + 1}. ${esc(item.q.text)}</div>
-              ${ansBlock}
-            </div>`;
-        })
-        .join("")
-    : `<div class="card muted anim-in">${vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai."}</div>`;
-
   const scopeSubtitle =
     statsScopeFilter === "pyq_subject"
       ? "PYQ Subject Chapters Record"
@@ -1019,54 +1161,7 @@ function renderStatsDashboard() {
       ? "Group & Admin Tests Record"
       : "Overall Summary (PYQ + Full Mocks + Group)";
 
-  const leitnerBoxesHtml = [
-    { b: 1, lbl: "Box 1 (1d)" },
-    { b: 2, lbl: "Box 2 (3d)" },
-    { b: 3, lbl: "Box 3 (7d)" },
-    { b: 4, lbl: "Box 4 (14d)" }
-  ]
-    .map(({ b, lbl }) => {
-      const isAct = vaultFilter === `box${b}`;
-      const totalB = boxCounts[b] || 0;
-      const dueB = boxDueCounts[b] || 0;
-      const subHtml =
-        totalB === 0
-          ? `<span class="leitner-box-sub">—</span>`
-          : dueB > 0
-          ? `<span class="leitner-box-sub has-due">🔓 ${dueB} Due</span>`
-          : `<span class="leitner-box-sub is-locked">🔒 Locked</span>`;
-      return `<div class="leitner-box-pill ${isAct ? "box-active" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
-        <strong>${totalB}</strong>
-        <span>${lbl}</span>
-        ${subHtml}
-      </div>`;
-    })
-    .join("");
-
-  // Compute unlocked (practiceable) count for current active vault filter
-  const isSkippedFilter = vaultFilter === "skipped";
-  let filterDueCount = 0;
-  let filterNextDays = Infinity;
-  filteredVault.forEach((item) => {
-    if (isSkippedFilter) {
-      filterDueCount++;
-      return;
-    }
-    const lst = cbtLeitnerGetState(item.uidKey, lMap);
-    if (lst.isDue) filterDueCount++;
-    else if (lst.daysLeft > 0 && lst.daysLeft < filterNextDays) filterNextDays = lst.daysLeft;
-  });
-
-  const headerPracticeBtnHtml = !filteredVault.length
-    ? ""
-    : filterDueCount > 0
-    ? `<button class="btn btn-sm btn-success" onclick="startRevisionQuiz()">▶ ${isSkippedFilter ? "Practice" : "Due Test"} (${Math.min(filterDueCount, 25)})</button>`
-    : `<button class="btn btn-sm btn-outline" style="opacity:0.82;" onclick="startRevisionQuiz()">🔒 Locked (${filterNextDays < Infinity ? (filterNextDays === 1 ? "Kal" : `${filterNextDays}d`) : "Wait"})</button>`;
-
-  const nextUnlockBannerText =
-    nextUnlockMinDays < Infinity
-      ? `Agla unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
-      : "Sabhi cards revised hain!";
+  const vaultInnerHtml = buildStatsVaultInnerHtml(data);
 
   view.innerHTML = `
     <div class="section-title" style="margin-top:0;">
@@ -1120,57 +1215,7 @@ function renderStatsDashboard() {
       </div>
     </div>
 
-    <div id="vault-section-anchor" class="section-title">
-      <span>Mistake Notebook & ★ Star Vault</span>
-      ${headerPracticeBtnHtml}
-    </div>
-
-    <div class="card vault-ctrl-card anim-in">
-      <div style="margin-bottom:9px;">
-        <div class="leitner-strip">${leitnerBoxesHtml}</div>
-        ${
-          dueCount > 0
-            ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
-            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ka target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
-        }
-      </div>
-
-      <div class="result-switcher" style="padding-bottom:8px;">
-        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
-      </div>
-
-      <div class="vault-select-row">
-        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">${catOptions}</select>
-        <select onchange="vaultSubjectFilter=this.value; vaultPage=1; renderStatsDashboard();">${subOptions}</select>
-      </div>
-
-      <div class="vault-chip-row-2">
-        <button type="button" class="vault-chip-btn ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderStatsDashboard();">Mistakes + ★ (${mistakeOrStarCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
-      </div>
-
-      <div class="vault-chip-row-3">
-        <button type="button" class="vault-chip-btn ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderStatsDashboard();">Wrong (${wrongCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderStatsDashboard();">★ Star (${starCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderStatsDashboard();">Skip (${skipCount})</button>
-      </div>
-
-      <div class="vault-action-row">
-        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
-          ${vaultShowAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
-        </button>
-        <button type="button" class="btn btn-sm btn-purple" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
-          ⚡ Flashcards (${Math.min(filteredVault.length, 30)})
-        </button>
-      </div>
-      ${vaultTopPagerHtml}
-    </div>
-
-    ${vaultCardsHtml}
-    ${vaultBottomPagerHtml}
+    <div id="stats-vault-root">${vaultInnerHtml}</div>
   `;
   const chartScroll = document.getElementById("stats-chart-scroll");
   if (chartScroll && chartScroll.scrollWidth > chartScroll.clientWidth) {
