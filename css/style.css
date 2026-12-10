@@ -2353,3 +2353,33 @@ html[data-theme="dark"] .vault-chip-btn.active {
   border-color: #6366f1 !important;
   color: #ffffff !important;
 }
+
+#vault-section-anchor {
+  scroll-margin-top: 68px;
+}
+
+#stats-vault-root {
+  overflow-anchor: none;
+}
+
+#vault-cards-wrap {
+  min-height: 220px;
+}
+
+.vault-bottom-pager {
+  padding: 11px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+@keyframes cbtVaultCardsIn {
+  from { opacity: 0.28; transform: translate3d(0, 7px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.cbt-vault-fade {
+  animation: cbtVaultCardsIn 0.17s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
