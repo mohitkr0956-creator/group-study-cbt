@@ -1377,19 +1377,11 @@ function renderRevisionQuiz() {
     })
     .join("");
 
-  const isLeitnerSession = !isHistoryPractice && !(revQuizMeta && revQuizMeta.isSkippedMode);
-  const nextStateAfterAns = chosen && isLeitnerSession ? cbtLeitnerGetState(item.uidKey) : null;
-  const leitnerMoveNote = nextStateAfterAns
-    ? chosen === item.q.correct
-      ? ` (Box ${nextStateAfterAns.box} me lock • ${cbtLeitnerDaysLabel(nextStateAfterAns.daysLeft)} unlock)`
-      : ` (Box 1 • Kal phir test hoga)`
-    : "";
-  const expHtml = chosen
-    ? `<div class="exp-box anim-in">
-         <div><b>${chosen === item.q.correct ? `✓ Bilkul Right!${leitnerMoveNote}` : `✕ Wrong${leitnerMoveNote} — Sahi Answer: Option ${item.q.correct}`}</b></div>
-         ${item.q.explanation ? `<div style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
-       </div>`
-    : "";
+  const expText = item.q.explanation ? String(item.q.explanation).trim() : "";
+  const expHtml =
+    chosen && expText
+      ? `<div class="exp-box"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+      : "";
 
   view.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
