@@ -2239,3 +2239,117 @@ html[data-theme="dark"] .cbt-blitz-badge-new {
   background: rgba(59, 130, 246, 0.22);
   color: #93c5fd;
 }
+
+/* =========================================================
+   15. CLEAN MISTAKE VAULT CONTROL PANEL (SYMMETRICAL GRID)
+========================================================= */
+.vault-ctrl-card {
+  padding: 12px !important;
+}
+
+.vault-select-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.vault-select-row select {
+  padding: 8px 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 11px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.vault-chip-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.vault-chip-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.vault-chip-btn {
+  width: 100%;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: var(--text);
+  border-radius: 11px;
+  padding: 7.5px 5px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  touch-action: manipulation;
+  transition: transform 0.12s ease-out, background-color 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out;
+}
+.vault-chip-btn:active {
+  transform: scale(0.96);
+}
+.vault-chip-btn.active {
+  background: linear-gradient(135deg, #4f46e5, #6366f1);
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.26);
+}
+
+.vault-action-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+
+.vault-action-row .btn {
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  border-radius: 11px;
+}
+
+.vault-pager-inline {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+}
+
+@media (max-width: 365px) {
+  .vault-chip-btn {
+    font-size: 11px;
+    padding: 7px 3px;
+  }
+  .vault-select-row select {
+    font-size: 12px;
+    padding: 7.5px 7px;
+  }
+}
+
+html[data-theme="dark"] .vault-chip-btn {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #e2e8f0 !important;
+}
+html[data-theme="dark"] .vault-chip-btn.active {
+  background: #4f46e5 !important;
+  border-color: #6366f1 !important;
+  color: #ffffff !important;
+}
