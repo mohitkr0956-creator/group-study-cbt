@@ -946,7 +946,7 @@ function renderStatsDashboard() {
 
   const vaultTopPagerHtml =
     totalVaultPages > 1
-      ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:9px;padding-top:9px;border-top:1px dashed var(--border);">
+      ? `<div class="vault-pager-inline">
            <span class="muted" style="font-size:11.5px;font-weight:700;">Showing Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</span>
            <div style="display:flex;align-items:center;gap:6px;">
              <button type="button" class="btn btn-sm btn-outline" style="padding:4px 9px;font-size:11.5px;" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1})">&larr; Prev</button>
@@ -1125,7 +1125,7 @@ function renderStatsDashboard() {
       ${headerPracticeBtnHtml}
     </div>
 
-    <div class="card anim-in" style="padding:13px;">
+    <div class="card vault-ctrl-card anim-in">
       <div style="margin-bottom:9px;">
         <div class="leitner-strip">${leitnerBoxesHtml}</div>
         ${
@@ -1136,30 +1136,35 @@ function renderStatsDashboard() {
       </div>
 
       <div class="result-switcher" style="padding-bottom:8px;">
-        <button class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
-        <button class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">All (${vaultAllSrcCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">🎯 Full (${vaultPyqFullCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">👥 Group (${vaultGroupCnt})</button>
       </div>
 
-      <div class="grid-2" style="margin-bottom:8px;">
+      <div class="vault-select-row">
         <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; vaultPage=1; renderStatsDashboard();">${catOptions}</select>
         <select onchange="vaultSubjectFilter=this.value; vaultPage=1; renderStatsDashboard();">${subOptions}</select>
       </div>
-      <div class="btn-row" style="margin:0 0 8px;">
-        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" style="flex:1;" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
+
+      <div class="vault-chip-row-2">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderStatsDashboard();">Mistakes + ★ (${mistakeOrStarCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
+      </div>
+
+      <div class="vault-chip-row-3">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderStatsDashboard();">Wrong (${wrongCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderStatsDashboard();">★ Star (${starCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderStatsDashboard();">Skip (${skipCount})</button>
+      </div>
+
+      <div class="vault-action-row">
+        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderStatsDashboard();">
           ${vaultShowAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
         </button>
-        <button type="button" class="btn btn-sm btn-purple" style="flex:1;" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
+        <button type="button" class="btn btn-sm btn-purple" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
           ⚡ Flashcards (${Math.min(filteredVault.length, 30)})
         </button>
-      </div>
-      <div class="filter-bar" style="margin-bottom:0;">
-        <button class="filter-pill ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderStatsDashboard();">⏰ Due Today (${dueCount})</button>
-        <button class="filter-pill ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderStatsDashboard();">Mistakes + Star (${mistakeOrStarCount})</button>
-        <button class="filter-pill ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderStatsDashboard();">Wrong (${wrongCount})</button>
-        <button class="filter-pill ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderStatsDashboard();">★ Starred (${starCount})</button>
-        <button class="filter-pill ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderStatsDashboard();">Skipped (${skipCount})</button>
       </div>
       ${vaultTopPagerHtml}
     </div>
