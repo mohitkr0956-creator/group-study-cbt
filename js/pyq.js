@@ -3469,14 +3469,11 @@ function renderPyqStatsWidget(containerId) {
   const el = document.getElementById(containerId);
   if (!el || !currentUser) return;
 
-  Promise.all([
-    loadPyqIndex(false),
-    typeof cbtCloudSyncLoad === "function" ? cbtCloudSyncLoad(false) : Promise.resolve()
-  ]).then(() => {
+  const paintWidget = () => {
     const box = document.getElementById(containerId);
-    if (!box) return;
+    if (!box || !currentUser) return;
     const daily = getDailyPracticeStats();
-    const attList = Object.values(pyqIndexCache.attempts || {});
+    const attList = Object.values((pyqIndexCache && pyqIndexCache.attempts) || {});
     const fullAtts = attList.filter((a) => a.type === "full");
     const chapAtts = attList.filter((a) => a.type === "chapter");
 
@@ -3499,7 +3496,7 @@ function renderPyqStatsWidget(containerId) {
       .join("");
 
     box.innerHTML = `
-      <div class="card anim-in" style="background:linear-gradient(135deg,#fffbeb,#fff);border-color:#fde68a;">
+      <div class="card" style="background:linear-gradient(135deg,#fffbeb,#fff);border-color:#fde68a;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
           <div>
             <strong style="font-size:14px;color:#92400e;">🔥 Daily PYQ & Practice Goal</strong>
@@ -3516,7 +3513,26 @@ function renderPyqStatsWidget(containerId) {
         </div>
         ${readinessPills ? `<div class="status-chips" style="margin:8px 0 0;">${readinessPills}</div>` : ""}
       </div>`;
-  });
+  };
+
+  const hasWarmPyq = typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.uid === currentUser.id;
+  const hasWarmSync =
+    typeof cbtCloudSyncLoad !== "function" ||
+    (typeof cbtCloudSync !== "undefined" && cbtCloudSync && cbtCloudSync.loaded && cbtCloudSync.uid === currentUser.id);
+
+  // Cache warm hone par 0ms synchronous paint — zero layout shift / zero jhatka!
+  if (hasWarmPyq) {
+    paintWidget();
+  }
+
+  if (!hasWarmPyq || !hasWarmSync) {
+    Promise.all([
+      hasWarmPyq ? Promise.resolve() : loadPyqIndex(false),
+      hasWarmSync ? Promise.resolve() : cbtCloudSyncLoad(false)
+    ]).then(() => {
+      paintWidget();
+    });
+  }
 }
 
 /* =========================================================
