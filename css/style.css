@@ -1934,7 +1934,7 @@ html[data-theme="dark"] .nav-item.active {
 }
 
 /* =========================================================
-   13. DIRECT-TAP TESTBOOK INTERACTIVE PRACTICE (COMPACT & ROUND)
+   13. DIRECT-TAP QUICK PRACTICE (COMPACT & ROUND)
 ========================================================= */
 .cbt-tb-tap-card {
   cursor: pointer;
@@ -2166,8 +2166,7 @@ html[data-theme="dark"] .cbt-tb-record-pill.rec-skip {
 /* =========================================================
    14. UNIVERSAL NATIVE-FEEL QUESTION SLIDER + SMART BLITZ TAGS
 ========================================================= */
-/* Strict clip prevents any horizontal overflow or bottom-nav jump */
-#main-view,
+/* Keep overflow clipping only on exam-body (never on #main-view so sticky bars never hitch) */
 .exam-body {
   overflow-x: clip;
 }
@@ -2175,50 +2174,30 @@ html[data-theme="dark"] .cbt-tb-record-pill.rec-skip {
 /* Let browser handle vertical scroll natively while handing horizontal swipes cleanly to JS */
 .exam-body > .card,
 .cbt-tb-card,
+.cbt-uv-card,
 .exam-body .option-btn,
-.cbt-tb-card .option-btn {
+.cbt-tb-card .option-btn,
+.cbt-uv-card .option-btn {
   touch-action: pan-y;
 }
 
-@keyframes cbtSlideOutNext {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0.12; transform: translate3d(-28px, 0, 0); }
-}
-
-@keyframes cbtSlideOutPrev {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0.12; transform: translate3d(28px, 0, 0); }
-}
-
 @keyframes cbtSlideInNext {
-  from { opacity: 0.18; transform: translate3d(34px, 0, 0); }
+  from { opacity: 0.35; transform: translate3d(26px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes cbtSlideInPrev {
-  from { opacity: 0.18; transform: translate3d(-34px, 0, 0); }
+  from { opacity: 0.35; transform: translate3d(-26px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
-.cbt-slide-out-next {
-  animation: cbtSlideOutNext 0.085s ease-out forwards !important;
-  will-change: transform, opacity;
-  pointer-events: none;
-}
-
-.cbt-slide-out-prev {
-  animation: cbtSlideOutPrev 0.085s ease-out forwards !important;
-  will-change: transform, opacity;
-  pointer-events: none;
-}
-
 .cbt-slide-in-next {
-  animation: cbtSlideInNext 0.19s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  animation: cbtSlideInNext 0.14s cubic-bezier(0.22, 1, 0.36, 1) both !important;
   will-change: transform, opacity;
 }
 
 .cbt-slide-in-prev {
-  animation: cbtSlideInPrev 0.19s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  animation: cbtSlideInPrev 0.14s cubic-bezier(0.22, 1, 0.36, 1) both !important;
   will-change: transform, opacity;
 }
 
@@ -2270,12 +2249,6 @@ html[data-theme="dark"] .cbt-blitz-badge-new {
   margin-bottom: 6px;
 }
 
-.vault-chip-row-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
 .vault-chip-btn {
   width: 100%;
   border: 1.5px solid #cbd5e1;
@@ -2294,7 +2267,7 @@ html[data-theme="dark"] .cbt-blitz-badge-new {
   overflow: hidden;
   text-overflow: ellipsis;
   touch-action: manipulation;
-  transition: transform 0.12s ease-out, background-color 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out;
+  transition: transform 0.12s ease-out, background-color 0.12s ease-out, border-color 0.12s ease-out;
 }
 .vault-chip-btn:active {
   transform: scale(0.96);
@@ -2320,16 +2293,6 @@ html[data-theme="dark"] .cbt-blitz-badge-new {
   padding: 8px 10px;
   font-size: 12.5px;
   border-radius: 11px;
-}
-
-.vault-pager-inline {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-top: 9px;
-  padding-top: 9px;
-  border-top: 1px dashed var(--border);
 }
 
 @media (max-width: 365px) {
@@ -2362,24 +2325,229 @@ html[data-theme="dark"] .vault-chip-btn.active {
   overflow-anchor: none;
 }
 
-#vault-cards-wrap {
-  min-height: 220px;
+/* =========================================================
+   16. ACTION PANELS & ULTRA-SMOOTH MOBILE PERFORMANCE
+========================================================= */
+.uv-action-panel {
+  padding: 13px !important;
 }
 
-.vault-bottom-pager {
-  padding: 11px 12px;
+.uv-panel-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  color: var(--navy);
 }
 
-@keyframes cbtVaultCardsIn {
-  from { opacity: 0.28; transform: translate3d(0, 7px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+.uv-mode-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.cbt-vault-fade {
-  animation: cbtVaultCardsIn 0.17s cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: transform, opacity;
+.uv-mode-grid-2 .btn {
+  width: 100%;
+  padding: 10px 8px;
+  font-size: 13px;
+}
+
+.uv-panel-hint {
+  margin-top: 9px;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--muted);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 8px 10px;
+}
+
+.vault-launch-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.vault-active-box-note {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cbt-uv-mini-btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: var(--navy);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.cbt-uv-mini-btn:active {
+  transform: scale(0.94);
+}
+
+html[data-theme="dark"] .uv-panel-hint {
+  background: #172033 !important;
+  border-color: #2b374b !important;
+  color: #94a3b8 !important;
+}
+html[data-theme="dark"] .cbt-uv-mini-btn {
+  background: #1e293b !important;
+  border-color: #475569 !important;
+  color: #f1f5f9 !important;
+}
+
+/* Mobile 60fps: eliminate heavy transition:all repaints on touch devices */
+@media (max-width: 600px) {
+  .btn,
+  .stat-box,
+  .mode-toggle-btn,
+  .ai-mode-btn,
+  .mark-toggle,
+  .quick-pill,
+  .pill-solved-btn {
+    transition: transform 0.1s ease-out, background-color 0.12s ease-out, border-color 0.12s ease-out;
+  }
+}
+
+/* Clean Clickable Answer Key & Solutions Card (Group & Admin Result) */
+.sol-launch-card {
+  padding: 14px !important;
+  border: 1.5px solid #c7d2fe;
+  background: linear-gradient(135deg, #ffffff 0%, #f5f7ff 100%);
+  cursor: pointer;
+}
+
+.sol-launch-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sol-launch-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  flex-shrink: 0;
+}
+
+.sol-launch-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.sol-launch-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+
+.sol-qcnt-pill {
+  background: var(--surface-alt);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.sol-launch-title {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--navy);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.sol-launch-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 11px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 5px;
+}
+
+.sol-launch-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(99, 102, 241, 0.28);
+  flex-wrap: wrap;
+}
+
+.sol-launch-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.sol-launch-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #4f46e5, #6366f1);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+  flex-shrink: 0;
+}
+
+@media (max-width: 480px) {
+  .sol-launch-card {
+    padding: 13px !important;
+  }
+  .sol-launch-icon {
+    width: 40px;
+    height: 40px;
+    font-size: 19px;
+    border-radius: 12px;
+  }
+  .sol-launch-title {
+    font-size: 14.5px;
+  }
+  .sol-launch-cta {
+    width: 100%;
+    justify-content: center;
+    padding: 8px 12px;
+    font-size: 12.5px;
+  }
+}
+
+html[data-theme="dark"] .sol-launch-card {
+  background: linear-gradient(135deg, #111827 0%, #172038 100%) !important;
+  border-color: #3730a3 !important;
+}
+
+html[data-theme="dark"] .sol-qcnt-pill {
+  background: #1e293b !important;
+  border-color: #334155 !important;
+  color: #cbd5e1 !important;
+}
+
+html[data-theme="dark"] .sol-launch-footer {
+  border-top-color: rgba(129, 140, 248, 0.25);
 }
