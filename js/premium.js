@@ -9,9 +9,6 @@ let vaultSourceFilter = "all";    // 'all' | 'pyq_subject' | 'pyq_full' | 'group
 let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | 'NTPC' | ...
 let vaultFilter = "all";          // 'all' | 'due' | 'wrong' | 'starred' | 'skipped' | 'box1'..'box4'
 let vaultSubjectFilter = "all";   // 'all' | specific test/chapter key
-let vaultShowAnswers = false;
-let vaultPage = 1;
-const VAULT_PAGE_SIZE = 30;
 
 // Mini Revision & Re-Attempt Quiz State (Local practice only, cloud data untouched)
 let revQuizActive = false;
@@ -133,7 +130,7 @@ function openBulkParserModal() {
 
   openModal(
     "Bulk Question Paste (Smart Parser)",
-    `<p class="muted" style="margin-bottom:10px;">PDF, WhatsApp ya Notes se 10–25 questions ek saath paste karo. App automatically Question, Options (A-D), Answer aur Solution alag kar dega.</p>
+    `<p class="muted" style="margin-bottom:10px;">PDF, Chat ya Notes se 10–25 questions ek saath paste karo. App automatically Question, Options (A-D), Answer aur Solution alag kar dega.</p>
      <div class="bulk-format-hint">
        <b>Format Example:</b><br/>
        1. Bharat ka samvidhan kab lagu hua?<br/>
@@ -351,10 +348,6 @@ async function renderStatsTab(forceReload = false) {
     typeof cbtCloudSyncLoad === "function" &&
     (forceReload || typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
 
-  if (forceReload || statsLoadedForUid !== currentUser.id) {
-    vaultPage = 1;
-  }
-
   // Explicit Sync button par hi spinner dikhao; normal My Stats click par 0ms instant open!
   if (forceReload) {
     setLoading(true, "Syncing...");
@@ -373,6 +366,7 @@ async function renderStatsTab(forceReload = false) {
     if (!currentUser || activeTab !== "stats") return false;
     if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
     if (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) return false;
+    if (typeof cbtUvActive !== "undefined" && cbtUvActive) return false;
     return true;
   };
 
@@ -502,6 +496,7 @@ function collectMyVaultAndStats() {
       set.questions.forEach((q) => {
         const chosen = att.answers ? att.answers[q.id] || null : null;
         const isStarred = Boolean(markedMap[q.id]);
+        const isRight = Boolean(chosen && chosen === q.correct);
         const isWrong = Boolean(chosen && chosen !== q.correct);
         const isSkipped = !chosen;
 
@@ -511,23 +506,23 @@ function collectMyVaultAndStats() {
           testTimedCount++;
         }
 
-        if (isWrong || isStarred || isSkipped) {
-          vaultItems.push({
-            uidKey: `${sub.id}_${q.id}`,
-            sourceType: "group",
-            sourceBadge: single ? "👑 Admin" : "👥 Group",
-            subId: sub.id,
-            subTitle: getTestDisplayTitle(sub),
-            folderKey,
-            isSingle: single,
-            authorName: author.name,
-            q,
-            chosen,
-            isWrong,
-            isStarred,
-            isSkipped
-          });
-        }
+        vaultItems.push({
+          uidKey: `${sub.id}_${q.id}`,
+          sourceType: "group",
+          sourceBadge: single ? "👑 Admin" : "👥 Group",
+          subId: sub.id,
+          subTitle: getTestDisplayTitle(sub),
+          folderKey,
+          isSingle: single,
+          authorName: author.name,
+          q,
+          chosen,
+          timeSec: qTimes[q.id] || 0,
+          isRight,
+          isWrong,
+          isStarred,
+          isSkipped
+        });
       });
     });
 
@@ -583,6 +578,7 @@ function collectMyVaultAndStats() {
         questions.forEach((q) => {
           const chosen = answersMap[q.id] || null;
           const isStarred = Boolean(markedMap[q.id]);
+          const isRight = Boolean(chosen && chosen === q.correct);
           const isWrong = Boolean(chosen && chosen !== q.correct);
           const isSkipped = !chosen;
 
@@ -592,23 +588,23 @@ function collectMyVaultAndStats() {
             testTimedCount++;
           }
 
-          if (isWrong || isStarred || isSkipped) {
-            vaultItems.push({
-              uidKey: `pyq_${attDoc.pyqId}_${q.id}`,
-              sourceType,
-              sourceBadge: isFull ? "🎯 Full Mock" : "📚 PYQ",
-              subId: namespacedSubId,
-              subTitle: title,
-              folderKey,
-              isSingle: true,
-              authorName: "",
-              q,
-              chosen,
-              isWrong,
-              isStarred,
-              isSkipped
-            });
-          }
+          vaultItems.push({
+            uidKey: `pyq_${attDoc.pyqId}_${q.id}`,
+            sourceType,
+            sourceBadge: isFull ? "🎯 Full Mock" : "📚 PYQ",
+            subId: namespacedSubId,
+            subTitle: title,
+            folderKey,
+            isSingle: true,
+            authorName: "",
+            q,
+            chosen,
+            timeSec: qTimes[q.id] || 0,
+            isRight,
+            isWrong,
+            isStarred,
+            isSkipped
+          });
         });
         if (!testTimeSec && calcTime > 0) testTimeSec = calcTime;
       } else {
@@ -671,25 +667,14 @@ function selectStatsCategoryForVault(folderKey, sourceType = "") {
       : "all";
   vaultCategoryFilter = folderKey;
   vaultSubjectFilter = "all";
-  vaultPage = 1;
-  renderVaultSectionOnly({ scrollToVault: "smooth", animateCards: true });
+  renderVaultSectionOnly({ scrollToVault: "smooth" });
 }
 
 function toggleLeitnerBoxFilter(boxNum) {
   haptic(8);
   const target = `box${boxNum}`;
   vaultFilter = vaultFilter === target ? "all" : target;
-  vaultPage = 1;
-  renderVaultSectionOnly({ scrollToVault: false, animateCards: true });
-}
-
-function goVaultPage(pageNum, fromPos = "top") {
-  haptic(8);
-  vaultPage = Math.max(1, Number(pageNum) || 1);
-  renderVaultSectionOnly({
-    scrollToVault: fromPos === "bottom" ? "instant" : false,
-    animateCards: true
-  });
+  renderVaultSectionOnly({ scrollToVault: false });
 }
 
 function startLeitnerDueQuiz() {
@@ -697,7 +682,8 @@ function startLeitnerDueQuiz() {
   startRevisionQuiz();
 }
 
-function buildStatsVaultInnerHtml(data) {
+function getFilteredVaultBundle(dataRef = null) {
+  const data = dataRef || collectMyVaultAndStats();
   if (!["all", "pyq_subject", "pyq_full", "group"].includes(vaultSourceFilter)) {
     vaultSourceFilter = "all";
   }
@@ -717,21 +703,6 @@ function buildStatsVaultInnerHtml(data) {
     vaultSubjectFilter = "all";
   }
 
-  const catOptions = [
-    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Subjects (${usedFolderKeys.length})</option>`,
-    ...usedFolderKeys.map((fk) => {
-      const m = getStatsFolderMeta(fk, vaultSourceFilter);
-      return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
-    })
-  ].join("");
-
-  const subOptions = [
-    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters / Tests (${matchingTestsForDropdown.length})</option>`,
-    ...matchingTestsForDropdown.map(
-      (t) => `<option value="${esc(t.id)}" ${vaultSubjectFilter === t.id ? "selected" : ""}>${esc(t.title)}</option>`
-    )
-  ].join("");
-
   const scopedVaultBase = data.vaultItems.filter((item) => {
     if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
     if (vaultCategoryFilter !== "all" && item.folderKey !== vaultCategoryFilter) return false;
@@ -739,7 +710,6 @@ function buildStatsVaultInnerHtml(data) {
     return true;
   });
 
-  // Compute Leitner Box stats once (strict lock + per-box due + next unlock countdown)
   const lMap = cbtLeitnerLoadMap();
   const boxCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
   const boxDueCounts = { 1: 0, 2: 0, 3: 0, 4: 0 };
@@ -766,20 +736,11 @@ function buildStatsVaultInnerHtml(data) {
     if (lst.isMastered) masteredCount++;
   });
 
-  const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
-  const starCount = scopedVaultBase.filter((x) => x.isStarred).length;
-  const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
-  const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
-
-  const vaultPyqSubCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_subject" && (x.isWrong || x.isStarred)).length;
-  const vaultPyqFullCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_full" && (x.isWrong || x.isStarred)).length;
-  const vaultGroupCnt = data.vaultItems.filter((x) => x.sourceType === "group" && (x.isWrong || x.isStarred)).length;
-  const vaultAllSrcCnt = vaultPyqSubCnt + vaultPyqFullCnt + vaultGroupCnt;
-
   let filteredVault = scopedVaultBase.filter((item) => {
     if (vaultFilter === "wrong") return item.isWrong;
     if (vaultFilter === "starred") return item.isStarred;
     if (vaultFilter === "skipped") return item.isSkipped;
+    if (vaultFilter === "right") return item.isRight;
     if (vaultFilter === "due") {
       return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
     }
@@ -798,79 +759,124 @@ function buildStatsVaultInnerHtml(data) {
     filteredVault = filteredVault.slice().reverse();
   }
 
+  return {
+    data,
+    lMap,
+    usedFolderKeys,
+    matchingTestsForDropdown,
+    scopedVaultBase,
+    filteredVault,
+    boxCounts,
+    boxDueCounts,
+    dueCount,
+    masteredCount,
+    nextUnlockMinDays,
+    nextUnlockCount
+  };
+}
+
+function getVaultFilterLabel() {
+  if (vaultFilter === "wrong") return "Wrong Qs";
+  if (vaultFilter === "skipped") return "Skipped Qs";
+  if (vaultFilter === "starred") return "★ Starred Qs";
+  if (vaultFilter === "right") return "✓ Right Qs";
+  if (vaultFilter === "due") return "⏰ Due Today";
+  if (/^box[1-4]$/.test(vaultFilter)) return `Box ${vaultFilter.slice(3)}`;
+  return "Mistakes + ★";
+}
+
+function openVaultQuickViewer(mode = "practice") {
+  const bundle = getFilteredVaultBundle();
+  const list = bundle.filteredVault;
+  if (!list.length) {
+    showToast(
+      vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai.",
+      vaultFilter === "due" ? "success" : "warn"
+    );
+    return;
+  }
+
+  const isFreeOnly = vaultFilter === "skipped" || vaultFilter === "right";
+  const scopeTag =
+    vaultCategoryFilter !== "all"
+      ? `${vaultCategoryFilter} • ${getVaultFilterLabel()}`
+      : getVaultFilterLabel();
+
+  const items = list.map((item, idx) => {
+    const examStatus = item.isRight ? "right" : item.isWrong ? "wrong" : "skipped";
+    const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
+    return {
+      uidKey: item.uidKey,
+      qNum: idx + 1,
+      q: item.q,
+      examChosen: item.chosen || null,
+      examStatus,
+      isStar: Boolean(item.isStarred),
+      timeSec: item.timeSec || 0,
+      sourceLabel: subLine,
+      leitnerEligible: !isFreeOnly && Boolean(item.isWrong || item.isStarred)
+    };
+  });
+
+  if (typeof cbtOpenUniversalViewer === "function") {
+    cbtOpenUniversalViewer({
+      source: "vault",
+      title: scopeTag,
+      mode: mode === "solution" ? "solution" : "practice",
+      preserveOrigChips: false,
+      showFinishSummary: true,
+      items,
+      onBack: () => {
+        renderStatsDashboard();
+        scrollToVaultAnchor("instant");
+      }
+    });
+  } else {
+    startRevisionQuiz();
+  }
+}
+
+function buildStatsVaultInnerHtml(data) {
+  const b = getFilteredVaultBundle(data);
+  const {
+    usedFolderKeys,
+    matchingTestsForDropdown,
+    scopedVaultBase,
+    filteredVault,
+    boxCounts,
+    boxDueCounts,
+    dueCount,
+    masteredCount,
+    nextUnlockMinDays,
+    nextUnlockCount
+  } = b;
+
+  const catOptions = [
+    `<option value="all" ${vaultCategoryFilter === "all" ? "selected" : ""}>All Subjects (${usedFolderKeys.length})</option>`,
+    ...usedFolderKeys.map((fk) => {
+      const m = getStatsFolderMeta(fk, vaultSourceFilter);
+      return `<option value="${esc(fk)}" ${vaultCategoryFilter === fk ? "selected" : ""}>${m.icon} ${esc(fk)}</option>`;
+    })
+  ].join("");
+
+  const subOptions = [
+    `<option value="all" ${vaultSubjectFilter === "all" ? "selected" : ""}>All Chapters / Tests (${matchingTestsForDropdown.length})</option>`,
+    ...matchingTestsForDropdown.map(
+      (t) => `<option value="${esc(t.id)}" ${vaultSubjectFilter === t.id ? "selected" : ""}>${esc(t.title)}</option>`
+    )
+  ].join("");
+
+  const wrongCount = scopedVaultBase.filter((x) => x.isWrong).length;
+  const starCount = scopedVaultBase.filter((x) => x.isStarred).length;
+  const skipCount = scopedVaultBase.filter((x) => x.isSkipped).length;
+  const rightCount = scopedVaultBase.filter((x) => x.isRight).length;
+  const mistakeOrStarCount = scopedVaultBase.filter((x) => x.isWrong || x.isStarred).length;
+
+  const vaultPyqSubCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_subject" && (x.isWrong || x.isStarred)).length;
+  const vaultPyqFullCnt = data.vaultItems.filter((x) => x.sourceType === "pyq_full" && (x.isWrong || x.isStarred)).length;
+  const vaultGroupCnt = data.vaultItems.filter((x) => x.sourceType === "group" && (x.isWrong || x.isStarred)).length;
+  const vaultAllSrcCnt = vaultPyqSubCnt + vaultPyqFullCnt + vaultGroupCnt;
   const totalVaultCount = filteredVault.length;
-  const totalVaultPages = Math.max(1, Math.ceil(totalVaultCount / VAULT_PAGE_SIZE));
-  if (vaultPage > totalVaultPages) vaultPage = totalVaultPages;
-  if (vaultPage < 1) vaultPage = 1;
-  const vaultStartIdx = (vaultPage - 1) * VAULT_PAGE_SIZE;
-  const vaultEndIdx = Math.min(totalVaultCount, vaultStartIdx + VAULT_PAGE_SIZE);
-  const pagedVault = filteredVault.slice(vaultStartIdx, vaultEndIdx);
-
-  const vaultTopPagerHtml =
-    totalVaultPages > 1
-      ? `<div class="vault-pager-inline">
-           <span class="muted" style="font-size:11.5px;font-weight:700;">Showing Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</span>
-           <div style="display:flex;align-items:center;gap:6px;">
-             <button type="button" class="btn btn-sm btn-outline" style="padding:4px 9px;font-size:11.5px;" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1}, 'top')">&larr; Prev</button>
-             <span style="font-size:11.5px;font-weight:800;color:var(--navy);">${vaultPage}/${totalVaultPages}</span>
-             <button type="button" class="btn btn-sm btn-primary" style="padding:4px 9px;font-size:11.5px;" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1}, 'top')">Next &rarr;</button>
-           </div>
-         </div>`
-      : "";
-
-  const vaultBottomPagerHtml =
-    totalVaultPages > 1
-      ? `<div class="card vault-bottom-pager">
-           <button type="button" class="btn btn-sm btn-outline" ${vaultPage <= 1 ? "disabled" : ""} onclick="goVaultPage(${vaultPage - 1}, 'bottom')">&larr; Prev 30</button>
-           <div style="text-align:center;line-height:1.25;">
-             <div style="font-size:12.5px;font-weight:800;color:var(--navy);">Page ${vaultPage} / ${totalVaultPages}</div>
-             <div class="muted" style="font-size:11px;">Q ${vaultStartIdx + 1}–${vaultEndIdx} of ${totalVaultCount}</div>
-           </div>
-           <button type="button" class="btn btn-sm btn-primary" ${vaultPage >= totalVaultPages ? "disabled" : ""} onclick="goVaultPage(${vaultPage + 1}, 'bottom')">Next 30 &rarr;</button>
-         </div>`
-      : "";
-
-  const vaultCardsHtml = pagedVault.length
-    ? pagedVault
-        .map((item, idx) => {
-          const isMistakeOrStar = item.isWrong || item.isStarred;
-          const lState = isMistakeOrStar ? cbtLeitnerGetState(item.uidKey, lMap) : null;
-          const tags = [
-            lState ? cbtLeitnerFormatBadgeHtml(lState) : "",
-            item.isWrong ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${item.chosen})</span>` : "",
-            item.isStarred ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★ Starred</span>` : "",
-            !item.isWrong && item.isSkipped ? `<span class="badge badge-skip">Skipped</span>` : "",
-            item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""
-          ]
-            .filter(Boolean)
-            .join(" ");
-
-          const ansBlock = vaultShowAnswers
-            ? `<div class="vault-ans-box">
-                 <div><b>Right Answer:</b> Option ${item.q.correct} — ${esc(item.q.options[item.q.correct])}</div>
-                 ${item.q.explanation ? `<div class="exp-text" style="margin-top:5px;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
-               </div>`
-            : `<div class="meta-row" style="margin:6px 0 0;">
-                 <span><b>A:</b> ${esc(item.q.options.A)}</span>
-                 <span><b>B:</b> ${esc(item.q.options.B)}</span>
-                 <span><b>C:</b> ${esc(item.q.options.C)}</span>
-                 <span><b>D:</b> ${esc(item.q.options.D)}</span>
-               </div>`;
-
-          const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
-
-          return `
-            <div class="card vault-card perf-card" style="padding:14px;">
-              <div class="card-header" style="margin-bottom:6px;">
-                <span class="muted" style="font-size:11.5px;">${subLine}</span>
-                <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">${tags}</div>
-              </div>
-              <div class="q-text" style="font-size:14.5px;margin-bottom:6px;">${vaultStartIdx + idx + 1}. ${esc(item.q.text)}</div>
-              ${ansBlock}
-            </div>`;
-        })
-        .join("")
-    : `<div class="card muted">${vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai."}</div>`;
 
   const leitnerBoxesHtml = [
     { b: 1, lbl: "Box 1 (1d)" },
@@ -878,17 +884,17 @@ function buildStatsVaultInnerHtml(data) {
     { b: 3, lbl: "Box 3 (7d)" },
     { b: 4, lbl: "Box 4 (14d)" }
   ]
-    .map(({ b, lbl }) => {
-      const isAct = vaultFilter === `box${b}`;
-      const totalB = boxCounts[b] || 0;
-      const dueB = boxDueCounts[b] || 0;
+    .map(({ b: boxNo, lbl }) => {
+      const isAct = vaultFilter === `box${boxNo}`;
+      const totalB = boxCounts[boxNo] || 0;
+      const dueB = boxDueCounts[boxNo] || 0;
       const subHtml =
         totalB === 0
           ? `<span class="leitner-box-sub">—</span>`
           : dueB > 0
           ? `<span class="leitner-box-sub has-due">🔓 ${dueB} Due</span>`
           : `<span class="leitner-box-sub is-locked">🔒 Locked</span>`;
-      return `<div class="leitner-box-pill ${isAct ? "box-active" : ""}" onclick="toggleLeitnerBoxFilter(${b})">
+      return `<div class="leitner-box-pill ${isAct ? "box-active" : ""}" onclick="toggleLeitnerBoxFilter(${boxNo})">
         <strong>${totalB}</strong>
         <span>${lbl}</span>
         ${subHtml}
@@ -896,35 +902,22 @@ function buildStatsVaultInnerHtml(data) {
     })
     .join("");
 
-  // Compute unlocked (practiceable) count for current active vault filter
-  const isSkippedFilter = vaultFilter === "skipped";
-  let filterDueCount = 0;
-  let filterNextDays = Infinity;
-  filteredVault.forEach((item) => {
-    if (isSkippedFilter) {
-      filterDueCount++;
-      return;
-    }
-    const lst = cbtLeitnerGetState(item.uidKey, lMap);
-    if (lst.isDue) filterDueCount++;
-    else if (lst.daysLeft > 0 && lst.daysLeft < filterNextDays) filterNextDays = lst.daysLeft;
-  });
-
-  const headerPracticeBtnHtml = !filteredVault.length
-    ? ""
-    : filterDueCount > 0
-    ? `<button class="btn btn-sm btn-success" onclick="startRevisionQuiz()">▶ ${isSkippedFilter ? "Practice" : "Due Test"} (${Math.min(filterDueCount, 25)})</button>`
-    : `<button class="btn btn-sm btn-outline" style="opacity:0.82;" onclick="startRevisionQuiz()">🔒 Locked (${filterNextDays < Infinity ? (filterNextDays === 1 ? "Kal" : `${filterNextDays}d`) : "Wait"})</button>`;
-
   const nextUnlockBannerText =
     nextUnlockMinDays < Infinity
       ? `Agla unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
       : "Sabhi cards revised hain!";
 
+  const activeBoxBannerHtml = /^box[1-4]$/.test(vaultFilter)
+    ? `<div class="vault-active-box-note">
+         <span>📦 Active Filter: <b>Box ${vaultFilter.slice(3)}</b> (${totalVaultCount} Qs)</span>
+         <button type="button" class="cbt-uv-mini-btn" onclick="vaultFilter='all'; renderVaultSectionOnly();">Clear ✕</button>
+       </div>`
+    : "";
+
   return `
     <div id="vault-section-anchor" class="section-title">
       <span>Mistake Notebook & ★ Star Vault</span>
-      ${headerPracticeBtnHtml}
+      <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${totalVaultCount} Qs Ready</span>
     </div>
 
     <div class="card vault-ctrl-card">
@@ -938,42 +931,50 @@ function buildStatsVaultInnerHtml(data) {
       </div>
 
       <div id="vault-source-strip" class="result-switcher" style="padding-bottom:8px;">
-        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">All (${vaultAllSrcCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">📚 PYQ (${vaultPyqSubCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">🎯 Full (${vaultPyqFullCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">👥 Group (${vaultGroupCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">All (${vaultAllSrcCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">🎯 Full (${vaultPyqFullCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">👥 Group (${vaultGroupCnt})</button>
       </div>
 
       <div class="vault-select-row">
-        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">${catOptions}</select>
-        <select onchange="vaultSubjectFilter=this.value; vaultPage=1; renderVaultSectionOnly({animateCards:true});">${subOptions}</select>
+        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderVaultSectionOnly();">${catOptions}</select>
+        <select onchange="vaultSubjectFilter=this.value; renderVaultSectionOnly();">${subOptions}</select>
       </div>
 
       <div class="vault-chip-row-2">
-        <button type="button" class="vault-chip-btn ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Mistakes + ★ (${mistakeOrStarCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">⏰ Due Today (${dueCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "all" ? "active" : ""}" onclick="vaultFilter='all'; renderVaultSectionOnly();">Mistakes + ★ (${mistakeOrStarCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "due" ? "active" : ""}" onclick="vaultFilter='due'; renderVaultSectionOnly();">⏰ Due Today (${dueCount})</button>
       </div>
 
-      <div class="vault-chip-row-3">
-        <button type="button" class="vault-chip-btn ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Wrong (${wrongCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">★ Star (${starCount})</button>
-        <button type="button" class="vault-chip-btn ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; vaultPage=1; renderVaultSectionOnly({animateCards:true});">Skip (${skipCount})</button>
+      <div class="vault-chip-row-2">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "wrong" ? "active" : ""}" onclick="vaultFilter='wrong'; renderVaultSectionOnly();">✕ Wrong (${wrongCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "skipped" ? "active" : ""}" onclick="vaultFilter='skipped'; renderVaultSectionOnly();">⏭ Skip (${skipCount})</button>
       </div>
 
-      <div class="vault-action-row">
-        <button type="button" class="btn btn-sm ${vaultShowAnswers ? "btn-primary" : "btn-outline"}" onclick="vaultShowAnswers=!vaultShowAnswers; renderVaultSectionOnly({animateCards:false});">
-          ${vaultShowAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
+      <div class="vault-chip-row-2" style="margin-bottom:0;">
+        <button type="button" class="vault-chip-btn ${vaultFilter === "starred" ? "active" : ""}" onclick="vaultFilter='starred'; renderVaultSectionOnly();">★ Star (${starCount})</button>
+        <button type="button" class="vault-chip-btn ${vaultFilter === "right" ? "active" : ""}" onclick="vaultFilter='right'; renderVaultSectionOnly();">✓ Right (${rightCount})</button>
+      </div>
+
+      ${activeBoxBannerHtml}
+
+      <div class="vault-launch-panel">
+        <button type="button" class="btn btn-success btn-full" ${totalVaultCount ? "" : "disabled"} onclick="openVaultQuickViewer('practice')">
+          🎯 Practice ${esc(getVaultFilterLabel())} (${totalVaultCount} Qs)
         </button>
-        <button type="button" class="btn btn-sm btn-purple" ${filteredVault.length ? "" : "disabled"} onclick="startVaultFlashcards()">
-          ⚡ Flashcards (${Math.min(filteredVault.length, 30)})
-        </button>
+        <div class="vault-action-row" style="margin-top:7px;padding-top:0;border-top:none;">
+          <button type="button" class="btn btn-sm btn-primary" ${totalVaultCount ? "" : "disabled"} onclick="openVaultQuickViewer('solution')">
+            👁 View Solutions (${totalVaultCount})
+          </button>
+          <button type="button" class="btn btn-sm btn-purple" ${totalVaultCount ? "" : "disabled"} onclick="startVaultFlashcards()">
+            ⚡ Flashcards (${Math.min(totalVaultCount, 30)})
+          </button>
+        </div>
+        <div class="uv-panel-hint" style="margin-top:7px;">
+          ${totalVaultCount > 0 ? "1-by-1 Quick Practice screen me khulega • Timer OFF • Purana score 100% safe rahega." : "Is filter me koi question nahi hai — upar koi aur filter chuno."}
+        </div>
       </div>
-      ${vaultTopPagerHtml}
-    </div>
-
-    <div id="vault-cards-wrap">
-      ${vaultCardsHtml}
-      ${vaultBottomPagerHtml}
     </div>`;
 }
 
@@ -998,15 +999,6 @@ function renderVaultSectionOnly(opts = {}) {
 
   if (opts.scrollToVault) {
     scrollToVaultAnchor(opts.scrollToVault);
-  }
-
-  if (opts.animateCards) {
-    const cardsWrap = document.getElementById("vault-cards-wrap");
-    if (cardsWrap) {
-      cardsWrap.classList.remove("cbt-vault-fade");
-      void cardsWrap.offsetWidth;
-      cardsWrap.classList.add("cbt-vault-fade");
-    }
   }
 }
 
@@ -1323,30 +1315,57 @@ function startTestReattemptPractice(subId) {
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub) return;
 
+  const single = isSingleTest(sub);
   const submittedAuthors = Object.values(db.setStatuses)
     .filter((st) => st.subjectId === subId && st.status === "submitted" && st.count > 0)
     .map((st) => st.authorId);
 
-  const items = [];
+  const uvItems = [];
+  let qNum = 0;
   submittedAuthors.forEach((aid) => {
-    if (!isSingleTest(sub) && aid === currentUser.id) return;
+    if (!single && aid === currentUser.id) return;
     const setObj = db.sets[`${subId}_${aid}`];
     if (!setObj || !Array.isArray(setObj.questions)) return;
+    const author = getUser(aid);
     setObj.questions.forEach((q) => {
-      items.push({
-        uidKey: `re_${subId}_${q.id}`,
-        subTitle: getTestDisplayTitle(sub),
-        q
+      qNum++;
+      uvItems.push({
+        uidKey: `re_${subId}_${aid}_${q.id}`,
+        qNum,
+        q,
+        examChosen: null,
+        examStatus: "right",
+        isStar: false,
+        timeSec: 0,
+        sourceLabel: !single ? `✍️ Set by <b>${esc(author.name.split(" ")[0])}</b>` : "",
+        marksBadgeText: "🎯 Practice",
+        leitnerEligible: false
       });
     });
   });
 
-  if (!items.length) {
+  if (!uvItems.length) {
     showToast("Practice ke liye questions load nahi hue.", "warn");
     return;
   }
 
-  revQuizItems = items;
+  if (typeof cbtOpenUniversalViewer === "function") {
+    cbtOpenUniversalViewer({
+      source: "group_reattempt",
+      title: sub.title || "Practice",
+      mode: "practice",
+      preserveOrigChips: false,
+      showFinishSummary: true,
+      items: uvItems,
+      onBack: () => {
+        renderHistoryLeaderboard(true);
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    });
+    return;
+  }
+
+  revQuizItems = uvItems.map((it) => ({ uidKey: it.uidKey, subTitle: getTestDisplayTitle(sub), q: it.q }));
   revQuizIdx = 0;
   revQuizAnswers = {};
   revQuizFinished = false;
@@ -1530,7 +1549,7 @@ function pickRevisionOpt(uidKey, opt) {
 ========================================================= */
 function startVaultFlashcards(retryItems = null) {
   const lMap = cbtLeitnerLoadMap();
-  const isSkippedMode = vaultFilter === "skipped";
+  const isSkippedMode = vaultFilter === "skipped" || vaultFilter === "right";
   let pool = [];
 
   if (Array.isArray(retryItems) && retryItems.length) {
@@ -1544,6 +1563,7 @@ function startVaultFlashcards(retryItems = null) {
       if (vaultFilter === "wrong") return item.isWrong;
       if (vaultFilter === "starred") return item.isStarred;
       if (vaultFilter === "skipped") return item.isSkipped;
+      if (vaultFilter === "right") return item.isRight;
       if (vaultFilter === "due") {
         return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
       }
@@ -2009,7 +2029,11 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
         : "Solution / Note update ho gaya!",
       "success"
     );
-    renderHistoryReview();
+    if (typeof cbtUvActive !== "undefined" && cbtUvActive && typeof cbtUvState !== "undefined" && cbtUvState && cbtUvState.source === "group" && typeof refreshHistoryReviewViewer === "function") {
+      refreshHistoryReviewViewer();
+    } else {
+      renderHistoryReview();
+    }
   } catch (err) {
     console.error(err);
     showToast("Update fail ho gaya! Firestore Rules publish check karo.", "warn");
@@ -2023,7 +2047,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
 let aiSelectedFiles = [];
 let aiGeneratedPool = [];
 let aiCachedKeyRaw = null;
-let aiMode = "generate"; // 'generate' (Lucent/Notes) | 'extract' (PYQ Book)
+let aiMode = "generate"; // 'generate' (Book/Notes) | 'extract' (PYQ Book)
 // Model cache & per-(model,key) cooldowns managed by js/ai-engine.js
 
 async function getSharedAiKeyRaw() {
@@ -2127,7 +2151,7 @@ async function openAiPhotoQuizModal() {
      <div class="ai-mode-grid">
        <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
          <div class="ai-mode-title">📖 Book / Notes</div>
-         <div class="ai-mode-sub">Lucent/Notes se naye MCQs banao</div>
+         <div class="ai-mode-sub">Book/Notes se naye MCQs banao</div>
        </button>
        <button type="button" id="ai-mode-ext" class="ai-mode-btn" onclick="setAiMode('extract')">
          <div class="ai-mode-title">🎯 PYQ Extractor</div>
@@ -2184,7 +2208,7 @@ async function openAiPhotoQuizModal() {
 
      <div class="form-group">
        <label>Topic Tag (Optional)</label>
-       <input type="text" id="ai-q-topic" placeholder="Jaise: Lucent Polity / PYQ" />
+       <input type="text" id="ai-q-topic" placeholder="Jaise: Polity / PYQ" />
      </div>
 
      <div id="ai-progress-note" class="hidden" style="margin-bottom:10px;"></div>
@@ -2502,7 +2526,7 @@ function buildPatternBlueprint(levelKey) {
   }
 
   return `EXAM PATTERN — SSC CGL / CHSL / RRB NTPC REAL EXAM MIX:
-- Build a realistic TCS/SSC exam mix across the set (DO NOT make all questions the same style):
+- Build a realistic SSC/RRB exam mix across the set (DO NOT make all questions the same style):
   1) ~40% Sharp Factual & Twisted Questions (exact dates, articles, founders, amendments, exceptions, cause-effect).
   2) ~25% Negative / Elimination Questions ("Which of the following is NOT correct / incorrectly matched?").
   3) ~20% Statement-based Questions (2 concise statements with newline, asking Only 1 / Only 2 / Both / Neither).
@@ -3733,7 +3757,7 @@ function pqPrevQ() {
   } else if (pqRun.qIdx > 0) {
     pqRun.qIdx--;
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderPersonalExamScreen();
 }
 
@@ -3746,7 +3770,7 @@ function pqNextQ() {
   } else {
     pqRun.screenMode = "summary";
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderPersonalExamScreen();
 }
 
@@ -3814,7 +3838,7 @@ function jumpPqQ(idx) {
   pqRun.screenMode = "runner";
   pqRun.qIdx = idx;
   closePaletteDrawer();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderPersonalExamScreen();
 }
 
@@ -4021,14 +4045,65 @@ function openPersonalQuizReview(quizId) {
   haptic(10);
   pqReviewQuizId = quizId;
   pqReviewStatusFilter = "all";
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: "instant" });
   renderPersonalQuizReview();
 }
 
 function setPqReviewFilter(val) {
-  haptic(8);
-  pqReviewStatusFilter = val;
-  renderPersonalQuizReview();
+  openPersonalQuizViewer(pqReviewQuizId, "solution", val === "correct" ? "right" : val);
+}
+
+function openPersonalQuizViewer(quizId, mode = "solution", statusFilter = "all") {
+  const quiz = pqCache.list.find((x) => x.id === quizId);
+  if (!quiz || !quiz.attempt || !quiz.attempt.result || !Array.isArray(quiz.questions) || !quiz.questions.length) {
+    showToast("Quiz questions load nahi hue.", "warn");
+    return;
+  }
+
+  const att = quiz.attempt;
+  const answers = att.answers || {};
+  const markedMap = att.marked || {};
+  const qTimes = att.qTimes || {};
+
+  const items = quiz.questions.map((q, idx) => {
+    const chosen = answers[q.id] || null;
+    const examStatus = !chosen ? "skipped" : chosen === q.correct ? "right" : "wrong";
+    const marksBadgeText =
+      examStatus === "right"
+        ? `Right (+${quiz.marksPerQ})`
+        : examStatus === "wrong"
+        ? `Wrong (-${quiz.negMark})`
+        : "Skipped (0)";
+    return {
+      uidKey: `pq_${quiz.id}_${q.id}`,
+      qNum: idx + 1,
+      q,
+      examChosen: chosen,
+      examStatus,
+      isStar: Boolean(markedMap[q.id]),
+      timeSec: qTimes[q.id] || 0,
+      sourceLabel: "",
+      marksBadgeText,
+      leitnerEligible: false
+    };
+  });
+
+  if (typeof cbtOpenUniversalViewer === "function") {
+    cbtOpenUniversalViewer({
+      source: "personal",
+      title: quiz.title || "Self Quiz",
+      mode: mode === "practice" ? "practice" : "solution",
+      initialStatusFilter: statusFilter || "all",
+      preserveOrigChips: true,
+      showFinishSummary: false,
+      items,
+      onBack: () => {
+        pqReviewQuizId = quiz.id;
+        renderPersonalQuizReview();
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    });
+  }
 }
 
 function renderPersonalQuizReview() {
@@ -4038,7 +4113,6 @@ function renderPersonalQuizReview() {
   const att = quiz.attempt;
   const r = att.result;
   const markedMap = att.marked || {};
-  const qTimes = att.qTimes || {};
   const starCount = quiz.questions.filter((q) => markedMap[q.id]).length;
   const accuracyPct = r.attempted > 0 ? Math.round((r.correct / r.attempted) * 100) : 0;
   const avgSec = r.totalQ > 0 && r.totalTimeSec ? Math.round(r.totalTimeSec / r.totalQ) : 0;
@@ -4047,68 +4121,10 @@ function renderPersonalQuizReview() {
   const ringC = 213.63;
   const ringOffset = ringC - (ringC * clampedPct) / 100;
 
-  const statusPills = [
-    { k: "all", lbl: `All (${r.totalQ})` },
-    { k: "correct", lbl: `Sahi (${r.correct})` },
-    { k: "wrong", lbl: `Galat (${r.wrong})` },
-    { k: "skipped", lbl: `Skip (${r.skipped})` },
-    { k: "starred", lbl: `★ Star (${starCount})` }
-  ]
-    .map((s) => `<button class="filter-pill ${pqReviewStatusFilter === s.k ? "active" : ""}" onclick="setPqReviewFilter('${s.k}')">${s.lbl}</button>`)
-    .join("");
-
-  const qCards = [];
-  quiz.questions.forEach((q, idx) => {
-    const chosen = att.answers ? att.answers[q.id] || null : null;
-    const isStar = Boolean(markedMap[q.id]);
-    const status = !chosen ? "skipped" : chosen === q.correct ? "correct" : "wrong";
-
-    if (pqReviewStatusFilter === "starred") {
-      if (!isStar) return;
-    } else if (pqReviewStatusFilter !== "all" && pqReviewStatusFilter !== status) {
-      return;
-    }
-
-    const badgeMap = {
-      correct: `<span class="badge badge-live">Right (+${quiz.marksPerQ})</span>`,
-      wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (-${quiz.negMark})</span>`,
-      skipped: `<span class="badge badge-skip">Skipped (0)</span>`
-    };
-
-    const optsHtml = ["A", "B", "C", "D"]
-      .map((k) => {
-        let cls = "option-btn";
-        if (k === q.correct) cls += " opt-correct";
-        else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
-        return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}</span></div>`;
-      })
-      .join("");
-
-    qCards.push(`
-      <div class="card perf-card-lg">
-        <div class="card-header" style="margin-bottom:8px;">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-            <span class="q-num-badge">Q${idx + 1}</span>
-            ${qTimes[q.id] ? `<span class="q-meta-pill pill-my-time">⏱ ${formatQTime(qTimes[q.id])}</span>` : ""}
-            ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
-            ${isStar ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);">★ Starred</span>` : ""}
-          </div>
-          ${badgeMap[status]}
-        </div>
-        <div class="q-text" style="font-size:15.5px;margin-bottom:10px;">${esc(q.text)}</div>
-        ${optsHtml}
-        ${!chosen ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>` : ""}
-        ${q.explanation ? `<div class="exp-box"><b>💡 Solution / Trick:</b> ${esc(q.explanation)}</div>` : ""}
-      </div>`);
-  });
-
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="openPersonalHistoryView()">&larr; Self History</button>
-      <div style="display:flex;gap:6px;">
-        <button class="btn btn-sm btn-purple" onclick="startPersonalExam('${quiz.id}', true)">🔄 Re-Attempt</button>
-        <button class="btn btn-sm btn-danger-outline" onclick="deletePersonalQuiz('${quiz.id}')">Del</button>
-      </div>
+      <button type="button" class="btn btn-sm btn-outline" onclick="openPersonalHistoryView()">&larr; Self History</button>
+      <button type="button" class="btn btn-sm btn-danger-outline" onclick="deletePersonalQuiz('${quiz.id}')">🗑️ Delete</button>
     </div>
 
     <div class="card hero-result-card anim-in">
@@ -4143,18 +4159,37 @@ function renderPersonalQuizReview() {
         <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${r.marks}/${r.maxMarks}</div><div class="stat-lbl">Marks</div></div>
         <div class="stat-box"><div class="stat-val">${r.attempted}/${r.totalQ}</div><div class="stat-lbl">Attempted</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${accuracyPct}%</div><div class="stat-lbl">Accuracy</div></div>
-        <div class="stat-box clickable ${pqReviewStatusFilter === "all" ? "active-stat" : ""}" onclick="setPqReviewFilter('all')"><div class="stat-val">${r.totalQ}</div><div class="stat-lbl">Total Qs</div></div>
-        <div class="stat-box clickable ${pqReviewStatusFilter === "correct" ? "active-stat" : ""}" onclick="setPqReviewFilter('correct')"><div class="stat-val" style="color:#34d399">${r.correct}</div><div class="stat-lbl">Right</div></div>
-        <div class="stat-box clickable ${pqReviewStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setPqReviewFilter('wrong')"><div class="stat-val" style="color:#fb7185">${r.wrong}</div><div class="stat-lbl">Wrong</div></div>
-        <div class="stat-box clickable ${pqReviewStatusFilter === "skipped" ? "active-stat" : ""}" onclick="setPqReviewFilter('skipped')"><div class="stat-val" style="color:#fbbf24">${r.skipped}</div><div class="stat-lbl">Skipped</div></div>
-        <div class="stat-box clickable ${pqReviewStatusFilter === "starred" ? "active-stat" : ""}" onclick="setPqReviewFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'all')"><div class="stat-val">${r.totalQ}</div><div class="stat-lbl">Total Qs ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'right')"><div class="stat-val" style="color:#34d399">${r.correct}</div><div class="stat-lbl">Right ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'wrong')"><div class="stat-val" style="color:#fb7185">${r.wrong}</div><div class="stat-lbl">Wrong ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'skipped')"><div class="stat-val" style="color:#fbbf24">${r.skipped}</div><div class="stat-lbl">Skipped ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'starred')"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred ↗</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgSec ? formatQTime(avgSec) : "--"}</div><div class="stat-lbl">Avg Time/Q</div></div>
       </div>
     </div>
 
-    <div class="section-title">Question-by-Question Analysis</div>
-    <div class="filter-bar">${statusPills}</div>
-    ${qCards.length ? qCards.join("") : `<div class="card muted anim-in">Is filter me koi question nahi hai.</div>`}
+    <div class="card uv-action-panel anim-in">
+      <div class="uv-panel-head">
+        <strong>Review & Practice Modes</strong>
+        <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${r.totalQ} Qs</span>
+      </div>
+      <div class="uv-mode-grid-2">
+        <button type="button" class="btn btn-primary" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'all')">
+          👁 View Solutions
+        </button>
+        <button type="button" class="btn btn-purple" onclick="openPersonalQuizViewer('${quiz.id}', 'practice', 'all')">
+          🎯 Practice Again
+        </button>
+      </div>
+      <button type="button" class="btn btn-success btn-full" style="margin-top:8px;" onclick="startPersonalExam('${quiz.id}', true)">
+        🔄 Fresh Exam (Timer ON • New Score)
+      </button>
+      <div class="uv-panel-hint">
+        • <b>View Solutions:</b> 1-by-1 screen me sabhi answers aur Short Line dekho.<br/>
+        • <b>Practice Again:</b> Timer OFF, saare options blank, purana score 100% safe rahega.<br/>
+        • <b>Fresh Exam:</b> Asli timer ke saath naya attempt count hoga.
+      </div>
+    </div>
   `;
 }
 
