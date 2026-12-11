@@ -3,7 +3,7 @@
    100% Client-Side • Zero External Libraries • Zero New API Calls
    1. Compact Dark Mode Toggle (Mobile Topbar Safe — No A-/A+)
    2. Active Exam Keyboard Shortcuts (Live, PYQ, Personal, Blitz)
-   3. WhatsApp Scorecard PNG Generator (HTML5 Canvas + Web Share)
+   3. Shareable Scorecard PNG Generator (HTML5 Canvas + Web Share)
    4. Daily 10-Q Blitz Timed Mini-Quiz (6 Min + Streak Credit)
 ========================================================= */
 
@@ -169,6 +169,27 @@ function cbtExHandleExamKeydown(ev) {
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (cbtExIsTypingOrOverlayOpen()) return;
 
+  // Universal 1-by-1 Viewer keyboard navigation
+  if (cbtUvActive && cbtUvState && !cbtUvState.finished) {
+    const k = ev.key;
+    if (k === "ArrowRight") { ev.preventDefault(); cbtUvNext(); return; }
+    if (k === "ArrowLeft") { ev.preventDefault(); cbtUvPrev(); return; }
+    if (cbtUvState.mode === "practice") {
+      const uvOptMap = { "1": "A", a: "A", A: "A", "2": "B", b: "B", B: "B", "3": "C", c: "C", C: "C", "4": "D", d: "D", D: "D" };
+      const pickedOpt = uvOptMap[k];
+      if (pickedOpt) {
+        const list = cbtUvGetActiveItems();
+        const curIt = list[cbtUvState.idx];
+        if (curIt) {
+          ev.preventDefault();
+          cbtUvPickOption(curIt.uidKey, pickedOpt);
+        }
+        return;
+      }
+    }
+    return;
+  }
+
   const ctx = cbtExGetActiveExamContext();
   if (!ctx) return;
 
@@ -241,7 +262,7 @@ function cbtExHandleExamKeydown(ev) {
 document.addEventListener("keydown", cbtExHandleExamKeydown);
 
 /* =========================================================
-   3. WHATSAPP SCORECARD PNG GENERATOR (HTML5 CANVAS)
+   3. SHAREABLE SCORECARD PNG GENERATOR (HTML5 CANVAS)
 ========================================================= */
 function cbtScRoundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -473,12 +494,12 @@ function cbtOpenScorecardModal(payload) {
   const canNativeShare = Boolean(navigator.share && typeof File !== "undefined");
 
   openModal(
-    "📤 WhatsApp Scorecard Ready",
+    "📤 Scorecard Ready",
     `<div style="text-align:center;margin-bottom:12px;">
        <img src="${dataUrl}" alt="Scorecard Preview" style="width:100%;max-width:320px;border-radius:16px;border:1px solid var(--border);box-shadow:0 10px 26px rgba(15,23,42,0.22);" />
      </div>
      <div class="btn-row" style="margin-top:0;">
-       ${canNativeShare ? `<button type="button" class="btn btn-success" style="flex:1;" onclick="cbtShareScorecardNative()">📲 Share on WhatsApp</button>` : ""}
+       ${canNativeShare ? `<button type="button" class="btn btn-success" style="flex:1;" onclick="cbtShareScorecardNative()">📲 Share Scorecard</button>` : ""}
        <button type="button" class="btn ${canNativeShare ? "btn-primary" : "btn-success"}" style="flex:1;" onclick="cbtDownloadScorecardPng()">⬇️ Download PNG</button>
      </div>`
   );
@@ -522,7 +543,7 @@ function cbtDownloadScorecardPng() {
   a.click();
   document.body.removeChild(a);
   if (typeof showToast === "function") {
-    showToast("📸 Scorecard PNG download ho gaya! WhatsApp par share karo.", "success");
+    showToast("📸 Scorecard PNG download ho gaya! Doston ke saath share karo.", "success");
   }
 }
 
@@ -1382,12 +1403,17 @@ function cbtExBindHooks() {
     window.closeModal.__cbtBlitzWrapped = true;
   }
 
-  // Stop Blitz & Direct Testbook Practice cleanly on tab switch or global timer stop
+  // Stop Blitz & Direct Quick Practice cleanly on tab switch or global timer stop
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
     window.stopAllTimers = function (...args) {
       cbtStopBlitzMode();
       cbtTbActive = false;
+      if (cbtUvActive) {
+        cbtUvFlushCloudIfNeeded();
+        cbtUvActive = false;
+        cbtUvState = null;
+      }
       return orig.apply(this, args);
     };
     window.stopAllTimers.__cbtExWrapped = true;
@@ -1406,7 +1432,7 @@ function cbtExBindHooks() {
     }
   });
 
-  // Bind Direct-Tap Testbook Experience onto attempted PYQ Subject & Full Mock cards
+  // Bind Direct-Tap Quick Practice onto attempted PYQ Subject & Full Mock cards
   if (typeof window.renderPyqSubjectChapterList === "function" && !window.renderPyqSubjectChapterList.__cbtTbWrapped) {
     const orig = window.renderPyqSubjectChapterList;
     window.renderPyqSubjectChapterList = function (...args) {
@@ -1506,7 +1532,7 @@ function cbtExRenamePaletteButtons() {
 }
 
 /* =========================================================
-   7. DIRECT-TAP TESTBOOK-STYLE EXPERIENCE (ATTEMPTED PYQ CARDS)
+   7. DIRECT-TAP QUICK PRACTICE EXPERIENCE (ATTEMPTED PYQ CARDS)
    - Tap directly on any completed PYQ Chapter / Full Mock card
    - Top horizontal ROUND numbers: Right = Green, Wrong = Red, Skip = Normal
    - All 4 options start BLANK -> 1 tap shows Right/Wrong + Short Line
@@ -1741,7 +1767,32 @@ function cbtTbPickOption(qId, opt) {
   if (cbtTbState.localPicks[qId]) return;
   if (typeof haptic === "function") haptic(12);
   cbtTbState.localPicks[qId] = opt;
-  cbtTbRenderDirectScreen();
+
+  const item = cbtTbState.items[cbtTbState.idx];
+  const card = document.querySelector("#main-view .cbt-tb-card");
+  if (!item || !item.q || item.q.id !== qId || !card) {
+    cbtTbRenderDirectScreen();
+    return;
+  }
+
+  const q = item.q;
+  card.querySelectorAll(".option-btn").forEach((btn) => {
+    const kEl = btn.querySelector(".opt-key");
+    const k = kEl ? kEl.textContent.trim() : "";
+    btn.classList.remove("opt-correct", "opt-wrong", "selected");
+    if (k === q.correct) btn.classList.add("opt-correct");
+    else if (k === opt && opt !== q.correct) btn.classList.add("opt-wrong");
+  });
+
+  const expText = q.explanation ? String(q.explanation).trim() : "";
+  if (expText && !card.querySelector(".cbt-tb-exp")) {
+    const navRow = card.querySelector(".cbt-tb-nav-row");
+    const expDiv = document.createElement("div");
+    expDiv.className = "exp-box cbt-tb-exp";
+    expDiv.innerHTML = `<b>💡 Short Line:</b> ${esc(expText)}`;
+    if (navRow && navRow.parentNode) navRow.parentNode.insertBefore(expDiv, navRow);
+    else card.appendChild(expDiv);
+  }
 }
 
 function cbtTbRenderDirectScreen() {
@@ -1927,7 +1978,21 @@ function cbtGetActiveSliderTarget() {
     };
   }
 
-  // 5. Direct-Tap Testbook Practice
+  // 4B. Universal 1-by-1 Viewer (Solution & Practice Modes)
+  if (cbtUvActive && cbtUvState && !cbtUvState.finished) {
+    const uvList = cbtUvGetActiveItems();
+    if (uvList.length) {
+      return {
+        cardEl: mainView.querySelector(".cbt-uv-card") || mainView.querySelector(":scope > .card"),
+        canPrev: cbtUvState.idx > 0,
+        canNext: cbtUvState.idx < uvList.length - 1,
+        goPrev: () => cbtUvPrev(),
+        goNext: () => cbtUvNext()
+      };
+    }
+  }
+
+  // 5. Direct-Tap Quick Practice
   if (cbtTbActive && cbtTbState.items.length) {
     return {
       cardEl: mainView.querySelector(":scope > .card"),
@@ -1965,35 +2030,24 @@ function cbtRunSmoothSlideTransition(target, direction) {
   if (!mainView) return;
 
   cbtSwipeAnimating = true;
-  cbtSwipeSuppressClickUntil = Date.now() + 300;
+  cbtSwipeSuppressClickUntil = Date.now() + 260;
   if (typeof haptic === "function") haptic(8);
 
   const goFn = direction === "next" ? target.goNext : target.goPrev;
-  const exitCls = direction === "next" ? "cbt-slide-out-next" : "cbt-slide-out-prev";
   const enterCls = direction === "next" ? "cbt-slide-in-next" : "cbt-slide-in-prev";
 
-  const finishSwap = () => {
-    try {
-      goFn();
-      const newCard = mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card");
-      if (newCard) {
-        newCard.classList.remove("anim-in", "cbt-slide-out-next", "cbt-slide-out-prev", "cbt-slide-in-next", "cbt-slide-in-prev");
-        newCard.classList.add(enterCls);
-        setTimeout(() => {
-          if (newCard) newCard.classList.remove(enterCls);
-        }, 230);
-      }
-    } finally {
-      setTimeout(() => { cbtSwipeAnimating = false; }, 160);
+  try {
+    goFn();
+    const newCard = mainView.querySelector(".exam-body > .card") || mainView.querySelector(".cbt-uv-card") || mainView.querySelector(":scope > .card");
+    if (newCard) {
+      newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+      newCard.classList.add(enterCls);
+      setTimeout(() => {
+        if (newCard) newCard.classList.remove(enterCls);
+      }, 170);
     }
-  };
-
-  if (target.cardEl) {
-    target.cardEl.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
-    target.cardEl.classList.add(exitCls);
-    setTimeout(finishSwap, 85);
-  } else {
-    finishSwap();
+  } finally {
+    setTimeout(() => { cbtSwipeAnimating = false; }, 120);
   }
 }
 
@@ -2049,7 +2103,7 @@ function cbtExInitSmartSwipe() {
     { passive: true }
   );
 
-  // Non-passive touchmove ONLY cancels default when horizontal swipe is locked
+  // 100% passive touchmove -> native 60fps GPU scrolling across the entire app!
   mainView.addEventListener(
     "touchmove",
     (ev) => {
@@ -2064,7 +2118,7 @@ function cbtExInitSmartSwipe() {
           cbtSwipeState.verticalLocked = true;
           return;
         }
-        if (absX > 8 && absX > absY * 1.05) {
+        if (absX > 10 && absX > absY * 1.15) {
           cbtSwipeState.horizontalLocked = true;
         } else {
           return;
@@ -2073,9 +2127,8 @@ function cbtExInitSmartSwipe() {
 
       cbtSwipeState.lastDx = dx;
       cbtSwipeState.lastDy = dy;
-      if (ev.cancelable) ev.preventDefault();
     },
-    { passive: false }
+    { passive: true }
   );
 
   const handleSwipeEnd = (ev, cancelled = false) => {
@@ -2122,7 +2175,7 @@ function cbtExInitSmartSwipe() {
   mainView.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
 }
 
-// Capture-phase Hardware Back Button support for Direct-Tap Testbook Practice
+// Capture-phase Hardware Back Button support for Direct-Tap Quick Practice
 window.addEventListener(
   "popstate",
   (ev) => {
@@ -2131,6 +2184,427 @@ window.addEventListener(
     if (modOv && !modOv.classList.contains("hidden")) return;
     ev.stopImmediatePropagation();
     cbtClosePyqDirectPractice(true);
+  },
+  true
+);
+
+/* =========================================================
+   9. UNIVERSAL 1-BY-1 QUESTION VIEWER (ULTRA-CLEAN)
+   - Exact same clean compact layout as PYQ Subject Direct Practice
+   - Zero extra mode/filter/slot bars — Prev & Next always visible cleanly
+   - Single smooth scrollable round number bar + in-place option updates
+   - Top-right Finish button in Practice mode (zero vertical bloat)
+========================================================= */
+let cbtUvActive = false;
+let cbtUvState = null;
+
+function cbtUvFlushCloudIfNeeded() {
+  if (!cbtUvState) return;
+  if (cbtUvState.source === "vault" && cbtUvState.mode === "practice" && !cbtUvState.streakCredited) {
+    const solved = Object.keys(cbtUvState.localPicks || {}).length;
+    if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
+      recordDailyPracticeProgress(solved);
+      cbtUvState.streakCredited = true;
+    }
+  }
+  if (cbtUvState.leitnerTouched && typeof cbtCloudSyncFlushNow === "function") {
+    cbtCloudSyncFlushNow();
+    cbtUvState.leitnerTouched = false;
+  }
+}
+
+function cbtUvGetActiveItems() {
+  if (!cbtUvState || !Array.isArray(cbtUvState.items)) return [];
+  return cbtUvState.items;
+}
+
+function cbtOpenUniversalViewer(opts = {}) {
+  if (!opts || !Array.isArray(opts.items) || !opts.items.length) {
+    if (typeof showToast === "function") showToast("Is filter me koi question nahi hai.", "warn");
+    return false;
+  }
+
+  const initialFilter = opts.initialStatusFilter || "all";
+  let items = opts.items.slice();
+  if (initialFilter !== "all") {
+    items = items.filter((it) => {
+      if (initialFilter === "right") return it.examStatus === "right";
+      if (initialFilter === "wrong") return it.examStatus === "wrong";
+      if (initialFilter === "skipped") return it.examStatus === "skipped";
+      if (initialFilter === "starred") return Boolean(it.isStar);
+      return true;
+    });
+    if (!items.length) {
+      if (typeof showToast === "function") showToast("Is category me koi question nahi hai.", "warn");
+      return false;
+    }
+  }
+
+  if (typeof haptic === "function") haptic(12);
+  cbtTbActive = false;
+  cbtStopBlitzMode();
+
+  cbtUvActive = true;
+  cbtUvState = {
+    source: opts.source || "generic", // 'personal' | 'vault' | 'group' | 'pyq'
+    title: opts.title || "Questions",
+    mode: opts.mode === "practice" ? "practice" : "solution",
+    preserveOrigChips: opts.preserveOrigChips !== false,
+    showFinishSummary: Boolean(opts.showFinishSummary),
+    items,
+    idx: 0,
+    localPicks: {},
+    finished: false,
+    streakCredited: false,
+    leitnerTouched: false,
+    onBack: typeof opts.onBack === "function" ? opts.onBack : null
+  };
+
+  try {
+    window.history.pushState({ cbtUvDirect: true, src: cbtUvState.source }, "", `#uv_${Date.now()}`);
+  } catch (_) {}
+
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtUvRenderScreen();
+  return true;
+}
+
+function cbtCloseUniversalViewer(fromPopstate = false) {
+  if (!cbtUvActive || !cbtUvState) return;
+  const st = cbtUvState;
+  cbtUvFlushCloudIfNeeded();
+  cbtUvActive = false;
+  cbtUvState = null;
+
+  if (!fromPopstate && window.history.state && window.history.state.cbtUvDirect) {
+    try {
+      if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
+      window.history.back();
+    } catch (_) {}
+  }
+
+  if (typeof st.onBack === "function") {
+    st.onBack(st);
+  } else if (typeof switchTab === "function") {
+    switchTab(activeTab || "history");
+  }
+}
+
+function cbtUvJumpTo(idx) {
+  if (!cbtUvActive || !cbtUvState) return;
+  if (idx < 0 || idx >= cbtUvState.items.length) return;
+  if (typeof haptic === "function") haptic(8);
+  cbtUvState.idx = idx;
+  cbtUvState.finished = false;
+  cbtUvRenderScreen();
+}
+
+function cbtUvPrev() {
+  if (!cbtUvActive || !cbtUvState || cbtUvState.finished) return;
+  if (cbtUvState.idx <= 0) return;
+  cbtUvState.idx--;
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
+  cbtUvRenderScreen();
+}
+
+function cbtUvNext() {
+  if (!cbtUvActive || !cbtUvState || cbtUvState.finished) return;
+  if (cbtUvState.idx < cbtUvState.items.length - 1) {
+    cbtUvState.idx++;
+    if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
+    cbtUvRenderScreen();
+  } else if (cbtUvState.mode === "practice" && cbtUvState.showFinishSummary) {
+    cbtUvFinishPractice();
+  }
+}
+
+function cbtUvPickOption(uidKey, opt) {
+  if (!cbtUvActive || !cbtUvState || cbtUvState.mode !== "practice" || cbtUvState.finished) return;
+  if (!uidKey || cbtUvState.localPicks[uidKey]) return;
+  if (typeof haptic === "function") haptic(12);
+
+  cbtUvState.localPicks[uidKey] = opt;
+
+  const item = cbtUvState.items[cbtUvState.idx];
+  // Vault Practice ONLY: safely update Leitner Box if card is currently Due (locked cards stay untouched!)
+  if (cbtUvState.source === "vault" && item && item.uidKey === uidKey && item.leitnerEligible && item.q && typeof cbtLeitnerRecordOutcome === "function") {
+    const updated = cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
+    if (updated) cbtUvState.leitnerTouched = true;
+  }
+
+  // In-place DOM update -> ZERO strip flicker, ZERO scroll jhatka!
+  const card = document.querySelector("#main-view .cbt-uv-card");
+  if (!item || item.uidKey !== uidKey || !card) {
+    cbtUvRenderScreen();
+    return;
+  }
+
+  const q = item.q;
+  card.querySelectorAll(".option-btn").forEach((btn) => {
+    const kEl = btn.querySelector(".opt-key");
+    const k = kEl ? kEl.textContent.trim() : "";
+    btn.classList.remove("opt-correct", "opt-wrong", "selected");
+    if (k === q.correct) btn.classList.add("opt-correct");
+    else if (k === opt && opt !== q.correct) btn.classList.add("opt-wrong");
+  });
+
+  // Update active round chip color in-place for Vault practice (non-preserved chips)
+  if (!cbtUvState.preserveOrigChips) {
+    const curChip = document.querySelector("#cbt-uv-strip .cbt-qchip.is-current");
+    if (curChip) {
+      curChip.classList.remove("st-right", "st-wrong");
+      curChip.classList.add(opt === q.correct ? "st-right" : "st-wrong");
+    }
+  }
+
+  // Show Short Line cleanly in-place
+  const expText = q.explanation ? String(q.explanation).trim() : "";
+  if (expText && !card.querySelector(".cbt-tb-exp")) {
+    const navRow = card.querySelector(".cbt-tb-nav-row");
+    const expDiv = document.createElement("div");
+    expDiv.className = "exp-box cbt-tb-exp";
+    expDiv.innerHTML = `<b>💡 Short Line:</b> ${esc(expText)}`;
+    if (navRow && navRow.parentNode) navRow.parentNode.insertBefore(expDiv, navRow);
+    else card.appendChild(expDiv);
+  }
+}
+
+function cbtUvFinishPractice() {
+  if (!cbtUvActive || !cbtUvState) return;
+  cbtUvState.finished = true;
+  cbtUvFlushCloudIfNeeded();
+  if (typeof haptic === "function") haptic(18);
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtUvRenderScreen();
+}
+
+function cbtUvRetryPracticeWrong() {
+  if (!cbtUvActive || !cbtUvState) return;
+  const wrongItems = cbtUvState.items.filter((it) => {
+    const ch = cbtUvState.localPicks[it.uidKey];
+    return ch && ch !== it.q.correct;
+  });
+  if (!wrongItems.length) return;
+  if (typeof haptic === "function") haptic(14);
+  cbtUvState.items = wrongItems;
+  cbtUvState.idx = 0;
+  cbtUvState.localPicks = {};
+  cbtUvState.finished = false;
+  cbtUvState.streakCredited = false;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtUvRenderScreen();
+}
+
+function cbtUvOpenSolutionsFromSummary() {
+  if (!cbtUvActive || !cbtUvState) return;
+  if (typeof haptic === "function") haptic(10);
+  cbtUvState.mode = "solution";
+  cbtUvState.finished = false;
+  cbtUvState.idx = 0;
+  window.scrollTo({ top: 0, behavior: "instant" });
+  cbtUvRenderScreen();
+}
+
+function cbtUvRenderScreen() {
+  if (!cbtUvActive || !cbtUvState) return;
+  const view = document.getElementById("main-view");
+  if (!view) return;
+
+  const st = cbtUvState;
+  const list = st.items;
+  if (!list.length) {
+    cbtCloseUniversalViewer(false);
+    return;
+  }
+  if (st.idx >= list.length) st.idx = list.length - 1;
+  if (st.idx < 0) st.idx = 0;
+
+  // Practice Summary Screen (after Finish tap)
+  if (st.finished) {
+    let right = 0, wrong = 0;
+    list.forEach((it) => {
+      const ch = st.localPicks[it.uidKey];
+      if (!ch) return;
+      if (ch === it.q.correct) right++;
+      else wrong++;
+    });
+    const attempted = right + wrong;
+    const skipped = list.length - attempted;
+    const acc = attempted > 0 ? Math.round((right / attempted) * 100) : 0;
+
+    view.innerHTML = `
+      <div class="cbt-tb-head">
+        <button type="button" class="btn btn-sm btn-outline" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
+        <div class="cbt-tb-title">${esc(st.title)}</div>
+        <span class="q-num-badge">Done</span>
+      </div>
+      <div class="card hero-result-card">
+        <h3 style="font-size:18px;">🎯 Practice Complete!</h3>
+        <div class="hero-sub">
+          ${esc(st.title)}${st.source === "vault" && attempted ? ` • +${attempted} Qs Daily Streak Updated` : " • Purana official score 100% safe hai"}
+        </div>
+        <div class="stat-grid-3" style="margin-top:14px;">
+          <div class="stat-box"><div class="stat-val">${list.length}</div><div class="stat-lbl">Total Qs</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#34d399">${right}</div><div class="stat-lbl">Right</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#fb7185">${wrong}</div><div class="stat-lbl">Wrong</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#fbbf24">${skipped}</div><div class="stat-lbl">Skipped</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${acc}%</div><div class="stat-lbl">Accuracy</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${attempted}/${list.length}</div><div class="stat-lbl">Solved</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:14px;">
+          ${
+            wrong > 0
+              ? `<button type="button" class="btn btn-warn btn-full" onclick="cbtUvRetryPracticeWrong()">🔁 Sirf ${wrong} Galat Sawal Dobara Practice Karo</button>`
+              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Is session me koi galat nahi hua!</div>`
+          }
+          <button type="button" class="btn btn-primary btn-sm" style="flex:1;" onclick="cbtUvOpenSolutionsFromSummary()">👁 View Solutions</button>
+          <button type="button" class="btn btn-outline btn-sm" style="flex:1;" onclick="cbtCloseUniversalViewer(false)">&larr; Done</button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const item = list[st.idx];
+  const q = item.q;
+  const total = list.length;
+  const isPractice = st.mode === "practice";
+  const showTopFinish = isPractice && st.showFinishSummary;
+  const isFirst = st.idx === 0;
+  const isLast = st.idx === total - 1;
+
+  // Single smooth scrollable ROUND number strip (all questions, zero 30-Q slot clutter)
+  const stripHtml = list
+    .map((it, i) => {
+      let cls = "";
+      if (st.preserveOrigChips) {
+        cls = it.examStatus === "right" ? "st-right" : it.examStatus === "wrong" ? "st-wrong" : "";
+      } else {
+        const lp = st.localPicks[it.uidKey];
+        if (lp) cls = lp === it.q.correct ? "st-right" : "st-wrong";
+      }
+      const curCls = i === st.idx ? "is-current" : "";
+      const chipNum = st.preserveOrigChips ? it.qNum : i + 1;
+      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" onclick="cbtUvJumpTo(${i})">${chipNum}</button>`;
+    })
+    .join("");
+
+  const qDisplayNum = st.preserveOrigChips ? item.qNum : st.idx + 1;
+  const picked = isPractice ? (st.localPicks[item.uidKey] || null) : item.examChosen;
+
+  let rightPillHtml = "";
+  if (st.source === "vault" && isPractice) {
+    if (item.leitnerEligible && typeof cbtLeitnerGetState === "function") {
+      const lst = cbtLeitnerGetState(item.uidKey);
+      rightPillHtml = lst.isDue
+        ? `<span class="cbt-tb-record-pill rec-right">🔓 Box ${lst.box} • Due</span>`
+        : `<span class="cbt-tb-record-pill rec-skip">🔒 Practice Only</span>`;
+    } else {
+      rightPillHtml = `<span class="cbt-tb-record-pill rec-right">🎯 Free Practice</span>`;
+    }
+  } else if (item.marksBadgeText) {
+    const rCls = item.examStatus === "right" ? "rec-right" : item.examStatus === "wrong" ? "rec-wrong" : "rec-skip";
+    rightPillHtml = `<span class="cbt-tb-record-pill ${rCls}">${esc(item.marksBadgeText)}</span>`;
+  } else {
+    rightPillHtml =
+      item.examStatus === "right"
+        ? `<span class="cbt-tb-record-pill rec-right">✓ Right</span>`
+        : item.examStatus === "wrong"
+        ? `<span class="cbt-tb-record-pill rec-wrong">✕ Wrong${item.examChosen ? ` (${item.examChosen})` : ""}</span>`
+        : `<span class="cbt-tb-record-pill rec-skip">⏭ Skipped</span>`;
+  }
+
+  const optsHtml = ["A", "B", "C", "D"]
+    .map((k) => {
+      let cls = "option-btn";
+      if (!isPractice) {
+        if (k === q.correct) cls += " opt-correct";
+        else if (k === item.examChosen && item.examChosen !== q.correct) cls += " opt-wrong";
+        return `<div class="${cls}" style="cursor:default;">
+          <span class="opt-key">${k}</span>
+          <span class="opt-text">${esc(q.options[k])}</span>
+        </div>`;
+      } else {
+        if (picked) {
+          if (k === q.correct) cls += " opt-correct";
+          else if (k === picked && picked !== q.correct) cls += " opt-wrong";
+        }
+        return `<button type="button" class="${cls}" onclick="cbtUvPickOption('${escJs(item.uidKey)}', '${k}')">
+          <span class="opt-key">${k}</span>
+          <span class="opt-text">${esc(q.options[k])}</span>
+        </button>`;
+      }
+    })
+    .join("");
+
+  const expText = q.explanation ? String(q.explanation).trim() : "";
+  const showExp = (!isPractice || Boolean(picked)) && Boolean(expText);
+  const expHtml = showExp
+    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    : "";
+
+  const skipNoteHtml =
+    !isPractice && !item.examChosen
+      ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>`
+      : "";
+
+  const topRightHtml = showTopFinish
+    ? `<button type="button" class="btn btn-sm btn-success" style="flex-shrink:0;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
+    : `<span class="q-num-badge" style="flex-shrink:0;">Q ${st.idx + 1}/${total}</span>`;
+
+  const cardBadgeText = showTopFinish ? `Q${qDisplayNum}/${total}` : `Q${qDisplayNum}`;
+
+  const nextBtnHtml =
+    isLast && showTopFinish
+      ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
+      : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtUvNext()">Next &rarr;</button>`;
+
+  view.innerHTML = `
+    <div class="cbt-tb-head">
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
+      <div class="cbt-tb-title">${esc(st.title)}</div>
+      ${topRightHtml}
+    </div>
+
+    <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+
+    <div class="card cbt-tb-card cbt-uv-card">
+      <div class="card-header cbt-tb-card-head">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+          <span class="q-num-badge">${cardBadgeText}</span>
+          ${!isPractice && item.timeSec ? `<span class="q-meta-pill pill-my-time" style="padding:3px 8px;font-size:11px;">⏱ ${formatQTime(item.timeSec)}</span>` : ""}
+          ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
+          ${item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""}
+        </div>
+        ${rightPillHtml}
+      </div>
+
+      ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
+      ${item.metaHtml || ""}
+      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
+      ${optsHtml}
+      ${skipNoteHtml}
+      ${expHtml}
+
+      <div class="btn-row cbt-tb-nav-row">
+        <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtUvPrev()">&larr; Prev</button>
+        ${nextBtnHtml}
+      </div>
+    </div>`;
+
+  const uvStripEl = document.getElementById("cbt-uv-strip");
+  cbtTbScrollChipIntoView(uvStripEl);
+  cbtTbBindDesktopStripScroll(uvStripEl);
+}
+
+// Capture-phase Hardware Back Button support for Universal 1-by-1 Viewer
+window.addEventListener(
+  "popstate",
+  (ev) => {
+    if (!cbtUvActive) return;
+    const modOv = document.getElementById("modal-overlay");
+    if (modOv && !modOv.classList.contains("hidden")) return;
+    ev.stopImmediatePropagation();
+    cbtCloseUniversalViewer(true);
   },
   true
 );
