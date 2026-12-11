@@ -2756,7 +2756,7 @@ function renderHistoryLeaderboard(canView = true) {
     : `<div class="card muted">Abhi kisi ne test submit nahi kiya hai.</div>`;
 
   const practiceBtnHtml = typeof startTestReattemptPractice === "function"
-    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt (Practice)</button>`
+    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt </button>`
     : "";
 
   document.getElementById("main-view").innerHTML = `
