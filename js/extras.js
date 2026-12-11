@@ -1549,12 +1549,18 @@ let cbtTbState = {
   localPicks: {} // qId -> 'A'|'B'|'C'|'D' (local only, never saved to cloud)
 };
 
-function cbtTbScrollChipIntoView(barEl) {
+function cbtTbScrollChipIntoView(barEl, smooth = false) {
   if (!barEl) return;
   const activeChip = barEl.querySelector(".cbt-qchip.is-current");
   if (!activeChip) return;
-  const targetLeft = activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2;
-  barEl.scrollLeft = Math.max(0, targetLeft);
+  const targetLeft = Math.max(0, activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2);
+  if (smooth && typeof barEl.scrollTo === "function") {
+    try {
+      barEl.scrollTo({ left: targetLeft, behavior: "smooth" });
+      return;
+    } catch (_) {}
+  }
+  barEl.scrollLeft = targetLeft;
 }
 
 let cbtDeskDragState = { el: null, startX: 0, startScroll: 0, didDrag: false, globalBound: false };
@@ -1807,15 +1813,6 @@ function cbtTbRenderDirectScreen() {
   const isFirst = cbtTbState.idx === 0;
   const isLast = cbtTbState.idx === total - 1;
 
-  // Horizontal scrollable ROUND question numbers: Green = Right, Red = Wrong, Normal = Skip
-  const stripHtml = cbtTbState.items
-    .map((it, i) => {
-      const cls = it.origStatus === "right" ? "st-right" : it.origStatus === "wrong" ? "st-wrong" : "";
-      const cur = i === cbtTbState.idx ? "is-current" : "";
-      return `<button type="button" class="cbt-qchip ${cls} ${cur}" onclick="cbtTbJumpTo(${i})">${it.qNum}</button>`;
-    })
-    .join("");
-
   const recPill =
     item.origStatus === "right"
       ? `<span class="cbt-tb-record-pill rec-right">✓ Exam: Right</span>`
@@ -1842,20 +1839,10 @@ function cbtTbRenderDirectScreen() {
     ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
     : "";
 
-  view.innerHTML = `
-    <div class="cbt-tb-head">
-      <button type="button" class="btn btn-sm btn-outline" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
-      <div class="cbt-tb-title">
-        ${esc(cbtTbState.title)}
-      </div>
-      <span class="q-num-badge" style="flex-shrink:0;">Q ${item.qNum}/${total}</span>
-    </div>
-
-    <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
-
+  const cardHtml = `
     <div class="card cbt-tb-card">
       <div class="card-header cbt-tb-card-head">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
           <span class="q-num-badge">Q${item.qNum}</span>
           ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
           ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
@@ -1873,8 +1860,45 @@ function cbtTbRenderDirectScreen() {
       </div>
     </div>`;
 
+  // Fast incremental update if header + round strip are already mounted (ZERO strip jump/flash!)
+  const existingStage = document.getElementById("cbt-tb-stage");
+  const existingStrip = document.getElementById("cbt-tb-strip");
+  if (existingStage && existingStrip && existingStage.dataset.pyqId === cbtTbState.pyqId) {
+    existingStage.innerHTML = cardHtml;
+    const countEl = document.getElementById("cbt-tb-top-count");
+    if (countEl) countEl.textContent = `Q ${item.qNum}/${total}`;
+    const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
+    if (prevCur) prevCur.classList.remove("is-current");
+    const nextCur = existingStrip.children[cbtTbState.idx];
+    if (nextCur) nextCur.classList.add("is-current");
+    cbtTbScrollChipIntoView(existingStrip, true);
+    return;
+  }
+
+  // Initial mount: Header + Round Strip + Clipped Card Stage
+  const stripHtml = cbtTbState.items
+    .map((it, i) => {
+      const cls = it.origStatus === "right" ? "st-right" : it.origStatus === "wrong" ? "st-wrong" : "";
+      const cur = i === cbtTbState.idx ? "is-current" : "";
+      return `<button type="button" class="cbt-qchip ${cls} ${cur}" onclick="cbtTbJumpTo(${i})">${it.qNum}</button>`;
+    })
+    .join("");
+
+  view.innerHTML = `
+    <div class="cbt-tb-head">
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
+      <div class="cbt-tb-title">
+        ${esc(cbtTbState.title)}
+      </div>
+      <span id="cbt-tb-top-count" class="q-num-badge" style="flex-shrink:0;">Q ${item.qNum}/${total}</span>
+    </div>
+
+    <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+
+    <div id="cbt-tb-stage" class="cbt-card-stage" data-pyq-id="${esc(cbtTbState.pyqId)}">${cardHtml}</div>`;
+
   const tbStripEl = document.getElementById("cbt-tb-strip");
-  cbtTbScrollChipIntoView(tbStripEl);
+  cbtTbScrollChipIntoView(tbStripEl, false);
   cbtTbBindDesktopStripScroll(tbStripEl);
 }
 
@@ -1995,7 +2019,7 @@ function cbtGetActiveSliderTarget() {
   // 5. Direct-Tap Quick Practice
   if (cbtTbActive && cbtTbState.items.length) {
     return {
-      cardEl: mainView.querySelector(":scope > .card"),
+      cardEl: mainView.querySelector(".cbt-card-stage > .card") || mainView.querySelector(":scope > .card"),
       canPrev: cbtTbState.idx > 0,
       canNext: cbtTbState.idx < cbtTbState.items.length - 1,
       goPrev: () => cbtTbPrev(),
@@ -2038,7 +2062,7 @@ function cbtRunSmoothSlideTransition(target, direction) {
 
   try {
     goFn();
-    const newCard = mainView.querySelector(".exam-body > .card") || mainView.querySelector(".cbt-uv-card") || mainView.querySelector(":scope > .card");
+    const newCard = mainView.querySelector(".cbt-card-stage > .card") || mainView.querySelector(".exam-body > .card") || mainView.querySelector(".cbt-uv-card") || mainView.querySelector(":scope > .card");
     if (newCard) {
       newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
       newCard.classList.add(enterCls);
@@ -2472,22 +2496,6 @@ function cbtUvRenderScreen() {
   const isFirst = st.idx === 0;
   const isLast = st.idx === total - 1;
 
-  // Single smooth scrollable ROUND number strip (all questions, zero 30-Q slot clutter)
-  const stripHtml = list
-    .map((it, i) => {
-      let cls = "";
-      if (st.preserveOrigChips) {
-        cls = it.examStatus === "right" ? "st-right" : it.examStatus === "wrong" ? "st-wrong" : "";
-      } else {
-        const lp = st.localPicks[it.uidKey];
-        if (lp) cls = lp === it.q.correct ? "st-right" : "st-wrong";
-      }
-      const curCls = i === st.idx ? "is-current" : "";
-      const chipNum = st.preserveOrigChips ? it.qNum : i + 1;
-      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" onclick="cbtUvJumpTo(${i})">${chipNum}</button>`;
-    })
-    .join("");
-
   const qDisplayNum = st.preserveOrigChips ? item.qNum : st.idx + 1;
   const picked = isPractice ? (st.localPicks[item.uidKey] || null) : item.examChosen;
 
@@ -2547,10 +2555,6 @@ function cbtUvRenderScreen() {
       ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>`
       : "";
 
-  const topRightHtml = showTopFinish
-    ? `<button type="button" class="btn btn-sm btn-success" style="flex-shrink:0;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
-    : `<span class="q-num-badge" style="flex-shrink:0;">Q ${st.idx + 1}/${total}</span>`;
-
   const cardBadgeText = showTopFinish ? `Q${qDisplayNum}/${total}` : `Q${qDisplayNum}`;
 
   const nextBtnHtml =
@@ -2558,18 +2562,10 @@ function cbtUvRenderScreen() {
       ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
       : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtUvNext()">Next &rarr;</button>`;
 
-  view.innerHTML = `
-    <div class="cbt-tb-head">
-      <button type="button" class="btn btn-sm btn-outline" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
-      <div class="cbt-tb-title">${esc(st.title)}</div>
-      ${topRightHtml}
-    </div>
-
-    <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
-
+  const cardHtml = `
     <div class="card cbt-tb-card cbt-uv-card">
       <div class="card-header cbt-tb-card-head">
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
           <span class="q-num-badge">${cardBadgeText}</span>
           ${!isPractice && item.timeSec ? `<span class="q-meta-pill pill-my-time" style="padding:3px 8px;font-size:11px;">⏱ ${formatQTime(item.timeSec)}</span>` : ""}
           ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
@@ -2591,8 +2587,63 @@ function cbtUvRenderScreen() {
       </div>
     </div>`;
 
+  const shellSig = `${st.source}|${st.mode}|${st.title}|${total}`;
+  const existingStage = document.getElementById("cbt-uv-stage");
+  const existingStrip = document.getElementById("cbt-uv-strip");
+
+  // Fast incremental update when header + round strip are already mounted (ZERO strip jump / ZERO nav flicker!)
+  if (existingStage && existingStrip && existingStage.dataset.shellSig === shellSig) {
+    existingStage.innerHTML = cardHtml;
+    const countEl = document.getElementById("cbt-uv-top-count");
+    if (countEl) countEl.textContent = `Q ${st.idx + 1}/${total}`;
+    const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
+    if (prevCur) prevCur.classList.remove("is-current");
+    const nextCur = existingStrip.children[st.idx];
+    if (nextCur) {
+      nextCur.classList.add("is-current");
+      if (!st.preserveOrigChips) {
+        const lp = st.localPicks[item.uidKey];
+        nextCur.classList.remove("st-right", "st-wrong");
+        if (lp) nextCur.classList.add(lp === item.q.correct ? "st-right" : "st-wrong");
+      }
+    }
+    cbtTbScrollChipIntoView(existingStrip, true);
+    return;
+  }
+
+  // Initial mount: Header + Round Strip + Clipped Card Stage
+  const stripHtml = list
+    .map((it, i) => {
+      let cls = "";
+      if (st.preserveOrigChips) {
+        cls = it.examStatus === "right" ? "st-right" : it.examStatus === "wrong" ? "st-wrong" : "";
+      } else {
+        const lp = st.localPicks[it.uidKey];
+        if (lp) cls = lp === it.q.correct ? "st-right" : "st-wrong";
+      }
+      const curCls = i === st.idx ? "is-current" : "";
+      const chipNum = st.preserveOrigChips ? it.qNum : i + 1;
+      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" onclick="cbtUvJumpTo(${i})">${chipNum}</button>`;
+    })
+    .join("");
+
+  const topRightHtml = showTopFinish
+    ? `<button type="button" class="btn btn-sm btn-success" style="flex-shrink:0;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
+    : `<span id="cbt-uv-top-count" class="q-num-badge" style="flex-shrink:0;">Q ${st.idx + 1}/${total}</span>`;
+
+  view.innerHTML = `
+    <div class="cbt-tb-head">
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
+      <div class="cbt-tb-title">${esc(st.title)}</div>
+      ${topRightHtml}
+    </div>
+
+    <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+
+    <div id="cbt-uv-stage" class="cbt-card-stage" data-shell-sig="${esc(shellSig)}">${cardHtml}</div>`;
+
   const uvStripEl = document.getElementById("cbt-uv-strip");
-  cbtTbScrollChipIntoView(uvStripEl);
+  cbtTbScrollChipIntoView(uvStripEl, false);
   cbtTbBindDesktopStripScroll(uvStripEl);
 }
 
