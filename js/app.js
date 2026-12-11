@@ -2756,7 +2756,7 @@ function renderHistoryLeaderboard(canView = true) {
     : `<div class="card muted">Abhi kisi ne test submit nahi kiya hai.</div>`;
 
   const practiceBtnHtml = typeof startTestReattemptPractice === "function"
-    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt </button>`
+    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt</button>`
     : "";
 
   document.getElementById("main-view").innerHTML = `
@@ -2946,6 +2946,8 @@ function refreshHistoryReviewViewer() {
   const freshAll = buildHistoryReviewViewerItems(sub, targetUser, attempt, cbtUvState.mode, "all");
   const freshByKey = new Map(freshAll.map((it) => [it.uidKey, it]));
   cbtUvState.items = cbtUvState.items.map((oldIt) => freshByKey.get(oldIt.uidKey) || oldIt);
+  const stg = document.getElementById("cbt-uv-stage");
+  if (stg) stg.dataset.shellSig = "";
   if (typeof cbtUvRenderScreen === "function") cbtUvRenderScreen();
 }
 
