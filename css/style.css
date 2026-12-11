@@ -36,6 +36,7 @@
 
 html {
   scroll-behavior: auto;
+  overflow-x: clip;
 }
 
 body {
@@ -2123,6 +2124,15 @@ html[data-theme="dark"] .nav-item.active {
   font-weight: 800;
   padding: 4px 10px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cbt-tb-card-head .badge-completed {
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cbt-tb-record-pill.rec-right {
   background: var(--success-bg);
@@ -2166,9 +2176,16 @@ html[data-theme="dark"] .cbt-tb-record-pill.rec-skip {
 /* =========================================================
    14. UNIVERSAL NATIVE-FEEL QUESTION SLIDER + SMART BLITZ TAGS
 ========================================================= */
-/* Keep overflow clipping only on exam-body (never on #main-view so sticky bars never hitch) */
+/* Non-sticky card stage & exam-body trap horizontal slide transforms 100% (ZERO bottom-nav/viewport jump!) */
+.cbt-card-stage {
+  margin: 0 -6px;
+  padding: 2px 6px 4px;
+  overflow-x: hidden;
+  contain: layout style;
+}
+
 .exam-body {
-  overflow-x: clip;
+  overflow-x: hidden;
 }
 
 /* Let browser handle vertical scroll natively while handing horizontal swipes cleanly to JS */
@@ -2182,22 +2199,22 @@ html[data-theme="dark"] .cbt-tb-record-pill.rec-skip {
 }
 
 @keyframes cbtSlideInNext {
-  from { opacity: 0.35; transform: translate3d(26px, 0, 0); }
+  from { opacity: 0.55; transform: translate3d(18px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes cbtSlideInPrev {
-  from { opacity: 0.35; transform: translate3d(-26px, 0, 0); }
+  from { opacity: 0.55; transform: translate3d(-18px, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .cbt-slide-in-next {
-  animation: cbtSlideInNext 0.14s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  animation: cbtSlideInNext 0.15s cubic-bezier(0.22, 1, 0.36, 1) both !important;
   will-change: transform, opacity;
 }
 
 .cbt-slide-in-prev {
-  animation: cbtSlideInPrev 0.14s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  animation: cbtSlideInPrev 0.15s cubic-bezier(0.22, 1, 0.36, 1) both !important;
   will-change: transform, opacity;
 }
 
@@ -2411,7 +2428,7 @@ html[data-theme="dark"] .cbt-uv-mini-btn {
   color: #f1f5f9 !important;
 }
 
-/* Mobile 60fps: eliminate heavy transition:all repaints on touch devices */
+/* Mobile 60fps: eliminate heavy transition:all & box-shadow repaints across the entire app */
 @media (max-width: 600px) {
   .btn,
   .stat-box,
@@ -2419,8 +2436,19 @@ html[data-theme="dark"] .cbt-uv-mini-btn {
   .ai-mode-btn,
   .mark-toggle,
   .quick-pill,
-  .pill-solved-btn {
+  .pill-solved-btn,
+  .opt-key,
+  .history-group-banner,
+  .history-personal-banner,
+  .history-pyq-banner,
+  .sol-launch-card {
     transition: transform 0.1s ease-out, background-color 0.12s ease-out, border-color 0.12s ease-out;
+  }
+  .option-btn.selected {
+    animation: none;
+  }
+  .bottom-nav {
+    will-change: transform;
   }
 }
 
