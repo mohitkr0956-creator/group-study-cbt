@@ -1338,7 +1338,7 @@ function startTestReattemptPractice(subId) {
         isStar: false,
         timeSec: 0,
         sourceLabel: !single ? `✍️ Set by <b>${esc(author.name.split(" ")[0])}</b>` : "",
-        marksBadgeText: "🎯 Practice",
+        marksBadgeText: "🔄 Re-Attempt",
         leitnerEligible: false
       });
     });
