@@ -1551,7 +1551,7 @@ function renderBuilderView() {
   }
 }
 
-function editDraftQ(qId) { editingQuestionId = qId; renderBuilderView(); window.scrollTo({ top: 0, behavior: "smooth" }); }
+function editDraftQ(qId) { editingQuestionId = qId; renderBuilderView(); if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" }); }
 function cancelEditQ() { editingQuestionId = null; renderBuilderView(); }
 
 async function deleteDraftQ(qId) {
@@ -2038,7 +2038,7 @@ function switchExamFriend(authorId) {
   examQIndex = Math.max(0, Math.min(savedIdx, targetObj.set.questions.length - 1));
   examAuthorIndices[examAuthorId] = examQIndex;
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderExamScreen();
 }
 
@@ -2105,7 +2105,7 @@ function prevExamQ() {
     examQIndex = sets[fIdx - 1].set.questions.length - 1;
   }
   examAuthorIndices[examAuthorId] = examQIndex;
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderExamScreen();
 }
 
@@ -2117,13 +2117,13 @@ function nextExamQ() {
   if (examQIndex < curLen - 1) {
     examQIndex++;
     examAuthorIndices[examAuthorId] = examQIndex;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
     renderExamScreen();
   } else if (fIdx < sets.length - 1) {
     examAuthorId = sets[fIdx + 1].user.id;
     examQIndex = 0;
     examAuthorIndices[examAuthorId] = examQIndex;
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
     renderExamScreen();
   } else {
     openExamSummary();
@@ -2227,8 +2227,8 @@ function startFilteredReview(mode, startIdx = 0) {
   renderExamScreen();
 }
 
-function prevReviewQ() { if (filteredIdx > 0) { filteredIdx--; window.scrollTo({ top: 0, behavior: "smooth" }); renderExamScreen(); } }
-function nextReviewQ() { if (filteredIdx < filteredQueue.length - 1) { filteredIdx++; window.scrollTo({ top: 0, behavior: "smooth" }); renderExamScreen(); } else openExamSummary(); }
+function prevReviewQ() { if (filteredIdx > 0) { filteredIdx--; if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" }); renderExamScreen(); } }
+function nextReviewQ() { if (filteredIdx < filteredQueue.length - 1) { filteredIdx++; if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" }); renderExamScreen(); } else openExamSummary(); }
 
 function openPaletteDrawer(targetAuthorId = null) {
   haptic(10);
@@ -2314,7 +2314,7 @@ function jumpExamQ(idx, targetAuthorId = null) {
   examQIndex = idx;
   examAuthorIndices[examAuthorId] = idx;
   closePaletteDrawer();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   renderExamScreen();
 }
 
@@ -2791,13 +2791,162 @@ function selectHistoryAuthor(val, scrollTop = false) {
   historyAuthorFilter = val;
   historyStatusFilter = "all";
   renderHistoryReview();
-  if (scrollTop) window.scrollTo({ top: 0, behavior: "smooth" });
+  if (scrollTop && (window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
 }
 
 function setHistoryStatusFilter(val) {
-  haptic(8);
-  historyStatusFilter = val;
-  renderHistoryReview();
+  const mapped = val === "correct" ? "right" : (val || "all");
+  openHistoryReviewViewer("solution", mapped);
+}
+
+function buildHistoryReviewViewerItems(sub, targetUser, attempt, mode = "solution", statusFilter = "all") {
+  const single = isSingleTest(sub);
+  const isPractice = mode === "practice";
+  const sets = getEligibleSetsForUser(sub.id, targetUser.id);
+  const markedMap = attempt.marked || {};
+  const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
+  const allSubmittedUsers = db.users
+    .map((u) => ({ user: u, att: getAttempt(sub.id, u.id) }))
+    .filter((x) => x.att && x.att.submittedAt);
+
+  const items = [];
+  let runningNum = 0;
+
+  sets.forEach(({ user: author, set }) => {
+    if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
+    set.questions.forEach((q) => {
+      runningNum++;
+      const chosen = (attempt.answers && attempt.answers[q.id]) || null;
+      const isStar = Boolean(markedMap[q.id]);
+      const examStatus = !chosen ? "skipped" : chosen === q.correct ? "right" : "wrong";
+
+      if (statusFilter === "starred") {
+        if (!isStar) return;
+      } else if (statusFilter !== "all" && statusFilter !== examStatus) {
+        return;
+      }
+
+      const mySec = attempt.qTimes ? (attempt.qTimes[q.id] || 0) : 0;
+      const marksBadgeText = isPractice
+        ? (examStatus === "right" ? "✓ Exam: Right" : examStatus === "wrong" ? "✕ Exam: Wrong" : "⏭ Exam: Skip")
+        : (examStatus === "right" ? `Right (+${sub.marksPerQ})` : examStatus === "wrong" ? `Wrong (-${sub.negMark})` : "Skipped (0)");
+
+      let metaHtml = "";
+      if (!isPractice) {
+        const eligibleSolvers = single
+          ? allSubmittedUsers
+          : allSubmittedUsers.filter((x) => x.user.id !== author.id);
+        const rightSolversCount = eligibleSolvers.filter((x) => x.att.answers && x.att.answers[q.id] === q.correct).length;
+        const timedSolvers = eligibleSolvers.filter((x) => x.att.qTimes && typeof x.att.qTimes[q.id] === "number");
+
+        let avgSec = 0;
+        if (timedSolvers.length > 0) {
+          const sumSec = timedSolvers.reduce((acc, x) => acc + (x.att.qTimes[q.id] || 0), 0);
+          avgSec = Math.round(sumSec / timedSolvers.length);
+        }
+
+        let speedTagHtml = "";
+        if (hasTimeData && timedSolvers.length > 1) {
+          if (examStatus === "right" && mySec > 0 && mySec <= avgSec) {
+            speedTagHtml = `<span class="insight-tag insight-fast" style="margin-left:0;">⚡ Fast & Right</span>`;
+          } else if (examStatus === "wrong" && mySec > avgSec + 5) {
+            speedTagHtml = `<span class="insight-tag insight-slow" style="margin-left:0;">🐢 Overtime & Wrong</span>`;
+          }
+        }
+
+        metaHtml = `
+          <div class="q-meta-strip">
+            ${!single ? `<span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>` : ""}
+            ${timedSolvers.length > 0 ? `<span class="q-meta-pill pill-avg-time">📊 Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
+            <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${sub.id}', '${author.id}', '${q.id}')">
+              ✓ <b>${rightSolversCount}/${eligibleSolvers.length}</b> Right <span class="pill-arrow">↗</span>
+            </button>
+            ${speedTagHtml}
+            ${currentUser && currentUser.role === "admin" && typeof openFixAnswerKeyModal === "function" ? `<button type="button" class="q-meta-pill" style="background:#fffbeb;color:#b45309;border-color:#fcd34d;cursor:pointer;font-weight:800;" onclick="openFixAnswerKeyModal('${sub.id}', '${author.id}', '${q.id}')">🔧 Fix Ans</button>` : ""}
+          </div>`;
+      }
+
+      items.push({
+        uidKey: `grp_${sub.id}_${author.id}_${q.id}`,
+        qNum: runningNum,
+        authorId: author.id,
+        q,
+        examChosen: chosen,
+        examStatus,
+        isStar,
+        timeSec: mySec,
+        sourceLabel: isPractice && !single ? `✍️ Set by <b>${esc(author.name.split(" ")[0])}</b>` : "",
+        metaHtml,
+        marksBadgeText,
+        leitnerEligible: false
+      });
+    });
+  });
+
+  return items;
+}
+
+function openHistoryReviewViewer(mode = "solution", statusFilter = "all") {
+  const sub = db.subjects.find((s) => s.id === historySubjectId);
+  const targetUser = getUser(historyInspectUserId);
+  const attempt = sub && getAttempt(sub.id, targetUser.id);
+  if (!sub || !attempt || !attempt.result) {
+    showToast("Result data load nahi hua.", "warn");
+    return;
+  }
+
+  const isOwnSheet = Boolean(currentUser && targetUser.id === currentUser.id);
+  const finalMode = "solution";
+  const finalFilter = statusFilter === "correct" ? "right" : (statusFilter || "all");
+  const single = isSingleTest(sub);
+
+  const items = buildHistoryReviewViewerItems(sub, targetUser, attempt, finalMode, finalFilter);
+  if (!items.length) {
+    showToast("Is category me koi question nahi hai.", "warn");
+    return;
+  }
+
+  const authorScopePrefix =
+    !single && historyAuthorFilter !== "all"
+      ? `${getUser(historyAuthorFilter).name.split(" ")[0]} Set • `
+      : "";
+  const titleText = isOwnSheet
+    ? `${authorScopePrefix}${sub.title}`
+    : `${targetUser.name.split(" ")[0]} • ${authorScopePrefix}${sub.title}`;
+
+  if (typeof cbtOpenUniversalViewer === "function") {
+    cbtOpenUniversalViewer({
+      source: "group",
+      title: titleText,
+      mode: finalMode,
+      preserveOrigChips: true,
+      showFinishSummary: false,
+      items,
+      onBack: () => {
+        renderHistoryReview();
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    });
+  }
+}
+
+function refreshHistoryReviewViewer() {
+  if (typeof cbtUvActive === "undefined" || !cbtUvActive || typeof cbtUvState === "undefined" || !cbtUvState || cbtUvState.source !== "group") {
+    renderHistoryReview();
+    return;
+  }
+  const sub = db.subjects.find((s) => s.id === historySubjectId);
+  const targetUser = getUser(historyInspectUserId);
+  const attempt = sub && getAttempt(sub.id, targetUser.id);
+  if (!sub || !attempt || !attempt.result) {
+    renderHistoryReview();
+    return;
+  }
+
+  const freshAll = buildHistoryReviewViewerItems(sub, targetUser, attempt, cbtUvState.mode, "all");
+  const freshByKey = new Map(freshAll.map((it) => [it.uidKey, it]));
+  cbtUvState.items = cbtUvState.items.map((oldIt) => freshByKey.get(oldIt.uidKey) || oldIt);
+  if (typeof cbtUvRenderScreen === "function") cbtUvRenderScreen();
 }
 
 function renderHistoryReview() {
@@ -2809,11 +2958,14 @@ function renderHistoryReview() {
   const dateStr = formatExamDate(sub);
   const single = isSingleTest(sub);
   const subjectKey = getTestSubjectKey(sub);
+  const meta = getSubjectMeta(subjectKey);
+  const isOwnSheet = Boolean(currentUser && targetUser.id === currentUser.id);
 
-  saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: historyStatusFilter });
+  saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: "all" });
 
   let activeStats = {
     scopeLabel: single ? `👑 Admin Direct • ${subjectKey}` : "Overall (Sabhi Sets ka Data)",
+    shortScope: single ? `👑 ${subjectKey}` : "👥 Overall All Sets",
     totalQ: r.totalQ,
     attempted: r.attempted,
     correct: r.correct,
@@ -2830,6 +2982,7 @@ function renderHistoryReview() {
       const pct = found.maxMarks > 0 ? round2((found.marks / found.maxMarks) * 100) : 0;
       activeStats = {
         scopeLabel: `${found.authorName} ke Set ka Data`,
+        shortScope: `✍️ ${found.authorName.split(" ")[0]} ka Set`,
         totalQ: found.total,
         attempted: found.attempted,
         correct: found.correct,
@@ -2863,11 +3016,19 @@ function renderHistoryReview() {
 
   const sets = getEligibleSetsForUser(sub.id, targetUser.id);
   const markedMap = attempt.marked || {};
+  const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
   let scopeStarred = 0;
+  let scopeTimeSec = 0;
+  let scopeTimeCount = 0;
+
   sets.forEach(({ user: author, set }) => {
     if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
     set.questions.forEach((q) => {
       if (markedMap[q.id]) scopeStarred++;
+      if (hasTimeData) {
+        scopeTimeSec += attempt.qTimes[q.id] || 0;
+        scopeTimeCount++;
+      }
     });
   });
 
@@ -2898,114 +3059,6 @@ function renderHistoryReview() {
          .join("")}`
     : "";
 
-  const statusPills = [
-    { k: "all", lbl: `All (${activeStats.totalQ})` },
-    { k: "correct", lbl: `Sahi (${activeStats.correct})` },
-    { k: "wrong", lbl: `Galat (${activeStats.wrong})` },
-    { k: "skipped", lbl: `Skip (${activeStats.skipped})` },
-    { k: "starred", lbl: `★ Star (${scopeStarred})` }
-  ]
-    .map((s) => `<button class="filter-pill ${historyStatusFilter === s.k ? "active" : ""}" onclick="setHistoryStatusFilter('${s.k}')">${s.lbl}</button>`)
-    .join("");
-
-  const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
-  const allSubmittedUsers = db.users
-    .map((u) => ({ user: u, att: getAttempt(sub.id, u.id) }))
-    .filter((x) => x.att && x.att.submittedAt);
-
-  let scopeTimeSec = 0;
-  let scopeTimeCount = 0;
-  const qCards = [];
-
-  sets.forEach(({ user: author, set }) => {
-    if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
-    set.questions.forEach((q, idx) => {
-      if (hasTimeData) {
-        scopeTimeSec += attempt.qTimes[q.id] || 0;
-        scopeTimeCount++;
-      }
-
-      const chosen = attempt.answers[q.id] || null;
-      const isStarred = Boolean(markedMap[q.id]);
-      const status = !chosen ? "skipped" : chosen === q.correct ? "correct" : "wrong";
-      if (historyStatusFilter === "starred") {
-        if (!isStarred) return;
-      } else if (historyStatusFilter !== "all" && historyStatusFilter !== status) {
-        return;
-      }
-
-      const badgeMap = {
-        correct: `<span class="badge badge-live">Right (+${sub.marksPerQ})</span>`,
-        wrong: `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (-${sub.negMark})</span>`,
-        skipped: `<span class="badge badge-skip">Skipped (0)</span>`
-      };
-
-      const eligibleSolvers = single
-        ? allSubmittedUsers
-        : allSubmittedUsers.filter((x) => x.user.id !== author.id);
-      const rightSolversCount = eligibleSolvers.filter((x) => x.att.answers && x.att.answers[q.id] === q.correct).length;
-      const timedSolvers = eligibleSolvers.filter((x) => x.att.qTimes && typeof x.att.qTimes[q.id] === "number");
-
-      const mySec = attempt.qTimes ? (attempt.qTimes[q.id] || 0) : 0;
-      let avgSec = 0;
-      if (timedSolvers.length > 0) {
-        const sumSec = timedSolvers.reduce((acc, x) => acc + (x.att.qTimes[q.id] || 0), 0);
-        avgSec = Math.round(sumSec / timedSolvers.length);
-      }
-
-      let speedTagHtml = "";
-      if (hasTimeData && timedSolvers.length > 1) {
-        if (status === "correct" && mySec > 0 && mySec <= avgSec) {
-          speedTagHtml = `<span class="insight-tag insight-fast">⚡ Fast & Right</span>`;
-        } else if (status === "wrong" && mySec > avgSec + 5) {
-          speedTagHtml = `<span class="insight-tag insight-slow">🐢 Overtime & Wrong</span>`;
-        }
-      }
-
-      const metaStripHtml = `
-        <div class="q-meta-strip">
-          ${!single ? `<span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>` : ""}
-          ${hasTimeData ? `<span class="q-meta-pill pill-my-time">⏱ Time: <b>${formatQTime(mySec)}</b></span>` : ""}
-          ${timedSolvers.length > 0 ? `<span class="q-meta-pill pill-avg-time">📊 Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
-          <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${sub.id}', '${author.id}', '${q.id}')">
-            ✓ <b>${rightSolversCount}/${eligibleSolvers.length}</b> Right <span class="pill-arrow">↗</span>
-          </button>
-          ${currentUser.role === "admin" && typeof openFixAnswerKeyModal === "function" ? `<button type="button" class="q-meta-pill" style="background:#fffbeb;color:#b45309;border-color:#fcd34d;cursor:pointer;font-weight:800;" onclick="openFixAnswerKeyModal('${sub.id}', '${author.id}', '${q.id}')">🔧 Fix Ans</button>` : ""}
-        </div>`;
-
-      const optsHtml = ["A", "B", "C", "D"]
-        .map((k) => {
-          let cls = "option-btn";
-          if (k === q.correct) cls += " opt-correct";
-          else if (k === chosen && chosen !== q.correct) cls += " opt-wrong";
-          return `<div class="${cls}" style="cursor:default;"><span class="opt-key">${k}</span><span class="opt-text">${esc(q.options[k])}</span></div>`;
-        })
-        .join("");
-
-      const expBoxHtml = q.explanation
-        ? `<div class="exp-box"><b>💡 Solution / Trick:</b> ${esc(q.explanation)}</div>`
-        : "";
-
-      qCards.push(`
-        <div class="card anim-in">
-          <div class="card-header" style="margin-bottom:8px;">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
-              <span class="q-num-badge">Q${idx + 1}</span>
-              ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
-              ${isStarred ? `<span class="badge" style="background:#f5f3ff;color:var(--purple);">★ Starred</span>` : ""}
-              ${speedTagHtml}
-            </div>
-            ${badgeMap[status]}
-          </div>
-          ${metaStripHtml}
-          <div class="q-text" style="font-size:15.5px;margin-bottom:10px;">${esc(q.text)}</div>
-          ${optsHtml}
-          ${!chosen ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Attempt nahi kiya (Skipped)</b> • Sahi Answer: <b>Option ${q.correct}</b></div>` : ""}
-          ${expBoxHtml}
-        </div>`);
-    });
-  });
-
   const avgTimeDisplay = hasTimeData && scopeTimeCount > 0
     ? formatQTime(Math.round(scopeTimeSec / scopeTimeCount))
     : "--";
@@ -3015,10 +3068,40 @@ function renderHistoryReview() {
       ? ` • ⏱ ${formatQTime(scopeTimeSec)}`
       : "";
 
+  const solOwnerSub = isOwnSheet
+    ? "1-by-1 Answer Key, Group Avg & Short Line"
+    : `${esc(targetUser.name.split(" ")[0])} ka 1-by-1 Answer Sheet & Group Avg`;
+
+  const solutionsCardHtml = `
+    <div class="section-title"><span>Answer Key & Solutions</span></div>
+    <div class="card card-interactive sol-launch-card anim-in" onclick="openHistoryReviewViewer('solution', 'all')">
+      <div class="sol-launch-top">
+        <div class="sol-launch-icon" style="background:${meta.bg};color:${meta.color};">📖</div>
+        <div class="sol-launch-info">
+          <div class="sol-launch-pills">
+            <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${esc(activeStats.shortScope)}</span>
+            <span class="cat-mini-pill sol-qcnt-pill">${activeStats.totalQ} Qs</span>
+            ${!isOwnSheet ? `<span class="cat-mini-pill sol-qcnt-pill">${esc(targetUser.name.split(" ")[0])}</span>` : ""}
+          </div>
+          <div class="sol-launch-title">${esc(getTestDisplayTitle(sub))}</div>
+          <div class="sol-launch-stats">
+            <span>Right: <b style="color:var(--success)">${activeStats.correct}</b></span>
+            <span>Wrong: <b style="color:var(--danger)">${activeStats.wrong}</b></span>
+            <span>Skip: <b style="color:var(--warn)">${activeStats.skipped}</b></span>
+            ${scopeStarred > 0 ? `<span>★ <b style="color:var(--purple)">${scopeStarred}</b></span>` : ""}
+          </div>
+        </div>
+      </div>
+      <div class="sol-launch-footer">
+        <span class="sol-launch-sub">${solOwnerSub}</span>
+        <span class="sol-launch-cta">👁 View Solutions &rarr;</span>
+      </div>
+    </div>`;
+
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
-      ${!single && historyAuthorFilter !== "all" ? `<button class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
+      <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
+      ${!single && historyAuthorFilter !== "all" ? `<button type="button" class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
     ${topAuthorTabs}
@@ -3053,20 +3136,17 @@ function renderHistoryReview() {
         <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${activeStats.marks}/${activeStats.maxMarks}</div><div class="stat-lbl">Marks</div></div>
         <div class="stat-box"><div class="stat-val">${activeStats.attempted}/${activeStats.totalQ}</div><div class="stat-lbl">Attempted</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${accuracyPct}%</div><div class="stat-lbl">Accuracy</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "all" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('all')"><div class="stat-val">${activeStats.totalQ}</div><div class="stat-lbl">Total Qs</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "correct" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('correct')"><div class="stat-val" style="color:#34d399">${activeStats.correct}</div><div class="stat-lbl">Right</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "wrong" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('wrong')"><div class="stat-val" style="color:#fb7185">${activeStats.wrong}</div><div class="stat-lbl">Wrong</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "skipped" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('skipped')"><div class="stat-val" style="color:#fbbf24">${activeStats.skipped}</div><div class="stat-lbl">Skipped</div></div>
-        <div class="stat-box clickable ${historyStatusFilter === "starred" ? "active-stat" : ""}" onclick="setHistoryStatusFilter('starred')"><div class="stat-val" style="color:#c084fc">★ ${scopeStarred}</div><div class="stat-lbl">Starred</div></div>
+        <div class="stat-box clickable" onclick="openHistoryReviewViewer('solution', 'all')"><div class="stat-val">${activeStats.totalQ}</div><div class="stat-lbl">Total Qs ↗</div></div>
+        <div class="stat-box clickable" onclick="openHistoryReviewViewer('solution', 'right')"><div class="stat-val" style="color:#34d399">${activeStats.correct}</div><div class="stat-lbl">Right ↗</div></div>
+        <div class="stat-box clickable" onclick="openHistoryReviewViewer('solution', 'wrong')"><div class="stat-val" style="color:#fb7185">${activeStats.wrong}</div><div class="stat-lbl">Wrong ↗</div></div>
+        <div class="stat-box clickable" onclick="openHistoryReviewViewer('solution', 'skipped')"><div class="stat-val" style="color:#fbbf24">${activeStats.skipped}</div><div class="stat-lbl">Skipped ↗</div></div>
+        <div class="stat-box clickable" onclick="openHistoryReviewViewer('solution', 'starred')"><div class="stat-val" style="color:#c084fc">★ ${scopeStarred}</div><div class="stat-lbl">Starred ↗</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgTimeDisplay}</div><div class="stat-lbl">Avg Time/Q</div></div>
       </div>
     </div>
 
     ${breakdownSectionHtml}
-
-    <div class="section-title">Question-by-Question Review</div>
-    <div class="filter-bar">${statusPills}</div>
-    ${qCards.length ? qCards.join("") : `<div class="card muted anim-in">Is filter me koi question nahi hai.</div>`}
+    ${solutionsCardHtml}
   `;
 }
 
@@ -3268,7 +3348,7 @@ window.addEventListener("focus", () => {
 });
 
 /* =========================================================
-   2. LIST-WISE BACK HISTORY ROUTER (FACEBOOK / YOUTUBE STYLE)
+   2. LIST-WISE BACK HISTORY ROUTER (NATIVE APP STYLE)
    - Jis list se ghusoge (Chemistry, Full Mocks, Group Tests,
      Self Quiz, Ranking, Create, My Stats), Back dabane par
      EXACT usi list, usi filter aur usi scroll position par
@@ -3978,7 +4058,6 @@ function cbtBindAllNavWrappers() {
   cbtWrapNavFn("openPersonalQuizReview", (quizId) => ({ type: "personalReview", quizId }));
   cbtWrapNavFn("startPersonalExam", (quizId) => ({ type: "pqExam", quizId }));
   cbtWrapNavFn("startRevisionQuiz", () => ({ type: "revQuiz" }));
-  cbtWrapNavFn("startTestReattemptPractice", () => ({ type: "revQuiz" }));
 
   cbtWrapNavFn("openPyqFullMocksView", (examFilter) => ({ type: "pyqFull", examFilter: examFilter || "all" }));
   cbtWrapNavFn("openPyqSubjectView", (subjectKey) => ({ type: "pyqSubject", subject: subjectKey }));
@@ -4149,6 +4228,8 @@ function cbtCanAutoRefreshView() {
   if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return false;
   if (typeof pyqViewActive !== "undefined" && pyqViewActive) return false;
   if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
+  if (typeof cbtUvActive !== "undefined" && cbtUvActive) return false;
+  if (typeof cbtTbActive !== "undefined" && cbtTbActive) return false;
 
   const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
   if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqExam"].includes(cur.type)) {
@@ -5073,7 +5154,8 @@ function cbtCloudSyncApplyAfterLoad() {
   if (typeof activeTab !== "undefined" && activeTab === "stats") {
     const isRev = typeof revQuizActive !== "undefined" && revQuizActive;
     const isBlitz = typeof cbtBlitzActive !== "undefined" && cbtBlitzActive;
-    if (!isRev && !isBlitz) {
+    const isUv = typeof cbtUvActive !== "undefined" && cbtUvActive;
+    if (!isRev && !isBlitz && !isUv) {
       if (typeof renderStatsDashboard === "function") {
         try { renderStatsDashboard(); } catch (_) {}
       } else if (typeof renderPyqStatsWidget === "function") {
