@@ -3479,6 +3479,7 @@ function cbtGetPersistedSessionRoute() {
 }
 
 function cbtSnapshotCurrentEntry() {
+  if (window.history.state && (window.history.state.cbtUvDirect || window.history.state.cbtTbDirect)) return;
   const cur = cbtNavStack[cbtNavIdx];
   if (!cur || cur.type === "overlay") return;
   cur.scrollY = cbtGetScrollY();
