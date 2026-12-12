@@ -106,8 +106,8 @@ function setLoading(show, text = "Syncing...") {
   document.getElementById("loader-overlay").classList.toggle("hidden", !show);
 }
 
-function haptic(ms = 12) {
-  try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {}
+function haptic() {
+  // Vibration intentionally disabled for buttery-smooth zero-jhatka UX
 }
 
 function showToast(msg, type = "default") {
@@ -4046,6 +4046,11 @@ function cbtBindAllNavWrappers() {
     const wrappedClose = function (...args) {
       const res = cbtOrigCloseModal.apply(this, args);
       cbtSyncBodyModalLock();
+      if (cbtShieldActiveModalSnap) {
+        const snapToDrop = cbtShieldActiveModalSnap;
+        cbtShieldActiveModalSnap = null;
+        cbtDiscardShieldSnap(snapToDrop, true);
+      }
       if (cbtExamBackConfirmOpen) {
         cbtResumeExamFromBackConfirm();
         return res;
@@ -4215,6 +4220,11 @@ function initRealBackHistoryRouter() {
       if (cbtExamBackConfirmOpen) {
         cbtConfirmExitExamFromBack();
         return;
+      }
+      if (cbtShieldActiveModalSnap) {
+        const snapToDrop = cbtShieldActiveModalSnap;
+        cbtShieldActiveModalSnap = null;
+        cbtDiscardShieldSnap(snapToDrop, true);
       }
       if (cbtOrigCloseModal) cbtOrigCloseModal();
       cbtSyncBodyModalLock();
@@ -4544,6 +4554,16 @@ const CBT_SHIELD_KEYS = {
 const CBT_SHIELD_MAX_AGE_MS = 3 * 60 * 60 * 1000;
 let cbtShieldPromptShown = false;
 let cbtShieldInitDone = false;
+let cbtShieldActiveModalSnap = null;
+
+function cbtDiscardShieldSnap(snap, showNotice = true) {
+  if (!snap || !snap.kind) return;
+  cbtClearExamShield(snap.kind);
+  if (snap.kind === "pyq" && snap.pyqId) cbtClearClockHighWater(`pyq_${snap.pyqId}`);
+  else if (snap.kind === "pq" && snap.quizId) cbtClearClockHighWater(`pq_${snap.quizId}`);
+  else if (snap.kind === "live" && snap.subId) cbtClearClockHighWater(`live_${snap.subId}`);
+  if (showNotice) showToast("Purana adhura exam hata diya gaya.");
+}
 
 function cbtReadExamShield(kind) {
   if (!currentUser || !CBT_SHIELD_KEYS[kind]) return null;
@@ -4759,6 +4779,7 @@ function cbtCheckPendingExamShield() {
   const snap = cbtGetLatestRecoverableShield();
   if (!snap) return;
   cbtShieldPromptShown = true;
+  cbtShieldActiveModalSnap = snap;
 
   const isExpired = snap.leftSec <= 2;
   const kindLabel = snap.kind === "live" ? "👥 Live Group Test" : snap.kind === "pq" ? "🔒 Self Quiz" : "📚 PYQ Exam";
@@ -4812,13 +4833,15 @@ function cbtCheckPendingExamShield() {
 }
 
 function cbtDiscardShieldModal(kind) {
-  cbtClearExamShield(kind);
+  const snap = cbtShieldActiveModalSnap || cbtReadExamShield(kind) || { kind };
+  cbtShieldActiveModalSnap = null;
+  cbtDiscardShieldSnap(snap, true);
   closeModal();
-  showToast("Purana adhura exam hata diya gaya.");
 }
 
 async function cbtResumeFromShieldModal(kind) {
   const snap = cbtReadExamShield(kind);
+  cbtShieldActiveModalSnap = null;
   closeModal();
   if (!snap) return;
 
