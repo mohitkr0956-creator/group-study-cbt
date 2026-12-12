@@ -1197,6 +1197,44 @@ function cbtFinishDailyBlitz(isAuto = false) {
   cbtRenderBlitzScreen();
 }
 
+function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
+  if (!cbtBlitzRun || !cbtBlitzRun.questions[qIdx]) return "";
+  const q = cbtBlitzRun.questions[qIdx];
+  const total = cbtBlitzRun.questions.length;
+  const sel = cbtBlitzRun.answers[q.id] || null;
+  const optsHtml = ["A", "B", "C", "D"]
+    .map(
+      (k) => `
+      <button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${q.id}', '${k}')">
+        <span class="opt-key">${k}</span>
+        <span class="opt-text">${esc(q.options[k])}</span>
+      </button>`
+    )
+    .join("");
+  const isStBlitz = q.starKey && typeof cbtIsQuestionStarred === "function"
+    ? cbtIsQuestionStarred(q.starKey, q.examMarked)
+    : Boolean(q.examMarked);
+  return `
+    <div class="card">
+      <div class="q-topbar">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+          <span class="q-num-badge">Q ${qIdx + 1} of ${total}</span>
+          ${
+            q.blitzKind === "weak"
+              ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
+              : q.blitzKind === "repeat"
+              ? `<span class="badge cbt-blitz-badge-repeat">🔁 Repeat</span>`
+              : `<span class="badge cbt-blitz-badge-new">🆕 New</span>`
+          }
+          ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
+        </div>
+        <button type="button" ${isPreview ? "" : `id="cbt-blitz-star-${qIdx}"`} data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star Lagao"}</button>
+      </div>
+      <div class="q-text">${esc(q.text)}</div>
+      ${optsHtml}
+    </div>`;
+}
+
 function cbtRenderBlitzScreen() {
   if (!cbtBlitzActive || !cbtBlitzRun) return;
   const view = document.getElementById("main-view");
@@ -1268,43 +1306,9 @@ function cbtRenderBlitzScreen() {
   const elapsed = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
   const left = Math.max(0, cbtBlitzRun.durationSec - elapsed);
   const pct = Math.round((done / Math.max(1, total)) * 100);
-  const sel = cbtBlitzRun.answers[q.id] || null;
   const isFirst = cbtBlitzRun.qIdx === 0;
   const isLast = cbtBlitzRun.qIdx === total - 1;
-
-  const optsHtml = ["A", "B", "C", "D"]
-    .map(
-      (k) => `
-      <button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${q.id}', '${k}')">
-        <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(q.options[k])}</span>
-      </button>`
-    )
-    .join("");
-
-  const isStBlitz = q.starKey && typeof cbtIsQuestionStarred === "function"
-    ? cbtIsQuestionStarred(q.starKey, q.examMarked)
-    : Boolean(q.examMarked);
-
-  const blitzCardHtml = `
-    <div class="card">
-      <div class="q-topbar">
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-          <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
-          ${
-            q.blitzKind === "weak"
-              ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
-              : q.blitzKind === "repeat"
-              ? `<span class="badge cbt-blitz-badge-repeat">🔁 Repeat</span>`
-              : `<span class="badge cbt-blitz-badge-new">🆕 New</span>`
-          }
-          ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
-        </div>
-        <button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star Lagao"}</button>
-      </div>
-      <div class="q-text">${esc(q.text)}</div>
-      ${optsHtml}
-    </div>`;
+  const blitzCardHtml = cbtBlitzBuildCardHtml(cbtBlitzRun.qIdx);
 
   const blitzFooterHtml = `
     <button type="button" class="btn btn-sm btn-outline" onclick="cbtBlitzClearAnswer('${q.id}')">Clear</button>
@@ -1459,6 +1463,7 @@ function cbtExBindHooks() {
     const orig = window.stopAllTimers;
     window.stopAllTimers = function (...args) {
       const wasOverlayExam = cbtBlitzActive || cbtTbActive || cbtUvActive;
+      if (typeof cbtFinishPendingSwipeNow === "function") cbtFinishPendingSwipeNow();
       cbtStopBlitzMode();
       cbtTbActive = false;
       if (cbtUvActive) {
@@ -1859,27 +1864,17 @@ function cbtTbPickOption(qId, opt) {
   }
 }
 
-function cbtTbRenderDirectScreen() {
-  if (!cbtTbActive || !cbtTbState.items.length) return;
-  const view = document.getElementById("main-view");
-  if (!view) return;
-
-  if (typeof setExamChrome === "function") setExamChrome(true);
-
-  const item = cbtTbState.items[cbtTbState.idx] || cbtTbState.items[0];
+function cbtTbBuildCardHtml(idx) {
+  if (!cbtTbState || !cbtTbState.items[idx]) return "";
+  const item = cbtTbState.items[idx];
   const q = item.q;
-  const total = cbtTbState.items.length;
   const picked = cbtTbState.localPicks[q.id] || null;
-  const isFirst = cbtTbState.idx === 0;
-  const isLast = cbtTbState.idx === total - 1;
-
   const recPill =
     item.origStatus === "right"
       ? `<span class="cbt-tb-record-pill rec-right">✓ Exam: Right</span>`
       : item.origStatus === "wrong"
       ? `<span class="cbt-tb-record-pill rec-wrong">✕ Exam: Wrong</span>`
       : `<span class="cbt-tb-record-pill rec-skip">⏭ Exam: Skip</span>`;
-
   const optsHtml = ["A", "B", "C", "D"]
     .map((k) => {
       let cls = "option-btn";
@@ -1893,13 +1888,15 @@ function cbtTbRenderDirectScreen() {
       </button>`;
     })
     .join("");
-
   const expText = q.explanation ? String(q.explanation).trim() : "";
   const feedbackHtml = picked && expText
     ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
     : "";
-
-  const cardHtml = `
+  const isSt = item.starKey && typeof cbtIsQuestionStarred === "function"
+    ? cbtIsQuestionStarred(item.starKey, Boolean(item.examMarked))
+    : Boolean(item.isStar);
+  item.isStar = isSt;
+  return `
     <div class="card cbt-tb-card">
       <div class="card-header cbt-tb-card-head">
         <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
@@ -1907,13 +1904,7 @@ function cbtTbRenderDirectScreen() {
           ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          ${(() => {
-            const isSt = item.starKey && typeof cbtIsQuestionStarred === "function"
-              ? cbtIsQuestionStarred(item.starKey, Boolean(item.examMarked))
-              : Boolean(item.isStar);
-            item.isStar = isSt;
-            return `<button type="button" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtTbToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>`;
-          })()}
+          <button type="button" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtTbToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
           ${recPill}
         </div>
       </div>
@@ -1922,6 +1913,20 @@ function cbtTbRenderDirectScreen() {
       ${optsHtml}
       ${feedbackHtml}
     </div>`;
+}
+
+function cbtTbRenderDirectScreen() {
+  if (!cbtTbActive || !cbtTbState.items.length) return;
+  const view = document.getElementById("main-view");
+  if (!view) return;
+
+  if (typeof setExamChrome === "function") setExamChrome(true);
+
+  const item = cbtTbState.items[cbtTbState.idx] || cbtTbState.items[0];
+  const total = cbtTbState.items.length;
+  const isFirst = cbtTbState.idx === 0;
+  const isLast = cbtTbState.idx === total - 1;
+  const cardHtml = cbtTbBuildCardHtml(cbtTbState.idx);
 
   const footerHtml = `
     <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
@@ -1996,22 +2001,65 @@ let cbtSwipeState = {
   startY: 0,
   lastDx: 0,
   lastDy: 0,
+  lastMoveX: 0,
+  lastMoveTime: 0,
+  vx: 0,
   visualDx: 0,
   startTime: 0,
-  target: null
+  target: null,
+  stageEl: null,
+  neighborEl: null,
+  neighborDir: null,
+  stride: 360,
+  prevStageMinH: ""
 };
 let cbtSwipeAnimating = false;
 let cbtSwipeSuppressClickUntil = 0;
 let cbtSwipeDragRaf = 0;
-let cbtActiveSlideCleanup = null;
+let cbtActiveSlideFinish = null;
 
-function cbtCleanupActiveSwipeTransition() {
-  if (typeof cbtActiveSlideCleanup === "function") {
-    const fn = cbtActiveSlideCleanup;
-    cbtActiveSlideCleanup = null;
+function cbtFinishPendingSwipeNow() {
+  if (cbtSwipeDragRaf) {
+    cancelAnimationFrame(cbtSwipeDragRaf);
+    cbtSwipeDragRaf = 0;
+  }
+  if (typeof cbtActiveSlideFinish === "function") {
+    const fn = cbtActiveSlideFinish;
+    cbtActiveSlideFinish = null;
     try { fn(); } catch (_) {}
   }
   cbtSwipeAnimating = false;
+}
+
+function cbtBuildExamCardPreviewHtml(opts) {
+  const { qLabel, qSpentSec, rightMetaText, isMarked, examTag, q, selected, hintText } = opts;
+  if (!q) return "";
+  const optsHtml = ["A", "B", "C", "D"]
+    .map(
+      (k) => `
+      <button type="button" class="option-btn ${selected === k ? "selected" : ""}">
+        <span class="opt-key">${k}</span>
+        <span class="opt-text">${esc((q.options && q.options[k]) || "")}</span>
+      </button>`
+    )
+    .join("");
+  return `
+    <div class="card">
+      <div class="q-topbar">
+        <div>
+          <span class="q-num-badge">${qLabel}</span>
+          <span class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(qSpentSec || 0)}</span>
+          ${rightMetaText ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(rightMetaText)}</span>` : ""}
+        </div>
+        <button type="button" class="mark-toggle ${isMarked ? "active" : ""}">
+          ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+        </button>
+      </div>
+      ${examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(examTag)}</span></div>` : ""}
+      <div class="q-text">${esc(q.text)}</div>
+      ${optsHtml}
+      ${hintText ? `<div class="tap-hint">${esc(hintText)}</div>` : ""}
+    </div>`;
 }
 
 function cbtGetActiveSliderTarget() {
@@ -2026,53 +2074,113 @@ function cbtGetActiveSliderTarget() {
       canPrev: cbtBlitzRun.qIdx > 0,
       canNext: cbtBlitzRun.qIdx < total - 1,
       goPrev: () => cbtBlitzPrev(),
-      goNext: () => cbtBlitzNext()
+      goNext: () => cbtBlitzNext(),
+      getNeighborHtml: (dir) => {
+        const nextIdx = cbtBlitzRun.qIdx + (dir === "next" ? 1 : -1);
+        return cbtBlitzBuildCardHtml(nextIdx, true);
+      }
     };
   }
 
   // 2. Live Group / Admin Exam
   if (typeof examSubjectId !== "undefined" && examSubjectId && typeof examScreenMode !== "undefined" && (examScreenMode === "runner" || examScreenMode === "filtered")) {
     const isFilt = examScreenMode === "filtered";
-    let canPrev = true;
-    let canNext = true;
-    if (isFilt) {
-      canPrev = typeof filteredIdx === "number" && filteredIdx > 0;
-      canNext = typeof filteredQueue !== "undefined" && filteredIdx < filteredQueue.length - 1;
-    } else if (typeof getEligibleSetsForUser === "function" && currentUser) {
-      const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
-      const fIdx = sets.findIndex((x) => x.user.id === examAuthorId);
-      const curLen = fIdx >= 0 ? sets[fIdx].set.questions.length : 0;
-      canPrev = !(fIdx <= 0 && examQIndex <= 0);
-      canNext = !(fIdx === sets.length - 1 && examQIndex >= curLen - 1);
-    }
+    const sub = typeof db !== "undefined" && db.subjects.find((s) => s.id === examSubjectId);
+    const attempt = typeof getAttempt === "function" && currentUser ? getAttempt(examSubjectId, currentUser.id) : null;
+    const sets = !isFilt && typeof getEligibleSetsForUser === "function" && currentUser ? getEligibleSetsForUser(examSubjectId, currentUser.id) : [];
+    const fIdx = !isFilt ? sets.findIndex((x) => x.user.id === examAuthorId) : -1;
+    const curLen = fIdx >= 0 ? sets[fIdx].set.questions.length : 0;
+
+    let canPrev = isFilt ? (typeof filteredIdx === "number" && filteredIdx > 0) : !(fIdx <= 0 && examQIndex <= 0);
+    let canNext = isFilt ? (typeof filteredQueue !== "undefined" && filteredIdx < filteredQueue.length - 1) : !(fIdx === sets.length - 1 && examQIndex >= curLen - 1);
+
     return {
       cardEl: mainView.querySelector(".exam-body > .card"),
       canPrev,
       canNext,
       goPrev: () => (isFilt ? (typeof prevReviewQ === "function" && prevReviewQ()) : (typeof prevExamQ === "function" && prevExamQ())),
-      goNext: () => (isFilt ? (typeof nextReviewQ === "function" && nextReviewQ()) : (typeof nextExamQ === "function" && nextExamQ()))
+      goNext: () => (isFilt ? (typeof nextReviewQ === "function" && nextReviewQ()) : (typeof nextExamQ === "function" && nextExamQ())),
+      getNeighborHtml: (dir) => {
+        if (!sub || !attempt) return "";
+        const single = (typeof isSingleTest === "function" && isSingleTest(sub)) || sets.length === 1;
+        let q = null, qLabel = "", rightMeta = "";
+        if (isFilt) {
+          const ni = filteredIdx + (dir === "next" ? 1 : -1);
+          const item = filteredQueue[ni];
+          if (!item) return "";
+          q = item.q;
+          const aUser = typeof getUser === "function" ? getUser(item.authorId) : { name: "" };
+          qLabel = `${filteredMode === "unattempted" ? "Unattempted" : "★ Starred"} ${ni + 1} / ${filteredQueue.length}`;
+          rightMeta = single ? (sub.category || "Test") : `By ${aUser.name}`;
+        } else {
+          let nf = fIdx, nq = examQIndex + (dir === "next" ? 1 : -1);
+          if (nq < 0) { nf--; if (nf < 0) return ""; nq = sets[nf].set.questions.length - 1; }
+          else if (nq >= curLen) { nf++; if (nf >= sets.length) return ""; nq = 0; }
+          const obj = sets[nf];
+          if (!obj || !obj.set.questions[nq]) return "";
+          q = obj.set.questions[nq];
+          qLabel = `Q ${nq + 1} of ${obj.set.questions.length}`;
+          rightMeta = single ? (sub.category || "Test") : `By ${obj.user.name}`;
+        }
+        return cbtBuildExamCardPreviewHtml({
+          qLabel,
+          qSpentSec: (attempt.qTimes && attempt.qTimes[q.id]) || 0,
+          rightMetaText: rightMeta,
+          isMarked: Boolean(attempt.marked && attempt.marked[q.id]),
+          q,
+          selected: (attempt.answers && attempt.answers[q.id]) || null,
+          hintText: single ? "Tip: Upar Palette button par tap karke kisi bhi question number par seedha jaa sakte ho." : "Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho."
+        });
+      }
     };
   }
 
   // 3. PYQ Chapter / Full Mock Exam
   if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && (pyqRun.screenMode === "runner" || pyqRun.screenMode === "filtered")) {
     const isFilt = pyqRun.screenMode === "filtered";
-    let canPrev = true;
-    let canNext = true;
-    if (isFilt) {
-      canPrev = pyqRun.filteredIdx > 0;
-      canNext = pyqRun.filteredIdx < pyqRun.filteredQueue.length - 1;
-    } else {
-      const curSec = pyqRun.sections && pyqRun.sections[pyqRun.activeSecIdx];
-      canPrev = !(pyqRun.activeSecIdx === 0 && pyqRun.qIdx === 0);
-      canNext = !(pyqRun.activeSecIdx === pyqRun.sections.length - 1 && curSec && pyqRun.qIdx >= curSec.questions.length - 1);
-    }
+    const curSec = pyqRun.sections && pyqRun.sections[pyqRun.activeSecIdx];
+    const isSectional = pyqRun.sections && pyqRun.sections.length > 1;
+    let canPrev = isFilt ? pyqRun.filteredIdx > 0 : !(pyqRun.activeSecIdx === 0 && pyqRun.qIdx === 0);
+    let canNext = isFilt ? pyqRun.filteredIdx < pyqRun.filteredQueue.length - 1 : !(pyqRun.activeSecIdx === pyqRun.sections.length - 1 && curSec && pyqRun.qIdx >= curSec.questions.length - 1);
+
     return {
       cardEl: mainView.querySelector(".exam-body > .card"),
       canPrev,
       canNext,
       goPrev: () => typeof pyqPrevQ === "function" && pyqPrevQ(),
-      goNext: () => typeof pyqNextQ === "function" && pyqNextQ()
+      goNext: () => typeof pyqNextQ === "function" && pyqNextQ(),
+      getNeighborHtml: (dir) => {
+        let q = null, qLabel = "", secName = "";
+        if (isFilt) {
+          const ni = pyqRun.filteredIdx + (dir === "next" ? 1 : -1);
+          const item = pyqRun.filteredQueue[ni];
+          if (!item) return "";
+          q = item.q;
+          secName = item.secName;
+          qLabel = `Q${item.globalNum} • ${pyqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${ni + 1}/${pyqRun.filteredQueue.length}`;
+        } else {
+          let ns = pyqRun.activeSecIdx, nq = pyqRun.qIdx + (dir === "next" ? 1 : -1);
+          if (nq < 0) { ns--; if (ns < 0) return ""; nq = pyqRun.sections[ns].questions.length - 1; }
+          else if (nq >= curSec.questions.length) { ns++; if (ns >= pyqRun.sections.length) return ""; nq = 0; }
+          const sec = pyqRun.sections[ns];
+          if (!sec || !sec.questions[nq]) return "";
+          q = sec.questions[nq];
+          secName = sec.name;
+          const totalQ = pyqRun.sections.reduce((acc, s) => acc + s.questions.length, 0);
+          const off = typeof getPyqSectionOffset === "function" ? getPyqSectionOffset(ns) : 0;
+          qLabel = `Q ${off + nq + 1} of ${totalQ}`;
+        }
+        return cbtBuildExamCardPreviewHtml({
+          qLabel,
+          qSpentSec: (pyqRun.qTimes && pyqRun.qTimes[q.id]) || 0,
+          rightMetaText: isSectional ? secName : "",
+          isMarked: Boolean(pyqRun.marked && pyqRun.marked[q.id]),
+          examTag: q.examTag || "",
+          q,
+          selected: (pyqRun.answers && pyqRun.answers[q.id]) || null,
+          hintText: isSectional ? "Tip: Upar kisi bhi section (Maths / Science / Reasoning / GK) par tap karke switch kar sakte ho." : "Tip: Upar Palette button se kisi bhi question number par seedha jaa sakte ho."
+        });
+      }
     };
   }
 
@@ -2080,15 +2188,35 @@ function cbtGetActiveSliderTarget() {
   if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && (pqRun.screenMode === "runner" || pqRun.screenMode === "filtered")) {
     const isFilt = pqRun.screenMode === "filtered";
     const canPrev = isFilt ? pqRun.filteredIdx > 0 : pqRun.qIdx > 0;
-    const canNext = isFilt
-      ? pqRun.filteredIdx < pqRun.filteredQueue.length - 1
-      : pqRun.qIdx < pqActiveQuiz.questions.length - 1;
+    const canNext = isFilt ? pqRun.filteredIdx < pqRun.filteredQueue.length - 1 : pqRun.qIdx < pqActiveQuiz.questions.length - 1;
     return {
       cardEl: mainView.querySelector(".exam-body > .card"),
       canPrev,
       canNext,
       goPrev: () => typeof pqPrevQ === "function" && pqPrevQ(),
-      goNext: () => typeof pqNextQ === "function" && pqNextQ()
+      goNext: () => typeof pqNextQ === "function" && pqNextQ(),
+      getNeighborHtml: (dir) => {
+        let q = null, qLabel = "";
+        if (isFilt) {
+          const ni = pqRun.filteredIdx + (dir === "next" ? 1 : -1);
+          const item = pqRun.filteredQueue[ni];
+          if (!item) return "";
+          q = item.q;
+          qLabel = `${pqRun.filteredMode === "unattempted" ? "Skip" : "★ Star"} ${ni + 1}/${pqRun.filteredQueue.length}`;
+        } else {
+          const ni = pqRun.qIdx + (dir === "next" ? 1 : -1);
+          q = pqActiveQuiz.questions[ni];
+          if (!q) return "";
+          qLabel = `Q ${ni + 1} of ${pqActiveQuiz.questions.length}`;
+        }
+        return cbtBuildExamCardPreviewHtml({
+          qLabel,
+          qSpentSec: (pqRun.qTimes && pqRun.qTimes[q.id]) || 0,
+          isMarked: Boolean(pqRun.marked && pqRun.marked[q.id]),
+          q,
+          selected: (pqRun.answers && pqRun.answers[q.id]) || null
+        });
+      }
     };
   }
 
@@ -2101,7 +2229,11 @@ function cbtGetActiveSliderTarget() {
         canPrev: cbtUvState.idx > 0,
         canNext: cbtUvState.idx < uvList.length - 1,
         goPrev: () => cbtUvPrev(),
-        goNext: () => cbtUvNext()
+        goNext: () => cbtUvNext(),
+        getNeighborHtml: (dir) => {
+          const nextIdx = cbtUvState.idx + (dir === "next" ? 1 : -1);
+          return cbtUvBuildCardHtml(nextIdx, true);
+        }
       };
     }
   }
@@ -2113,7 +2245,11 @@ function cbtGetActiveSliderTarget() {
       canPrev: cbtTbState.idx > 0,
       canNext: cbtTbState.idx < cbtTbState.items.length - 1,
       goPrev: () => cbtTbPrev(),
-      goNext: () => cbtTbNext()
+      goNext: () => cbtTbNext(),
+      getNeighborHtml: (dir) => {
+        const nextIdx = cbtTbState.idx + (dir === "next" ? 1 : -1);
+        return cbtTbBuildCardHtml(nextIdx);
+      }
     };
   }
 
@@ -2131,6 +2267,40 @@ function cbtGetActiveSliderTarget() {
       goNext: () => {
         if (isFlash && typeof cbtFlashNextCard === "function") cbtFlashNextCard();
         else if (typeof cbtRevQuizNext === "function") cbtRevQuizNext();
+      },
+      getNeighborHtml: (dir) => {
+        const ni = revQuizIdx + (dir === "next" ? 1 : -1);
+        const it = revQuizItems[ni];
+        if (!it || !it.q) return "";
+        if (isFlash) {
+          return `<div class="card" style="padding:16px;">
+            <div class="q-topbar">
+              <span class="q-num-badge">⚡ ${ni + 1}/${revQuizItems.length}</span>
+            </div>
+            <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;">${esc(it.q.text)}</div>
+            <div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;">
+              <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">🧠 Bina options ke mann me sahi answer socho...</div>
+              <span class="btn btn-purple btn-sm">👁 Tap To Flip (Answer Dekho)</span>
+            </div>
+          </div>`;
+        }
+        const chosen = (typeof revQuizAnswers !== "undefined" && revQuizAnswers[it.uidKey]) || null;
+        const optsHtml = ["A", "B", "C", "D"]
+          .map((k) => {
+            let cls = "option-btn";
+            if (chosen) {
+              if (k === it.q.correct) cls += " opt-correct";
+              else if (k === chosen && chosen !== it.q.correct) cls += " opt-wrong";
+            }
+            return `<button type="button" class="${cls}"><span class="opt-key">${k}</span><span class="opt-text">${esc(it.q.options[k])}</span></button>`;
+          })
+          .join("");
+        return `<div class="card">
+          <div class="q-topbar"><span class="q-num-badge">Q ${ni + 1} / ${revQuizItems.length}</span></div>
+          <div class="muted" style="font-size:12px;margin-bottom:8px;"><b>${esc(it.subTitle || "")}</b></div>
+          <div class="q-text">${esc(it.q.text)}</div>
+          ${optsHtml}
+        </div>`;
       }
     };
   }
@@ -2138,121 +2308,216 @@ function cbtGetActiveSliderTarget() {
   return null;
 }
 
-function cbtRunSmoothSlideTransition(target, direction, releaseDx = 0) {
+function cbtRemoveNeighborElement() {
+  if (cbtSwipeState.neighborEl && cbtSwipeState.neighborEl.parentNode) {
+    cbtSwipeState.neighborEl.parentNode.removeChild(cbtSwipeState.neighborEl);
+  }
+  cbtSwipeState.neighborEl = null;
+  cbtSwipeState.neighborDir = null;
+}
+
+function cbtMountLiveNeighbor(dir) {
+  const t = cbtSwipeState.target;
+  const card = t && t.cardEl;
+  const stage = card && card.parentElement;
+  if (!t || !card || !stage) return null;
+
+  const allowed = dir === "next" ? t.canNext : t.canPrev;
+  if (!allowed) {
+    cbtRemoveNeighborElement();
+    return null;
+  }
+
+  if (cbtSwipeState.neighborEl && cbtSwipeState.neighborDir === dir) {
+    return cbtSwipeState.neighborEl;
+  }
+
+  cbtRemoveNeighborElement();
+  if (typeof t.getNeighborHtml !== "function") return null;
+
+  const html = t.getNeighborHtml(dir);
+  if (!html) return null;
+
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html.trim();
+  const neighborEl = tmp.firstElementChild;
+  if (!neighborEl) return null;
+
+  neighborEl.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+  neighborEl.classList.add("cbt-swipe-neighbor");
+
+  const cardW = card.offsetWidth || stage.clientWidth || window.innerWidth || 360;
+  const stride = cardW + 14;
+  cbtSwipeState.stride = stride;
+  cbtSwipeState.stageEl = stage;
+  if (!stage.classList.contains("cbt-swipe-stage-live")) {
+    cbtSwipeState.prevStageMinH = stage.style.minHeight;
+    stage.classList.add("cbt-swipe-stage-live");
+  }
+
+  neighborEl.style.position = "absolute";
+  neighborEl.style.top = `${card.offsetTop}px`;
+  neighborEl.style.left = `${card.offsetLeft}px`;
+  neighborEl.style.width = `${cardW}px`;
+  neighborEl.style.margin = "0";
+  neighborEl.style.pointerEvents = "none";
+  neighborEl.style.transition = "none";
+  neighborEl.style.opacity = "1";
+  neighborEl.style.zIndex = "2";
+  neighborEl.style.transform = `translate3d(${dir === "next" ? stride : -stride}px, 0, 0)`;
+
+  stage.appendChild(neighborEl);
+
+  // Lock stage minHeight to the taller card so nothing below shifts while gliding
+  const maxH = Math.max(card.offsetHeight || 0, neighborEl.offsetHeight || 0);
+  if (maxH > 0) stage.style.minHeight = `${maxH}px`;
+
+  cbtSwipeState.neighborEl = neighborEl;
+  cbtSwipeState.neighborDir = dir;
+  return neighborEl;
+}
+
+function cbtRunSmoothSlideTransition(target, direction, releaseDx = 0, existingNeighbor = null, existingStage = null, existingStride = 0, prevStageMinH = "") {
   if (!target) return;
   const mainView = document.getElementById("main-view");
   if (!mainView) return;
 
-  // Cancel any in-progress glide cleanly so rapid swipes never jam or flicker
-  cbtCleanupActiveSwipeTransition();
-
   cbtSwipeAnimating = true;
-  cbtSwipeSuppressClickUntil = Date.now() + 210;
-  if (typeof haptic === "function") haptic(8);
 
-  const oldCard = target.cardEl;
-  let ghost = null;
-  let oldH = 0;
-  let oldW = 0;
+  const curCard = target.cardEl;
+  const stage = existingStage || (curCard && curCard.parentElement);
+  const cardW = (curCard && curCard.offsetWidth) || (stage && stage.clientWidth) || window.innerWidth || 360;
+  const stride = existingStride || cardW + 14;
+  const isNext = direction === "next";
+  const goFn = isNext ? target.goNext : target.goPrev;
 
-  if (oldCard) {
-    oldH = oldCard.offsetHeight || 0;
-    oldW = oldCard.offsetWidth || 0;
-    ghost = oldCard.cloneNode(true);
-    ghost.removeAttribute("id");
-    ghost.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
-    ghost.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
-    ghost.classList.add("cbt-swipe-ghost");
+  // Mount neighbor right now if user did a super-fast tap-flick before touchmove mounted it
+  let neighbor = existingNeighbor;
+  if (!neighbor && curCard && stage && typeof target.getNeighborHtml === "function") {
+    const html = target.getNeighborHtml(direction);
+    if (html) {
+      const tmp = document.createElement("div");
+      tmp.innerHTML = html.trim();
+      neighbor = tmp.firstElementChild;
+      if (neighbor) {
+        neighbor.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+        neighbor.classList.add("cbt-swipe-neighbor");
+        if (!stage.classList.contains("cbt-swipe-stage-live")) {
+          prevStageMinH = stage.style.minHeight;
+          stage.classList.add("cbt-swipe-stage-live");
+        }
+        neighbor.style.position = "absolute";
+        neighbor.style.top = `${curCard.offsetTop}px`;
+        neighbor.style.left = `${curCard.offsetLeft}px`;
+        neighbor.style.width = `${cardW}px`;
+        neighbor.style.margin = "0";
+        neighbor.style.pointerEvents = "none";
+        neighbor.style.transition = "none";
+        neighbor.style.opacity = "1";
+        neighbor.style.zIndex = "2";
+        const startOff = isNext ? stride + Math.min(0, releaseDx) : -stride + Math.max(0, releaseDx);
+        neighbor.style.transform = `translate3d(${startOff.toFixed(1)}px, 0, 0)`;
+        stage.appendChild(neighbor);
+        const maxH = Math.max(curCard.offsetHeight || 0, neighbor.offsetHeight || 0);
+        if (maxH > 0) stage.style.minHeight = `${maxH}px`;
+        void neighbor.offsetWidth;
+      }
+    }
   }
 
-  const goFn = direction === "next" ? target.goNext : target.goPrev;
-  try {
-    goFn();
-  } catch (err) {
-    cbtSwipeAnimating = false;
-    throw err;
-  }
-
-  const newCard =
-    mainView.querySelector(".cbt-card-stage > .card") ||
-    mainView.querySelector(".exam-body > .card") ||
-    mainView.querySelector(".cbt-uv-card") ||
-    mainView.querySelector(":scope > .card");
-
-  if (!newCard || !newCard.parentElement) {
-    cbtSwipeAnimating = false;
+  // Fallback if no neighbor could be built: immediate clean switch
+  if (!curCard || !neighbor || !stage) {
+    if (neighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+    if (stage) {
+      stage.classList.remove("cbt-swipe-stage-live");
+      stage.style.minHeight = prevStageMinH || "";
+    }
+    try { goFn(); } finally { cbtSwipeAnimating = false; }
     return;
   }
 
-  const stage = newCard.parentElement;
-  const stageW = stage.clientWidth || oldW || window.innerWidth || 360;
-  const gap = 16;
-  const slideSpan = Math.max(240, stageW);
-  const newH = newCard.offsetHeight || 0;
+  // Dynamic duration based on remaining distance (exact native ViewPager physics!)
+  const remainingRatio = Math.max(0.25, Math.min(1, (stride - Math.abs(releaseDx || 0)) / stride));
+  const durMs = Math.round(145 + remainingRatio * 105); // 170ms - 250ms silky glide
+  cbtSwipeSuppressClickUntil = Date.now() + durMs + 25;
+  const curve = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
 
-  const isNext = direction === "next";
-  const ghostStartX = isNext ? Math.min(0, releaseDx || 0) : Math.max(0, releaseDx || 0);
-  const ghostEndX = isNext ? -(slideSpan + gap) : slideSpan + gap;
-  // Position incoming card right behind outgoing card's edge (true ViewPager continuity!)
-  const newStartX = isNext
-    ? Math.max(slideSpan * 0.45, slideSpan + gap + ghostStartX)
-    : -Math.max(slideSpan * 0.45, slideSpan + gap - ghostStartX);
+  const curEndX = isNext ? -stride : stride;
+  curCard.style.transition = curve;
+  curCard.style.transform = `translate3d(${curEndX}px, 0, 0)`;
 
-  const prevStageMinH = stage.style.minHeight;
-  stage.classList.add("cbt-swipe-stage-live");
-  if (oldH > newH) {
-    stage.style.minHeight = `${oldH}px`;
+  neighbor.style.transition = curve;
+  neighbor.style.transform = "translate3d(0, 0, 0)";
+
+  let committed = false;
+  let timerId = 0;
+
+  const commitNow = () => {
+    if (committed) return;
+    committed = true;
+    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    if (cbtActiveSlideFinish === commitNow) cbtActiveSlideFinish = null;
+
+    if (neighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+    if (stage) {
+      stage.classList.remove("cbt-swipe-stage-live");
+      stage.style.minHeight = prevStageMinH || "";
+    }
+
+    try {
+      goFn();
+      // Strip .anim-in on freshly rendered card so zero extra bounce/fade replays after landing!
+      const landed =
+        mainView.querySelector(".cbt-card-stage > .card") ||
+        mainView.querySelector(".exam-body > .card") ||
+        mainView.querySelector(".cbt-uv-card") ||
+        mainView.querySelector(":scope > .card");
+      if (landed) {
+        landed.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+      }
+    } finally {
+      cbtSwipeAnimating = false;
+      cbtSwipeSuppressClickUntil = Date.now() + 30;
+    }
+  };
+
+  cbtActiveSlideFinish = commitNow;
+  timerId = setTimeout(commitNow, durMs + 15);
+}
+
+function cbtSnapBackCards(curCard, neighbor, dir, stage, stride, prevStageMinH) {
+  if (!curCard) {
+    if (neighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+    if (stage) {
+      stage.classList.remove("cbt-swipe-stage-live");
+      stage.style.minHeight = prevStageMinH || "";
+    }
+    return;
   }
 
-  newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
-  newCard.style.transition = "none";
-  newCard.style.opacity = "1";
-  newCard.style.transform = `translate3d(${newStartX.toFixed(1)}px, 0, 0)`;
+  cbtSwipeAnimating = true;
+  const durMs = 210;
+  const curve = `transform ${durMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+  curCard.style.transition = curve;
+  curCard.style.transform = "translate3d(0, 0, 0)";
 
-  if (ghost) {
-    ghost.style.position = "absolute";
-    ghost.style.top = `${newCard.offsetTop}px`;
-    ghost.style.left = `${newCard.offsetLeft}px`;
-    ghost.style.width = `${newCard.offsetWidth || oldW || stageW}px`;
-    ghost.style.margin = "0";
-    ghost.style.pointerEvents = "none";
-    ghost.style.zIndex = "1";
-    ghost.style.transition = "none";
-    ghost.style.opacity = "1";
-    ghost.style.transform = `translate3d(${ghostStartX.toFixed(1)}px, 0, 0)`;
-    stage.appendChild(ghost);
+  if (neighbor) {
+    neighbor.style.transition = curve;
+    neighbor.style.transform = `translate3d(${dir === "next" ? stride : -stride}px, 0, 0)`;
   }
-
-  // Single synchronous flush so both cards paint at exact start coordinates before gliding
-  void newCard.offsetWidth;
-
-  const easeCurve = "0.28s cubic-bezier(0.22, 1, 0.36, 1)";
-  if (ghost) {
-    ghost.style.transition = `transform ${easeCurve}, opacity 0.25s ease-out`;
-    ghost.style.transform = `translate3d(${ghostEndX.toFixed(1)}px, 0, 0)`;
-    ghost.style.opacity = "0.25";
-  }
-
-  newCard.style.position = "relative";
-  newCard.style.zIndex = "2";
-  newCard.style.transition = `transform ${easeCurve}`;
-  newCard.style.transform = "translate3d(0, 0, 0)";
 
   let done = false;
-  let endTimer = 0;
+  let timerId = 0;
 
   const cleanup = () => {
     if (done) return;
     done = true;
-    if (endTimer) { clearTimeout(endTimer); endTimer = 0; }
-    if (cbtActiveSlideCleanup === cleanup) cbtActiveSlideCleanup = null;
-    if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
-    if (newCard) {
-      newCard.style.transition = "";
-      newCard.style.transform = "";
-      newCard.style.opacity = "";
-      newCard.style.position = "";
-      newCard.style.zIndex = "";
+    if (timerId) { clearTimeout(timerId); timerId = 0; }
+    if (cbtActiveSlideFinish === cleanup) cbtActiveSlideFinish = null;
+    if (neighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+    if (curCard) {
+      curCard.style.transition = "";
+      curCard.style.transform = "";
     }
     if (stage) {
       stage.classList.remove("cbt-swipe-stage-live");
@@ -2261,29 +2526,8 @@ function cbtRunSmoothSlideTransition(target, direction, releaseDx = 0) {
     cbtSwipeAnimating = false;
   };
 
-  cbtActiveSlideCleanup = cleanup;
-  endTimer = setTimeout(cleanup, 300);
-}
-
-function cbtResetCardDrag(cardEl, animateBack = true) {
-  if (cbtSwipeDragRaf) {
-    cancelAnimationFrame(cbtSwipeDragRaf);
-    cbtSwipeDragRaf = 0;
-  }
-  if (!cardEl) return;
-  if (animateBack && cardEl.style.transform) {
-    cardEl.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)";
-    cardEl.style.transform = "translate3d(0, 0, 0)";
-    setTimeout(() => {
-      if (cardEl) {
-        cardEl.style.transition = "";
-        cardEl.style.transform = "";
-      }
-    }, 250);
-  } else {
-    cardEl.style.transition = "";
-    cardEl.style.transform = "";
-  }
+  cbtActiveSlideFinish = cleanup;
+  timerId = setTimeout(cleanup, durMs + 15);
 }
 
 function cbtExInitSmartSwipe() {
@@ -2313,8 +2557,12 @@ function cbtExInitSmartSwipe() {
       cbtSwipeState.verticalLocked = false;
       cbtSwipeState.lastDx = 0;
       cbtSwipeState.lastDy = 0;
+      cbtSwipeState.vx = 0;
       cbtSwipeState.visualDx = 0;
       cbtSwipeState.target = null;
+      cbtSwipeState.neighborEl = null;
+      cbtSwipeState.neighborDir = null;
+      cbtSwipeState.stageEl = null;
 
       if (!ev.touches || ev.touches.length !== 1) return;
       if (cbtExIsTypingOrOverlayOpen()) return;
@@ -2326,30 +2574,35 @@ function cbtExInitSmartSwipe() {
       const el = ev.target;
       if (el && el.closest && el.closest(ignoreSelector)) return;
 
-      // Immediately settle any finishing glide so rapid continuous swipes feel instant
+      // Instantly commit any finishing glide so continuous rapid swipes feel 100% seamless
       if (cbtSwipeAnimating) {
-        cbtCleanupActiveSwipeTransition();
+        cbtFinishPendingSwipeNow();
       }
 
       const target = cbtGetActiveSliderTarget();
       if (!target) return;
 
+      const now = Date.now();
       cbtSwipeState.active = true;
       cbtSwipeState.startX = x0;
       cbtSwipeState.startY = ev.touches[0].clientY;
-      cbtSwipeState.startTime = Date.now();
+      cbtSwipeState.lastMoveX = x0;
+      cbtSwipeState.lastMoveTime = now;
+      cbtSwipeState.startTime = now;
       cbtSwipeState.target = target;
     },
     { passive: true }
   );
 
-  // 100% passive touchmove (60fps native vertical scroll) + fluid ViewPager finger-follow!
+  // 100% passive touchmove -> native 60fps vertical scroll + true 1:1 live-neighbor ViewPager drag!
   mainView.addEventListener(
     "touchmove",
     (ev) => {
       if (!cbtSwipeState.active || cbtSwipeState.verticalLocked || !ev.touches || ev.touches.length !== 1) return;
-      const dx = ev.touches[0].clientX - cbtSwipeState.startX;
-      const dy = ev.touches[0].clientY - cbtSwipeState.startY;
+      const curX = ev.touches[0].clientX;
+      const curY = ev.touches[0].clientY;
+      const dx = curX - cbtSwipeState.startX;
+      const dy = curY - cbtSwipeState.startY;
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
 
@@ -2358,11 +2611,19 @@ function cbtExInitSmartSwipe() {
           cbtSwipeState.verticalLocked = true;
           return;
         }
-        if (absX > 8 && absX > absY * 1.05) {
+        if (absX > 7 && absX > absY * 1.05) {
           cbtSwipeState.horizontalLocked = true;
         } else {
           return;
         }
+      }
+
+      const now = Date.now();
+      const stepDt = now - cbtSwipeState.lastMoveTime;
+      if (stepDt > 0) {
+        cbtSwipeState.vx = (curX - cbtSwipeState.lastMoveX) / stepDt;
+        cbtSwipeState.lastMoveX = curX;
+        cbtSwipeState.lastMoveTime = now;
       }
 
       cbtSwipeState.lastDx = dx;
@@ -2375,14 +2636,24 @@ function cbtExInitSmartSwipe() {
           if (!cbtSwipeState.active || !cbtSwipeState.horizontalLocked || !cbtSwipeState.target) return;
           const t = cbtSwipeState.target;
           const curDx = cbtSwipeState.lastDx;
-          const allowed = (curDx < 0 && t.canNext) || (curDx > 0 && t.canPrev);
-          const stageW = (card.parentElement && card.parentElement.clientWidth) || window.innerWidth || 360;
-          const maxDrag = allowed ? Math.round(stageW * 0.62) : 22;
-          const ratio = allowed ? 0.82 : 0.18;
-          const moveX = Math.max(-maxDrag, Math.min(maxDrag, curDx * ratio));
+          const dir = curDx < 0 ? "next" : "prev";
+          const allowed = dir === "next" ? t.canNext : t.canPrev;
+
+          const neighbor = allowed ? cbtMountLiveNeighbor(dir) : (cbtRemoveNeighborElement(), null);
+          const stride = cbtSwipeState.stride || ((card.offsetWidth || window.innerWidth || 360) + 14);
+          const moveX = allowed
+            ? Math.max(-stride, Math.min(stride, curDx))
+            : Math.max(-26, Math.min(26, curDx * 0.2));
+
           cbtSwipeState.visualDx = moveX;
           card.style.transition = "none";
           card.style.transform = `translate3d(${moveX.toFixed(1)}px, 0, 0)`;
+
+          if (neighbor) {
+            const nX = dir === "next" ? moveX + stride : moveX - stride;
+            neighbor.style.transition = "none";
+            neighbor.style.transform = `translate3d(${nX.toFixed(1)}px, 0, 0)`;
+          }
         });
       }
     },
@@ -2402,6 +2673,12 @@ function cbtExInitSmartSwipe() {
     let dx = cbtSwipeState.lastDx;
     let dy = cbtSwipeState.lastDy;
     const releaseVisualDx = cbtSwipeState.visualDx;
+    const vx = cbtSwipeState.vx;
+    const neighbor = cbtSwipeState.neighborEl;
+    const neighborDir = cbtSwipeState.neighborDir;
+    const stage = cbtSwipeState.stageEl;
+    const stride = cbtSwipeState.stride || ((t && t.cardEl && t.cardEl.offsetWidth) || window.innerWidth || 360) + 14;
+    const prevStageMinH = cbtSwipeState.prevStageMinH;
 
     if (!cancelled && ev && ev.changedTouches && ev.changedTouches.length === 1) {
       dx = ev.changedTouches[0].clientX - cbtSwipeState.startX;
@@ -2413,31 +2690,41 @@ function cbtExInitSmartSwipe() {
     cbtSwipeState.verticalLocked = false;
     cbtSwipeState.visualDx = 0;
     cbtSwipeState.target = null;
+    cbtSwipeState.neighborEl = null;
+    cbtSwipeState.neighborDir = null;
+    cbtSwipeState.stageEl = null;
 
-    if (!t) return;
+    if (!t) {
+      if (neighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+      return;
+    }
 
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    const isLightSwipe = absX >= 32 && absX > absY * 1.05 && dt < 900;
-    const isQuickFlick = absX >= 20 && absX > absY * 1.05 && dt < 280;
-    const isCancelledHoriz = cancelled && wasHoriz && absX >= 26 && absX > absY * 1.1;
+    const dir = dx < 0 ? "next" : "prev";
+    const allowed = dir === "next" ? t.canNext : t.canPrev;
 
-    if (isLightSwipe || isQuickFlick || isCancelledHoriz) {
-      const isLeftSwipe = dx < 0;
-      const startX = wasHoriz ? releaseVisualDx : (isLeftSwipe ? -Math.min(48, absX * 0.6) : Math.min(48, absX * 0.6));
-      if (isLeftSwipe && t.canNext) {
-        cbtRunSmoothSlideTransition(t, "next", startX);
-        return;
-      }
-      if (!isLeftSwipe && t.canPrev) {
-        cbtRunSmoothSlideTransition(t, "prev", startX);
-        return;
-      }
+    const passedDistance = absX >= Math.min(72, stride * 0.18) && absX > absY * 1.05;
+    const passedFlick = absX >= 20 && absX > absY * 1.05 && (dt < 280 || Math.abs(vx) >= 0.32);
+    const passedCancelled = cancelled && wasHoriz && absX >= 28 && absX > absY * 1.1;
+
+    if (allowed && (passedDistance || passedFlick || passedCancelled)) {
+      const startX = wasHoriz ? releaseVisualDx : (dir === "next" ? -Math.min(28, absX) : Math.min(28, absX));
+      const matchedNeighbor = neighbor && neighborDir === dir ? neighbor : null;
+      if (neighbor && !matchedNeighbor && neighbor.parentNode) neighbor.parentNode.removeChild(neighbor);
+      cbtRunSmoothSlideTransition(t, dir, startX, matchedNeighbor, stage, stride, prevStageMinH);
+      return;
     }
 
     if (wasHoriz) {
-      cbtSwipeSuppressClickUntil = Date.now() + 180;
-      cbtResetCardDrag(t.cardEl, true);
+      cbtSwipeSuppressClickUntil = Date.now() + 160;
+      cbtSnapBackCards(t.cardEl, neighbor, neighborDir || dir, stage, stride, prevStageMinH);
+    } else if (neighbor && neighbor.parentNode) {
+      neighbor.parentNode.removeChild(neighbor);
+      if (stage) {
+        stage.classList.remove("cbt-swipe-stage-live");
+        stage.style.minHeight = prevStageMinH || "";
+      }
     }
   };
 
@@ -2701,6 +2988,104 @@ function cbtUvOpenSolutionsFromSummary() {
   cbtUvRenderScreen();
 }
 
+function cbtUvBuildCardHtml(idx, isPreview = false) {
+  if (!cbtUvState || !Array.isArray(cbtUvState.items) || !cbtUvState.items[idx]) return "";
+  const st = cbtUvState;
+  const list = st.items;
+  const item = list[idx];
+  const q = item.q;
+  const total = list.length;
+  const isPractice = st.mode === "practice";
+  const showTopFinish = isPractice && st.showFinishSummary;
+  const qDisplayNum = st.preserveOrigChips ? item.qNum : idx + 1;
+  const picked = isPractice ? (st.localPicks[item.uidKey] || null) : item.examChosen;
+
+  let rightPillHtml = "";
+  if (st.source === "vault" && isPractice) {
+    if (item.leitnerEligible && typeof cbtLeitnerGetState === "function") {
+      const lst = cbtLeitnerGetState(item.uidKey);
+      rightPillHtml = lst.isDue
+        ? `<span class="cbt-tb-record-pill rec-right">🔓 Box ${lst.box} • Due</span>`
+        : `<span class="cbt-tb-record-pill rec-skip">🔒 Practice Only</span>`;
+    } else {
+      rightPillHtml = `<span class="cbt-tb-record-pill rec-right">🎯 Free Practice</span>`;
+    }
+  } else if (item.marksBadgeText) {
+    const rCls = item.examStatus === "right" ? "rec-right" : item.examStatus === "wrong" ? "rec-wrong" : "rec-skip";
+    rightPillHtml = `<span class="cbt-tb-record-pill ${rCls}">${esc(item.marksBadgeText)}</span>`;
+  } else {
+    rightPillHtml =
+      item.examStatus === "right"
+        ? `<span class="cbt-tb-record-pill rec-right">✓ Right</span>`
+        : item.examStatus === "wrong"
+        ? `<span class="cbt-tb-record-pill rec-wrong">✕ Wrong${item.examChosen ? ` (${item.examChosen})` : ""}</span>`
+        : `<span class="cbt-tb-record-pill rec-skip">⏭ Skipped</span>`;
+  }
+
+  const optsHtml = ["A", "B", "C", "D"]
+    .map((k) => {
+      let cls = "option-btn";
+      if (!isPractice) {
+        if (k === q.correct) cls += " opt-correct";
+        else if (k === item.examChosen && item.examChosen !== q.correct) cls += " opt-wrong";
+        return `<div class="${cls}" style="cursor:default;">
+          <span class="opt-key">${k}</span>
+          <span class="opt-text">${esc(q.options[k])}</span>
+        </div>`;
+      } else {
+        if (picked) {
+          if (k === q.correct) cls += " opt-correct";
+          else if (k === picked && picked !== q.correct) cls += " opt-wrong";
+        }
+        return `<button type="button" class="${cls}" onclick="cbtUvPickOption('${escJs(item.uidKey)}', '${k}')">
+          <span class="opt-key">${k}</span>
+          <span class="opt-text">${esc(q.options[k])}</span>
+        </button>`;
+      }
+    })
+    .join("");
+
+  const expText = q.explanation ? String(q.explanation).trim() : "";
+  const showExp = (!isPractice || Boolean(picked)) && Boolean(expText);
+  const expHtml = showExp
+    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    : "";
+
+  const skipNoteHtml =
+    !isPractice && !item.examChosen
+      ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>`
+      : "";
+
+  const cardBadgeText = showTopFinish ? `Q${qDisplayNum}/${total}` : `Q${qDisplayNum}`;
+  const sk = item.starKey || item.uidKey;
+  const isSt = sk && typeof cbtIsQuestionStarred === "function"
+    ? cbtIsQuestionStarred(sk, Boolean(item.examMarked))
+    : Boolean(item.isStar);
+  item.isStar = isSt;
+
+  return `
+    <div class="card cbt-tb-card cbt-uv-card">
+      <div class="card-header cbt-tb-card-head">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
+          <span class="q-num-badge">${cardBadgeText}</span>
+          ${!isPractice && item.timeSec ? `<span class="q-meta-pill pill-my-time" style="padding:3px 8px;font-size:11px;">⏱ ${formatQTime(item.timeSec)}</span>` : ""}
+          ${item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <button type="button" ${isPreview ? "" : 'id="cbt-uv-star-btn"'} class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtUvToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
+          ${rightPillHtml}
+        </div>
+      </div>
+
+      ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
+      ${item.metaHtml || ""}
+      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
+      ${optsHtml}
+      ${skipNoteHtml}
+      ${expHtml}
+    </div>`;
+}
+
 function cbtUvRenderScreen() {
   if (!cbtUvActive || !cbtUvState) return;
   const view = document.getElementById("main-view");
@@ -2765,73 +3150,11 @@ function cbtUvRenderScreen() {
   if (typeof setExamChrome === "function") setExamChrome(true);
 
   const item = list[st.idx];
-  const q = item.q;
   const total = list.length;
   const isPractice = st.mode === "practice";
   const showTopFinish = isPractice && st.showFinishSummary;
   const isFirst = st.idx === 0;
   const isLast = st.idx === total - 1;
-
-  const qDisplayNum = st.preserveOrigChips ? item.qNum : st.idx + 1;
-  const picked = isPractice ? (st.localPicks[item.uidKey] || null) : item.examChosen;
-
-  let rightPillHtml = "";
-  if (st.source === "vault" && isPractice) {
-    if (item.leitnerEligible && typeof cbtLeitnerGetState === "function") {
-      const lst = cbtLeitnerGetState(item.uidKey);
-      rightPillHtml = lst.isDue
-        ? `<span class="cbt-tb-record-pill rec-right">🔓 Box ${lst.box} • Due</span>`
-        : `<span class="cbt-tb-record-pill rec-skip">🔒 Practice Only</span>`;
-    } else {
-      rightPillHtml = `<span class="cbt-tb-record-pill rec-right">🎯 Free Practice</span>`;
-    }
-  } else if (item.marksBadgeText) {
-    const rCls = item.examStatus === "right" ? "rec-right" : item.examStatus === "wrong" ? "rec-wrong" : "rec-skip";
-    rightPillHtml = `<span class="cbt-tb-record-pill ${rCls}">${esc(item.marksBadgeText)}</span>`;
-  } else {
-    rightPillHtml =
-      item.examStatus === "right"
-        ? `<span class="cbt-tb-record-pill rec-right">✓ Right</span>`
-        : item.examStatus === "wrong"
-        ? `<span class="cbt-tb-record-pill rec-wrong">✕ Wrong${item.examChosen ? ` (${item.examChosen})` : ""}</span>`
-        : `<span class="cbt-tb-record-pill rec-skip">⏭ Skipped</span>`;
-  }
-
-  const optsHtml = ["A", "B", "C", "D"]
-    .map((k) => {
-      let cls = "option-btn";
-      if (!isPractice) {
-        if (k === q.correct) cls += " opt-correct";
-        else if (k === item.examChosen && item.examChosen !== q.correct) cls += " opt-wrong";
-        return `<div class="${cls}" style="cursor:default;">
-          <span class="opt-key">${k}</span>
-          <span class="opt-text">${esc(q.options[k])}</span>
-        </div>`;
-      } else {
-        if (picked) {
-          if (k === q.correct) cls += " opt-correct";
-          else if (k === picked && picked !== q.correct) cls += " opt-wrong";
-        }
-        return `<button type="button" class="${cls}" onclick="cbtUvPickOption('${escJs(item.uidKey)}', '${k}')">
-          <span class="opt-key">${k}</span>
-          <span class="opt-text">${esc(q.options[k])}</span>
-        </button>`;
-      }
-    })
-    .join("");
-
-  const expText = q.explanation ? String(q.explanation).trim() : "";
-  const showExp = (!isPractice || Boolean(picked)) && Boolean(expText);
-  const expHtml = showExp
-    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
-    : "";
-
-  const skipNoteHtml =
-    !isPractice && !item.examChosen
-      ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>`
-      : "";
-
-  const cardBadgeText = showTopFinish ? `Q${qDisplayNum}/${total}` : `Q${qDisplayNum}`;
 
   const nextBtnHtml =
     isLast && showTopFinish
@@ -2843,35 +3166,7 @@ function cbtUvRenderScreen() {
     ${nextBtnHtml}`;
 
   const modeSubText = isPractice ? `🎯 Practice Mode • Q ${st.idx + 1}/${total}` : `👁 View Solutions • Q ${st.idx + 1}/${total}`;
-
-  const cardHtml = `
-    <div class="card cbt-tb-card cbt-uv-card">
-      <div class="card-header cbt-tb-card-head">
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
-          <span class="q-num-badge">${cardBadgeText}</span>
-          ${!isPractice && item.timeSec ? `<span class="q-meta-pill pill-my-time" style="padding:3px 8px;font-size:11px;">⏱ ${formatQTime(item.timeSec)}</span>` : ""}
-          ${item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""}
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          ${(() => {
-            const sk = item.starKey || item.uidKey;
-            const isSt = sk && typeof cbtIsQuestionStarred === "function"
-              ? cbtIsQuestionStarred(sk, Boolean(item.examMarked))
-              : Boolean(item.isStar);
-            item.isStar = isSt;
-            return `<button type="button" id="cbt-uv-star-btn" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtUvToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>`;
-          })()}
-          ${rightPillHtml}
-        </div>
-      </div>
-
-      ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
-      ${item.metaHtml || ""}
-      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
-      ${optsHtml}
-      ${skipNoteHtml}
-      ${expHtml}
-    </div>`;
+  const cardHtml = cbtUvBuildCardHtml(st.idx, false);
 
   const shellSig = `${st.source}|${st.mode}|${st.title}|${total}`;
   const existingStage = document.getElementById("cbt-uv-stage");
