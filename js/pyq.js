@@ -501,50 +501,51 @@ function renderPyqFullMocksList() {
           const cardTap = att ? `openPyqReview('${m.id}')` : `openPyqUnattemptedModal('${m.id}')`;
 
           const secChips = m.isMixed
-            ? `<span class="chip" style="font-size:11px;padding:3px 8px;background:var(--primary-soft);color:var(--primary);border-color:#c7d2fe;">🔀 Mixed (${m.totalQ || 0} Qs)</span>`
+            ? `<span class="pyq-sec-chip pyq-sec-mixed">🔀 Mixed (${m.totalQ || 0} Qs)</span>`
             : (m.sectionsMeta || [])
-                .map((s) => `<span class="chip" style="font-size:11px;padding:3px 8px;">${esc(s.name)}: ${s.count}</span>`)
+                .map((s) => `<span class="pyq-sec-chip">${esc(s.name)}: <b>${s.count}</b></span>`)
                 .join("");
 
           const rightCol = att
-            ? `<div style="text-align:right;flex-shrink:0;">
-                 <div style="font-size:16px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
-                 <div class="muted" style="font-size:11px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
+            ? `<div style="text-align:right;flex-shrink:0;line-height:1.15;">
+                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
+                 <div class="muted" style="font-size:10.5px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
                </div>`
             : `<span class="badge badge-draft" style="flex-shrink:0;">Start &rarr;</span>`;
 
-          const statsLine = r
-            ? `<span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>`
-            : `<span>Tap karke Exam / Read chuno &rarr;</span>`;
-
-          const adminRow = isAdmin
-            ? `<div class="pyq-admin-micro-row">
-                 <button type="button" class="btn btn-sm btn-outline" onclick="event.stopPropagation(); openPyqUploadStudio('full', '${m.id}')">✏️ Edit</button>
-                 <button type="button" class="btn btn-sm btn-danger-outline" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'full')">🗑️ Del</button>
+          const adminIcons = isAdmin
+            ? `<div class="pyq-admin-inline">
+                 <button type="button" class="pyq-icon-btn" title="Edit Set" aria-label="Edit Set" onclick="event.stopPropagation(); openPyqUploadStudio('full', '${m.id}')">✏️</button>
+                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Set" aria-label="Delete Set" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'full')">🗑️</button>
                </div>`
             : "";
 
+          const metaRight = r
+            ? `<span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>`
+            : `<span>+${m.marksPerQ} / -${m.negMark}</span>`;
+
           return `
             <div class="card card-interactive perf-card pyq-clean-card" onclick="${cardTap}">
-              <div class="card-header" style="margin-bottom:5px;">
-                <div style="min-width:0;">
-                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;">
-                    <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType || "Full Mock")}</span>
-                    ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
-                  </div>
-                  <h3>${esc(m.title)}</h3>
+              <div class="pyq-card-top">
+                <div class="pyq-card-badges">
+                  <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType || "Full Mock")}</span>
+                  ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
                 </div>
                 ${rightCol}
               </div>
 
-              <div class="meta-row" style="margin:0;">
-                <span>Qs: <b>${m.totalQ || 0}</b></span>
-                <span>Time: <b>${m.timeMin}m</b></span>
-                ${statsLine}
+              <div class="pyq-title-row">
+                <h3 class="pyq-card-title">${esc(m.title)}</h3>
+                ${adminIcons}
               </div>
 
-              ${secChips ? `<div class="status-chips" style="margin:7px 0 0;">${secChips}</div>` : ""}
-              ${adminRow}
+              <div class="meta-row pyq-card-meta">
+                <span><b>${m.totalQ || 0}</b> Qs</span>
+                <span><b>${m.timeMin}m</b></span>
+                ${metaRight}
+              </div>
+
+              ${secChips ? `<div class="pyq-sec-chips">${secChips}</div>` : ""}
             </div>`;
         })
         .join("")
@@ -631,41 +632,41 @@ function renderPyqSubjectChapterList() {
           const cardTap = att ? `openPyqReview('${m.id}')` : `openPyqUnattemptedModal('${m.id}')`;
 
           const rightCol = att
-            ? `<div style="text-align:right;flex-shrink:0;">
-                 <div style="font-size:16px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
-                 <div class="muted" style="font-size:11px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
+            ? `<div style="text-align:right;flex-shrink:0;line-height:1.15;">
+                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
+                 <div class="muted" style="font-size:10.5px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
                </div>`
             : `<span class="badge badge-draft" style="flex-shrink:0;">Start &rarr;</span>`;
 
-          const statsLine = r
-            ? `<span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>`
-            : `<span>Tap karke Exam / Read chuno &rarr;</span>`;
+          const adminIcons = isAdmin
+            ? `<div class="pyq-admin-inline">
+                 <button type="button" class="pyq-icon-btn" title="Edit Chapter" aria-label="Edit Chapter" onclick="event.stopPropagation(); openPyqUploadStudio('chapter', '${m.id}')">✏️</button>
+                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Chapter" aria-label="Delete Chapter" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'chapter')">🗑️</button>
+               </div>`
+            : "";
 
-          const adminRow = isAdmin
-            ? `<div class="pyq-admin-micro-row">
-                 <button type="button" class="btn btn-sm btn-outline" onclick="event.stopPropagation(); openPyqUploadStudio('chapter', '${m.id}')">✏️ Edit</button>
-                 <button type="button" class="btn btn-sm btn-danger-outline" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'chapter')">🗑️ Del</button>
+          const statsRow = r
+            ? `<div class="meta-row pyq-card-meta">
+                 <span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>
                </div>`
             : "";
 
           return `
             <div class="card card-interactive perf-card pyq-clean-card" onclick="${cardTap}">
-              <div class="card-header" style="margin-bottom:5px;">
-                <div style="min-width:0;">
-                  <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:4px;">
-                    ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
-                    <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${m.totalQ || 0} Qs • ${m.timeMin}m</span>
-                  </div>
-                  <h3>${esc(m.title)}</h3>
+              <div class="pyq-card-top">
+                <div class="pyq-card-badges">
+                  ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
+                  <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};">${m.totalQ || 0} Qs • ${m.timeMin}m</span>
                 </div>
                 ${rightCol}
               </div>
 
-              <div class="meta-row" style="margin:0;">
-                ${statsLine}
+              <div class="pyq-title-row">
+                <h3 class="pyq-card-title">${esc(m.title)}</h3>
+                ${adminIcons}
               </div>
 
-              ${adminRow}
+              ${statsRow}
             </div>`;
         })
         .join("")
