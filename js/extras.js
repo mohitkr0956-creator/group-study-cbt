@@ -1996,11 +1996,23 @@ let cbtSwipeState = {
   startY: 0,
   lastDx: 0,
   lastDy: 0,
+  visualDx: 0,
   startTime: 0,
   target: null
 };
 let cbtSwipeAnimating = false;
 let cbtSwipeSuppressClickUntil = 0;
+let cbtSwipeDragRaf = 0;
+let cbtActiveSlideCleanup = null;
+
+function cbtCleanupActiveSwipeTransition() {
+  if (typeof cbtActiveSlideCleanup === "function") {
+    const fn = cbtActiveSlideCleanup;
+    cbtActiveSlideCleanup = null;
+    try { fn(); } catch (_) {}
+  }
+  cbtSwipeAnimating = false;
+}
 
 function cbtGetActiveSliderTarget() {
   const mainView = document.getElementById("main-view");
@@ -2126,38 +2138,132 @@ function cbtGetActiveSliderTarget() {
   return null;
 }
 
-function cbtRunSmoothSlideTransition(target, direction) {
-  if (!target || cbtSwipeAnimating) return;
+function cbtRunSmoothSlideTransition(target, direction, releaseDx = 0) {
+  if (!target) return;
   const mainView = document.getElementById("main-view");
   if (!mainView) return;
 
+  // Cancel any in-progress glide cleanly so rapid swipes never jam or flicker
+  cbtCleanupActiveSwipeTransition();
+
   cbtSwipeAnimating = true;
-  cbtSwipeSuppressClickUntil = Date.now() + 180;
+  cbtSwipeSuppressClickUntil = Date.now() + 210;
   if (typeof haptic === "function") haptic(8);
 
-  const goFn = direction === "next" ? target.goNext : target.goPrev;
-  const enterCls = direction === "next" ? "cbt-slide-in-next" : "cbt-slide-in-prev";
+  const oldCard = target.cardEl;
+  let ghost = null;
+  let oldH = 0;
+  let oldW = 0;
 
+  if (oldCard) {
+    oldH = oldCard.offsetHeight || 0;
+    oldW = oldCard.offsetWidth || 0;
+    ghost = oldCard.cloneNode(true);
+    ghost.removeAttribute("id");
+    ghost.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+    ghost.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+    ghost.classList.add("cbt-swipe-ghost");
+  }
+
+  const goFn = direction === "next" ? target.goNext : target.goPrev;
   try {
     goFn();
-    const newCard =
-      mainView.querySelector(".cbt-card-stage > .card") ||
-      mainView.querySelector(".exam-body > .card") ||
-      mainView.querySelector(".cbt-uv-card") ||
-      mainView.querySelector(":scope > .card");
-    if (newCard) {
-      newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
-      newCard.classList.add(enterCls);
-      setTimeout(() => {
-        if (newCard) newCard.classList.remove(enterCls);
-      }, 140);
-    }
-  } finally {
-    setTimeout(() => { cbtSwipeAnimating = false; }, 75);
+  } catch (err) {
+    cbtSwipeAnimating = false;
+    throw err;
   }
-}
 
-let cbtSwipeDragRaf = 0;
+  const newCard =
+    mainView.querySelector(".cbt-card-stage > .card") ||
+    mainView.querySelector(".exam-body > .card") ||
+    mainView.querySelector(".cbt-uv-card") ||
+    mainView.querySelector(":scope > .card");
+
+  if (!newCard || !newCard.parentElement) {
+    cbtSwipeAnimating = false;
+    return;
+  }
+
+  const stage = newCard.parentElement;
+  const stageW = stage.clientWidth || oldW || window.innerWidth || 360;
+  const gap = 16;
+  const slideSpan = Math.max(240, stageW);
+  const newH = newCard.offsetHeight || 0;
+
+  const isNext = direction === "next";
+  const ghostStartX = isNext ? Math.min(0, releaseDx || 0) : Math.max(0, releaseDx || 0);
+  const ghostEndX = isNext ? -(slideSpan + gap) : slideSpan + gap;
+  // Position incoming card right behind outgoing card's edge (true ViewPager continuity!)
+  const newStartX = isNext
+    ? Math.max(slideSpan * 0.45, slideSpan + gap + ghostStartX)
+    : -Math.max(slideSpan * 0.45, slideSpan + gap - ghostStartX);
+
+  const prevStageMinH = stage.style.minHeight;
+  stage.classList.add("cbt-swipe-stage-live");
+  if (oldH > newH) {
+    stage.style.minHeight = `${oldH}px`;
+  }
+
+  newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
+  newCard.style.transition = "none";
+  newCard.style.opacity = "1";
+  newCard.style.transform = `translate3d(${newStartX.toFixed(1)}px, 0, 0)`;
+
+  if (ghost) {
+    ghost.style.position = "absolute";
+    ghost.style.top = `${newCard.offsetTop}px`;
+    ghost.style.left = `${newCard.offsetLeft}px`;
+    ghost.style.width = `${newCard.offsetWidth || oldW || stageW}px`;
+    ghost.style.margin = "0";
+    ghost.style.pointerEvents = "none";
+    ghost.style.zIndex = "1";
+    ghost.style.transition = "none";
+    ghost.style.opacity = "1";
+    ghost.style.transform = `translate3d(${ghostStartX.toFixed(1)}px, 0, 0)`;
+    stage.appendChild(ghost);
+  }
+
+  // Single synchronous flush so both cards paint at exact start coordinates before gliding
+  void newCard.offsetWidth;
+
+  const easeCurve = "0.28s cubic-bezier(0.22, 1, 0.36, 1)";
+  if (ghost) {
+    ghost.style.transition = `transform ${easeCurve}, opacity 0.25s ease-out`;
+    ghost.style.transform = `translate3d(${ghostEndX.toFixed(1)}px, 0, 0)`;
+    ghost.style.opacity = "0.25";
+  }
+
+  newCard.style.position = "relative";
+  newCard.style.zIndex = "2";
+  newCard.style.transition = `transform ${easeCurve}`;
+  newCard.style.transform = "translate3d(0, 0, 0)";
+
+  let done = false;
+  let endTimer = 0;
+
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    if (endTimer) { clearTimeout(endTimer); endTimer = 0; }
+    if (cbtActiveSlideCleanup === cleanup) cbtActiveSlideCleanup = null;
+    if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+    if (newCard) {
+      newCard.style.transition = "";
+      newCard.style.transform = "";
+      newCard.style.opacity = "";
+      newCard.style.position = "";
+      newCard.style.zIndex = "";
+    }
+    if (stage) {
+      stage.classList.remove("cbt-swipe-stage-live");
+      stage.style.minHeight = prevStageMinH || "";
+    }
+    cbtSwipeAnimating = false;
+  };
+
+  cbtActiveSlideCleanup = cleanup;
+  endTimer = setTimeout(cleanup, 300);
+}
 
 function cbtResetCardDrag(cardEl, animateBack = true) {
   if (cbtSwipeDragRaf) {
@@ -2166,14 +2272,14 @@ function cbtResetCardDrag(cardEl, animateBack = true) {
   }
   if (!cardEl) return;
   if (animateBack && cardEl.style.transform) {
-    cardEl.style.transition = "transform 0.14s cubic-bezier(0.22, 1, 0.36, 1)";
+    cardEl.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)";
     cardEl.style.transform = "translate3d(0, 0, 0)";
     setTimeout(() => {
       if (cardEl) {
         cardEl.style.transition = "";
         cardEl.style.transform = "";
       }
-    }, 150);
+    }, 250);
   } else {
     cardEl.style.transition = "";
     cardEl.style.transform = "";
@@ -2207,9 +2313,9 @@ function cbtExInitSmartSwipe() {
       cbtSwipeState.verticalLocked = false;
       cbtSwipeState.lastDx = 0;
       cbtSwipeState.lastDy = 0;
+      cbtSwipeState.visualDx = 0;
       cbtSwipeState.target = null;
 
-      if (cbtSwipeAnimating) return;
       if (!ev.touches || ev.touches.length !== 1) return;
       if (cbtExIsTypingOrOverlayOpen()) return;
 
@@ -2219,6 +2325,11 @@ function cbtExInitSmartSwipe() {
 
       const el = ev.target;
       if (el && el.closest && el.closest(ignoreSelector)) return;
+
+      // Immediately settle any finishing glide so rapid continuous swipes feel instant
+      if (cbtSwipeAnimating) {
+        cbtCleanupActiveSwipeTransition();
+      }
 
       const target = cbtGetActiveSliderTarget();
       if (!target) return;
@@ -2232,7 +2343,7 @@ function cbtExInitSmartSwipe() {
     { passive: true }
   );
 
-  // 100% passive touchmove (60fps native vertical scroll) + rAF tactile finger-follow on horizontal swipe!
+  // 100% passive touchmove (60fps native vertical scroll) + fluid ViewPager finger-follow!
   mainView.addEventListener(
     "touchmove",
     (ev) => {
@@ -2265,10 +2376,13 @@ function cbtExInitSmartSwipe() {
           const t = cbtSwipeState.target;
           const curDx = cbtSwipeState.lastDx;
           const allowed = (curDx < 0 && t.canNext) || (curDx > 0 && t.canPrev);
-          const limit = allowed ? 32 : 10;
-          const damped = Math.max(-limit, Math.min(limit, curDx * (allowed ? 0.34 : 0.14)));
+          const stageW = (card.parentElement && card.parentElement.clientWidth) || window.innerWidth || 360;
+          const maxDrag = allowed ? Math.round(stageW * 0.62) : 22;
+          const ratio = allowed ? 0.82 : 0.18;
+          const moveX = Math.max(-maxDrag, Math.min(maxDrag, curDx * ratio));
+          cbtSwipeState.visualDx = moveX;
           card.style.transition = "none";
-          card.style.transform = `translate3d(${damped.toFixed(1)}px, 0, 0)`;
+          card.style.transform = `translate3d(${moveX.toFixed(1)}px, 0, 0)`;
         });
       }
     },
@@ -2277,11 +2391,17 @@ function cbtExInitSmartSwipe() {
 
   const handleSwipeEnd = (ev, cancelled = false) => {
     if (!cbtSwipeState.active) return;
+    if (cbtSwipeDragRaf) {
+      cancelAnimationFrame(cbtSwipeDragRaf);
+      cbtSwipeDragRaf = 0;
+    }
+
     const t = cbtSwipeState.target;
     const wasHoriz = cbtSwipeState.horizontalLocked;
     const dt = Date.now() - cbtSwipeState.startTime;
     let dx = cbtSwipeState.lastDx;
     let dy = cbtSwipeState.lastDy;
+    const releaseVisualDx = cbtSwipeState.visualDx;
 
     if (!cancelled && ev && ev.changedTouches && ev.changedTouches.length === 1) {
       dx = ev.changedTouches[0].clientX - cbtSwipeState.startX;
@@ -2291,36 +2411,32 @@ function cbtExInitSmartSwipe() {
     cbtSwipeState.active = false;
     cbtSwipeState.horizontalLocked = false;
     cbtSwipeState.verticalLocked = false;
+    cbtSwipeState.visualDx = 0;
     cbtSwipeState.target = null;
 
-    if (!t || cbtSwipeAnimating) {
-      if (t && t.cardEl) cbtResetCardDrag(t.cardEl, false);
-      return;
-    }
+    if (!t) return;
 
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    const isLightSwipe = absX >= 26 && absX > absY * 1.05 && dt < 900;
-    const isQuickFlick = absX >= 18 && absX > absY * 1.05 && dt < 260;
-    // Recover genuine horizontal swipe even if Android Chrome fired touchcancel mid-drag!
-    const isCancelledHoriz = cancelled && wasHoriz && absX >= 24 && absX > absY * 1.1;
+    const isLightSwipe = absX >= 32 && absX > absY * 1.05 && dt < 900;
+    const isQuickFlick = absX >= 20 && absX > absY * 1.05 && dt < 280;
+    const isCancelledHoriz = cancelled && wasHoriz && absX >= 26 && absX > absY * 1.1;
 
     if (isLightSwipe || isQuickFlick || isCancelledHoriz) {
       const isLeftSwipe = dx < 0;
+      const startX = wasHoriz ? releaseVisualDx : (isLeftSwipe ? -Math.min(48, absX * 0.6) : Math.min(48, absX * 0.6));
       if (isLeftSwipe && t.canNext) {
-        cbtResetCardDrag(t.cardEl, false);
-        cbtRunSmoothSlideTransition(t, "next");
+        cbtRunSmoothSlideTransition(t, "next", startX);
         return;
       }
       if (!isLeftSwipe && t.canPrev) {
-        cbtResetCardDrag(t.cardEl, false);
-        cbtRunSmoothSlideTransition(t, "prev");
+        cbtRunSmoothSlideTransition(t, "prev", startX);
         return;
       }
     }
 
     if (wasHoriz) {
-      cbtSwipeSuppressClickUntil = Date.now() + 160;
+      cbtSwipeSuppressClickUntil = Date.now() + 180;
       cbtResetCardDrag(t.cardEl, true);
     }
   };
