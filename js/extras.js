@@ -1112,8 +1112,9 @@ function cbtBlitzToggleStar(qIdx, btnEl = null) {
   const nextVal = cbtToggleQuestionStar(q.starKey, q.examMarked);
   const targetBtn = btnEl || document.getElementById(`cbt-blitz-star-${qIdx}`);
   if (targetBtn) {
-    targetBtn.classList.toggle("is-starred", nextVal);
-    targetBtn.textContent = nextVal ? "★" : "☆";
+    targetBtn.classList.toggle("active", nextVal);
+    const isFullLabel = targetBtn.dataset.fullLabel === "1";
+    targetBtn.textContent = nextVal ? "★ Starred" : (isFullLabel ? "☆ Star Lagao" : "☆ Star");
   }
   if (typeof showToast === "function") {
     showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
@@ -1220,7 +1221,7 @@ function cbtRenderBlitzScreen() {
             <div class="card-header" style="margin-bottom:6px;align-items:center;">
               <span class="q-num-badge">Q${idx + 1}</span>
               <div style="display:flex;align-items:center;gap:6px;">
-                <button type="button" id="cbt-blitz-star-${idx}" class="cbt-star-btn ${isStarRev ? "is-starred" : ""}" onclick="cbtBlitzToggleStar(${idx}, this)" aria-label="Star question">${isStarRev ? "★" : "☆"}</button>
+                <button type="button" id="cbt-blitz-star-${idx}" class="mark-toggle cbt-star-pill ${isStarRev ? "active" : ""}" onclick="cbtBlitzToggleStar(${idx}, this)">${isStarRev ? "★ Starred" : "☆ Star"}</button>
                 ${badge}
               </div>
             </div>
@@ -1316,7 +1317,7 @@ function cbtRenderBlitzScreen() {
               const isSt = q.starKey && typeof cbtIsQuestionStarred === "function"
                 ? cbtIsQuestionStarred(q.starKey, q.examMarked)
                 : Boolean(q.examMarked);
-              return `<button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>`;
+              return `<button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" data-full-label="1" class="mark-toggle ${isSt ? "active" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>`;
             })()}
           </div>
           <div class="q-text">${esc(q.text)}</div>
@@ -1500,6 +1501,7 @@ window.addEventListener(
   "popstate",
   (ev) => {
     if (!cbtBlitzActive || !cbtBlitzRun) return;
+    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
     const modOv = document.getElementById("modal-overlay");
     if (modOv && !modOv.classList.contains("hidden")) {
       if (cbtBlitzBackConfirmOpen) {
@@ -1701,11 +1703,16 @@ async function cbtOpenPyqDirectPractice(pyqId) {
     const items = questions.map((q, idx) => {
       const origChosen = answers[q.id] || null;
       const origStatus = !origChosen ? "skipped" : origChosen === q.correct ? "right" : "wrong";
+      const sk = `pyq_${pyqId}_${q.id}`;
+      const exMk = Boolean(marked[q.id]);
+      const effStar = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(sk, exMk) : exMk;
       return {
         qNum: idx + 1,
+        starKey: sk,
+        examMarked: exMk,
         q,
         origStatus,
-        isStar: Boolean(marked[q.id]),
+        isStar: effStar,
         metaLabel: q.section || q.examTag || ""
       };
     });
@@ -1784,6 +1791,21 @@ function cbtTbNext() {
   cbtTbState.idx++;
   window.scrollTo({ top: 0, behavior: "instant" });
   cbtTbRenderDirectScreen();
+}
+
+function cbtTbToggleCurrentStar(btnEl = null) {
+  if (!cbtTbActive || !cbtTbState.items.length) return;
+  const item = cbtTbState.items[cbtTbState.idx];
+  if (!item || !item.starKey || typeof cbtToggleQuestionStar !== "function") return;
+  const nextVal = cbtToggleQuestionStar(item.starKey, Boolean(item.examMarked));
+  item.isStar = nextVal;
+  if (btnEl) {
+    btnEl.classList.toggle("active", nextVal);
+    btnEl.textContent = nextVal ? "★ Starred" : "☆ Star";
+  }
+  if (typeof showToast === "function") {
+    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+  }
 }
 
 function cbtTbPickOption(qId, opt) {
@@ -1865,9 +1887,17 @@ function cbtTbRenderDirectScreen() {
         <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
           <span class="q-num-badge">Q${item.qNum}</span>
           ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
-          ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
         </div>
-        ${recPill}
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${(() => {
+            const isSt = item.starKey && typeof cbtIsQuestionStarred === "function"
+              ? cbtIsQuestionStarred(item.starKey, Boolean(item.examMarked))
+              : Boolean(item.isStar);
+            item.isStar = isSt;
+            return `<button type="button" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtTbToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>`;
+          })()}
+          ${recPill}
+        </div>
       </div>
 
       <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
@@ -2234,6 +2264,8 @@ window.addEventListener(
   "popstate",
   (ev) => {
     if (!cbtTbActive) return;
+    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
+    if (ev.state && ev.state.cbtTbDirect) return;
     const modOv = document.getElementById("modal-overlay");
     if (modOv && !modOv.classList.contains("hidden")) return;
     ev.stopImmediatePropagation();
@@ -2439,8 +2471,8 @@ function cbtUvToggleCurrentStar(btnEl = null) {
 
   const btn = btnEl || document.getElementById("cbt-uv-star-btn");
   if (btn) {
-    btn.classList.toggle("is-starred", nextVal);
-    btn.textContent = nextVal ? "★" : "☆";
+    btn.classList.toggle("active", nextVal);
+    btn.textContent = nextVal ? "★ Starred" : "☆ Star";
   }
   if (typeof showToast === "function") {
     showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
@@ -2641,7 +2673,7 @@ function cbtUvRenderScreen() {
               ? cbtIsQuestionStarred(sk, Boolean(item.examMarked))
               : Boolean(item.isStar);
             item.isStar = isSt;
-            return `<button type="button" id="cbt-uv-star-btn" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="cbtUvToggleCurrentStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>`;
+            return `<button type="button" id="cbt-uv-star-btn" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtUvToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>`;
           })()}
           ${rightPillHtml}
         </div>
@@ -2737,6 +2769,8 @@ window.addEventListener(
   "popstate",
   (ev) => {
     if (!cbtUvActive) return;
+    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
+    if (ev.state && ev.state.cbtUvDirect) return;
     const modOv = document.getElementById("modal-overlay");
     if (modOv && !modOv.classList.contains("hidden")) return;
     ev.stopImmediatePropagation();
