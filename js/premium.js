@@ -1537,7 +1537,6 @@ function renderRevisionQuiz() {
         </div>
       </div>
       <div class="exam-right-controls">
-        <button type="button" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="toggleRevQuizItemStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>
         <button type="button" class="btn btn-sm btn-success" onclick="finishRevisionQuizNow()">Finish</button>
       </div>
     </div>
@@ -1547,9 +1546,12 @@ function renderRevisionQuiz() {
 
     <div class="exam-body">
       <div class="card">
-        <div class="card-header cbt-tb-card-head">
-          <span class="q-num-badge">Q ${revQuizIdx + 1} / ${total}</span>
-          ${lBadge}
+        <div class="q-topbar">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="q-num-badge">Q ${revQuizIdx + 1} / ${total}</span>
+            ${lBadge}
+          </div>
+          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>
         </div>
         <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
         <div class="q-text">${esc(item.q.text)}</div>
@@ -1575,8 +1577,8 @@ function toggleRevQuizItemStar(btnEl) {
   const nextVal = cbtToggleQuestionStar(sk, Boolean(item.examMarked));
   item.isStarred = nextVal;
   if (btnEl) {
-    btnEl.classList.toggle("is-starred", nextVal);
-    btnEl.textContent = nextVal ? "★" : "☆";
+    btnEl.classList.toggle("active", nextVal);
+    btnEl.textContent = nextVal ? "★ Starred" : "☆ Star Lagao";
   }
   showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
 }
@@ -1797,7 +1799,6 @@ function renderVaultFlashcardScreen() {
         </div>
       </div>
       <div class="exam-right-controls">
-        <button type="button" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="toggleRevQuizItemStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>
         <button type="button" class="btn btn-sm btn-success" onclick="finishVaultFlashcards()">Finish</button>
       </div>
     </div>
@@ -1807,9 +1808,16 @@ function renderVaultFlashcardScreen() {
 
     <div class="exam-body">
       <div class="card" style="padding:16px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <div class="q-topbar">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+            <span class="q-num-badge">⚡ ${revQuizIdx + 1}/${total}</span>
+            ${lBadge}
+          </div>
+          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${lBadge}${lockHint}</div>
+          ${lockHint}
         </div>
         <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" onclick="if(!revFlashFlipped) flipVaultFlashcard();">${esc(item.q.text)}</div>
         ${faceHtml}
@@ -4074,7 +4082,7 @@ function renderPersonalHistoryList() {
                 ${
                   isDone
                     ? `<span>✓ <b style="color:var(--success)">${r.correct}</b> • ✕ <b style="color:var(--danger)">${r.wrong}</b> • Skip: ${r.skipped}</span>`
-                    : `<span>Tap karke Exam Start Karo &rarr;</span>`
+                    : `<span>Time: ${q.timeMin || 15}m</span>`
                 }
               </div>
             </div>`;
