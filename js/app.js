@@ -4761,34 +4761,52 @@ function cbtCheckPendingExamShield() {
   cbtShieldPromptShown = true;
 
   const isExpired = snap.leftSec <= 2;
-  const kindLabel = snap.kind === "live" ? "Live Group Test" : snap.kind === "pq" ? "Self Quiz" : "PYQ Exam";
-  const ansText = snap.totalQ ? `${snap.answeredCount || 0} / ${snap.totalQ} Solved` : `${snap.answeredCount || 0} Solved`;
-  const timeText = isExpired ? "⏱ Time Khatam (Answers Safe Hain)" : `⏱ ${formatClock(snap.leftSec)} Bache Hain`;
+  const kindLabel = snap.kind === "live" ? "👥 Live Group Test" : snap.kind === "pq" ? "🔒 Self Quiz" : "📚 PYQ Exam";
+  const solvedCnt = snap.answeredCount || 0;
+  const totalQ = snap.totalQ || 0;
+  const pct = totalQ > 0 ? Math.min(100, Math.round((solvedCnt / totalQ) * 100)) : 0;
+  const ansText = totalQ ? `${solvedCnt} / ${totalQ} Solved` : `${solvedCnt} Solved`;
+  const timeText = isExpired ? "Time Khatam" : `${formatClock(snap.leftSec)} Bache Hain`;
 
   openModal(
-    isExpired ? "⏱ Exam Time Over — Answers Safe Hain!" : "⚡ Adhura Exam Mila (Data Safe Hai)",
-    `<div class="card" style="background:var(--surface-alt);margin-bottom:12px;padding:13px;box-shadow:none;">
-       <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);margin-bottom:6px;">${esc(kindLabel)}</span>
-       <h3 style="font-size:15.5px;margin-bottom:4px;">${esc(snap.title)}</h3>
-       <div class="meta-row" style="margin:0;">
-         <span><b>${esc(ansText)}</b></span>
-         <span style="color:${isExpired ? "var(--danger)" : "var(--success)"};font-weight:800;">${timeText}</span>
+    isExpired ? "Exam Time Over" : "Exam Resume Alert",
+    `<div class="cbt-shield-wrap">
+       <div class="cbt-shield-hero">
+         <div class="cbt-shield-icon ${isExpired ? "is-expired" : ""}">${isExpired ? "⏱" : "⚡"}</div>
+         <div class="cbt-shield-safe-tag">🛡️ Data 100% Safe</div>
+         <h4 class="cbt-shield-heading">${isExpired ? "Exam Time Khatam Ho Gaya" : "Adhura Exam Mila!"}</h4>
+         <p class="cbt-shield-sub">
+           ${
+             isExpired
+               ? "Tumhare tick kiye hue saare answers safe hain — 1 tap me result save kar lo."
+               : "App switch hone par bhi koi answer delete nahi hua — wahin se continue karo."
+           }
+         </p>
        </div>
-     </div>
-     <p class="muted" style="font-size:12.5px;margin-bottom:12px;">
-       ${
-         isExpired
-           ? "App reopen hone tak timer khatam ho gaya tha, par tumhare tick kiye hue saare answers safe hain. Neeche tap karke result save kar lo."
-           : "Notification ya app switch hone par bhi tumhara koi answer delete nahi hua. 1 click me exact wahin se aage continue karo!"
-       }
-     </p>
-     <div class="btn-row" style="margin-top:0;">
-       <button type="button" class="btn btn-success btn-full" onclick="cbtResumeFromShieldModal('${snap.kind}')">
-         ${isExpired ? "✅ Saved Answers Submit & Result Dekho" : "▶ Wahin Se Resume Karo"}
-       </button>
-       <button type="button" class="btn btn-outline btn-sm btn-full" onclick="cbtDiscardShieldModal('${snap.kind}')">
-         🗑️ Discard (Naya Shuru Karna Hai)
-       </button>
+
+       <div class="cbt-shield-card">
+         <div class="cbt-shield-card-top">
+           <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${esc(kindLabel)}</span>
+           <span class="cbt-shield-time-pill ${isExpired ? "is-expired" : ""}">⏱ ${esc(timeText)}</span>
+         </div>
+         <div class="cbt-shield-title">${esc(snap.title)}</div>
+         <div class="cbt-shield-prog-row">
+           <span>Progress: <b>${esc(ansText)}</b></span>
+           <b>${pct}%</b>
+         </div>
+         <div class="cbt-shield-prog-track">
+           <div class="cbt-shield-prog-fill" style="width:${Math.max(pct, solvedCnt > 0 ? 6 : 0)}%"></div>
+         </div>
+       </div>
+
+       <div class="cbt-shield-actions">
+         <button type="button" class="btn btn-success btn-full cbt-shield-resume-btn" onclick="cbtResumeFromShieldModal('${snap.kind}')">
+           ${isExpired ? "✅ Saved Answers Submit & Result Dekho" : "▶ Wahin Se Resume Karo"}
+         </button>
+         <button type="button" class="btn btn-outline btn-full cbt-shield-discard-btn" onclick="cbtDiscardShieldModal('${snap.kind}')">
+           🗑️ Discard & Naya Shuru Karo
+         </button>
+       </div>
      </div>`
   );
 }
