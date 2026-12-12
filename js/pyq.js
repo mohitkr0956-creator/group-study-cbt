@@ -201,38 +201,63 @@ function getDailyPracticeStats() {
 /* =========================================================
    CLOUD FETCH & SAVE LAYER
 ========================================================= */
+let pyqIndexLoadPromise = null;
+let pyqBankLoadPromises = {};
+
 async function loadPyqIndex(force = false) {
   if (!currentUser) return pyqIndexCache;
   if (!force && pyqIndexCache.uid === currentUser.id) return pyqIndexCache;
+  if (!force && pyqIndexLoadPromise) return pyqIndexLoadPromise;
 
-  try {
-    const [metaSnap, attSnap] = await Promise.all([
-      fs.collection("pyqMeta").orderBy("createdAt", "asc").get(),
-      fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").get()
-    ]);
+  const uidSnap = currentUser.id;
+  const req = (async () => {
+    try {
+      const [metaSnap, attSnap] = await Promise.all([
+        fs.collection("pyqMeta").orderBy("createdAt", "asc").get(),
+        fs.collection("personal").doc(uidSnap).collection("pyqAttempts").get()
+      ]);
 
-    const metas = metaSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    const attempts = {};
-    attSnap.forEach((d) => { attempts[d.id] = d.data(); });
+      const metas = metaSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const attempts = {};
+      attSnap.forEach((d) => { attempts[d.id] = d.data(); });
 
-    pyqIndexCache = { uid: currentUser.id, metas, attempts };
-    return pyqIndexCache;
-  } catch (err) {
-    console.error("PYQ index load error:", err);
-    return pyqIndexCache;
-  }
+      if (currentUser && currentUser.id === uidSnap) {
+        pyqIndexCache = { uid: uidSnap, metas, attempts };
+      }
+      return pyqIndexCache;
+    } catch (err) {
+      console.error("PYQ index load error:", err);
+      return pyqIndexCache;
+    } finally {
+      if (pyqIndexLoadPromise === req) pyqIndexLoadPromise = null;
+    }
+  })();
+
+  pyqIndexLoadPromise = req;
+  return req;
 }
 
 async function fetchPyqQuestions(pyqId, force = false) {
   if (!force && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
-  const doc = await fs.collection("pyqBank").doc(pyqId).get();
-  if (!doc.exists) {
-    pyqBankCache[pyqId] = [];
-    return [];
-  }
-  const qs = Array.isArray(doc.data().questions) ? doc.data().questions : [];
-  pyqBankCache[pyqId] = qs;
-  return qs;
+  if (!force && pyqBankLoadPromises[pyqId]) return pyqBankLoadPromises[pyqId];
+
+  const req = (async () => {
+    try {
+      const doc = await fs.collection("pyqBank").doc(pyqId).get();
+      if (!doc.exists) {
+        pyqBankCache[pyqId] = [];
+        return [];
+      }
+      const qs = Array.isArray(doc.data().questions) ? doc.data().questions : [];
+      pyqBankCache[pyqId] = qs;
+      return qs;
+    } finally {
+      delete pyqBankLoadPromises[pyqId];
+    }
+  })();
+
+  pyqBankLoadPromises[pyqId] = req;
+  return req;
 }
 
 function sanitizePyqQuestionForSave(q) {
@@ -429,12 +454,13 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
 
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
 
-  setLoading(true, "Loading PYQ Full Mocks...");
+  const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
+  if (needLoad) setLoading(true, "Loading PYQ Full Mocks...");
   try {
-    await loadPyqIndex(force);
+    if (needLoad) await loadPyqIndex(force);
     renderPyqFullMocksList();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
@@ -592,12 +618,13 @@ async function openPyqSubjectView(subjectKey, force = false) {
 
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
 
-  setLoading(true, `Loading ${subjectKey} PYQs...`);
+  const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
+  if (needLoad) setLoading(true, `Loading ${subjectKey} PYQs...`);
   try {
-    await loadPyqIndex(force);
+    if (needLoad) await loadPyqIndex(force);
     renderPyqSubjectChapterList();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
@@ -721,9 +748,13 @@ async function confirmDeletePyq(pyqId, type) {
    4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
 ========================================================= */
 async function startPyqExam(pyqId, opts = {}) {
-  setLoading(true, "Loading PYQ exam...");
+  const needLoad =
+    !currentUser ||
+    pyqIndexCache.uid !== currentUser.id ||
+    !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
+  if (needLoad) setLoading(true, "Loading PYQ exam...");
   try {
-    await loadPyqIndex(false);
+    if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
     const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
     const allQs = await fetchPyqQuestions(pyqId);
     if (!meta || !allQs.length) {
@@ -799,7 +830,7 @@ async function startPyqExam(pyqId, opts = {}) {
     console.error(err);
     showToast("PYQ exam load nahi ho paya.", "warn");
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
@@ -1121,7 +1152,7 @@ function switchPyqSection(secIdx) {
   pyqRun.activeSecIdx = secIdx;
   const savedIdx = pyqRun.secIndices[secIdx] || 0;
   pyqRun.qIdx = Math.max(0, Math.min(savedIdx, pyqRun.sections[secIdx].questions.length - 1));
-  window.scrollTo(0, 0);
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderPyqExamScreen();
 }
 
@@ -1168,7 +1199,7 @@ function pyqPrevQ() {
     pyqRun.activeSecIdx--;
     pyqRun.qIdx = pyqRun.sections[pyqRun.activeSecIdx].questions.length - 1;
   }
-  window.scrollTo(0, 0);
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderPyqExamScreen();
 }
 
@@ -1187,7 +1218,7 @@ function pyqNextQ() {
       pyqRun.screenMode = "summary";
     }
   }
-  window.scrollTo(0, 0);
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderPyqExamScreen();
 }
 
@@ -1291,7 +1322,7 @@ function jumpPyqQ(secIdx, qIdx) {
   pyqRun.secIndices[secIdx] = qIdx;
   pyqRun.screenMode = "runner";
   closePaletteDrawer();
-  window.scrollTo(0, 0);
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderPyqExamScreen();
 }
 
@@ -1481,18 +1512,22 @@ function renderPyqWrongRetrySummary(snap) {
 ========================================================= */
 async function openPyqReview(pyqId) {
   haptic(10);
-  setLoading(true, "Loading private analysis...");
+  const needLoad =
+    !currentUser ||
+    pyqIndexCache.uid !== currentUser.id ||
+    !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
+  if (needLoad) setLoading(true, "Loading private analysis...");
   try {
-    await loadPyqIndex(false);
+    if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
     await fetchPyqQuestions(pyqId);
     pyqViewActive = true;
     pyqReviewId = pyqId;
     pyqReviewSectionFilter = "all";
     pyqReviewStatusFilter = "all";
-    window.scrollTo(0, 0);
+    if ((window.scrollY || 0) > 8) window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqReviewScreen();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
@@ -1800,9 +1835,13 @@ function renderPyqReviewScreen() {
 ========================================================= */
 async function openPyqReadMode(pyqId) {
   haptic(10);
-  setLoading(true, "Loading Read Mode...");
+  const needLoad =
+    !currentUser ||
+    pyqIndexCache.uid !== currentUser.id ||
+    !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
+  if (needLoad) setLoading(true, "Loading Read Mode...");
   try {
-    await loadPyqIndex(false);
+    if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
     const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
     const qs = await fetchPyqQuestions(pyqId);
     if (!meta || !qs.length) {
@@ -1811,10 +1850,10 @@ async function openPyqReadMode(pyqId) {
     }
     pyqViewActive = true;
     pyqReadState = { meta, questions: qs, showAnswers: true, secFilter: "all" };
-    window.scrollTo(0, 0);
+    if ((window.scrollY || 0) > 8) window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqReadMode();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
