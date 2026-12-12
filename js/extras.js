@@ -174,6 +174,7 @@ function cbtExHandleExamKeydown(ev) {
     const k = ev.key;
     if (k === "ArrowRight") { ev.preventDefault(); cbtUvNext(); return; }
     if (k === "ArrowLeft") { ev.preventDefault(); cbtUvPrev(); return; }
+    if (k === "s" || k === "S") { ev.preventDefault(); cbtUvToggleCurrentStar(); return; }
     if (cbtUvState.mode === "practice") {
       const uvOptMap = { "1": "A", a: "A", A: "A", "2": "B", b: "B", B: "B", "3": "C", c: "C", C: "C", "4": "D", d: "D", D: "D" };
       const pickedOpt = uvOptMap[k];
@@ -216,6 +217,7 @@ function cbtExHandleExamKeydown(ev) {
     if (ctx.kind === "live" && typeof toggleMarkReview === "function") toggleMarkReview(ctx.qId);
     else if (ctx.kind === "pyq" && typeof togglePyqMark === "function") togglePyqMark(ctx.qId);
     else if (ctx.kind === "pq" && typeof togglePqMark === "function") togglePqMark(ctx.qId);
+    else if (ctx.kind === "blitz" && cbtBlitzRun) cbtBlitzToggleStar(cbtBlitzRun.qIdx);
     return;
   }
 
@@ -727,7 +729,7 @@ function cbtCollectLocalBlitzPool() {
   if (!currentUser) return [];
   const seen = new Set();
   const pool = [];
-  const pushQ = (q, tag, qKey, chapKey, isExamWrong) => {
+  const pushQ = (q, tag, qKey, chapKey, isExamWrong, starKey, examMarked) => {
     if (!q || !q.text || !q.options || !["A", "B", "C", "D"].includes(q.correct)) return;
     const sig = String(q.text).trim().toLowerCase().slice(0, 90);
     if (!sig || seen.has(sig)) return;
@@ -735,6 +737,8 @@ function cbtCollectLocalBlitzPool() {
     pool.push({
       id: q.id || uid("bz"),
       qKey: qKey || `bz_${sig.slice(0, 32)}`,
+      starKey: starKey || qKey || "",
+      examMarked: Boolean(examMarked),
       chapKey: chapKey || "mix",
       isExamWrong: Boolean(isExamWrong),
       text: q.text,
@@ -760,11 +764,13 @@ function cbtCollectLocalBlitzPool() {
         ? `🎯 ${attDoc.examType || (meta && meta.examType) || "Full Mock"}`
         : `📚 ${attDoc.subject || (meta && meta.subject) || "PYQ"}`;
       const ansMap = (attDoc.lastAttempt && attDoc.lastAttempt.answers) || {};
+      const markedMap = (attDoc.lastAttempt && attDoc.lastAttempt.marked) || {};
       const chapKey = `pyq_${attDoc.pyqId}`;
       qs.forEach((q) => {
         const ch = ansMap[q.id];
         const isWrong = Boolean(ch && ch !== q.correct);
-        pushQ(q, lbl, `pyq_${attDoc.pyqId}_${q.id}`, chapKey, isWrong);
+        const sk = `pyq_${attDoc.pyqId}_${q.id}`;
+        pushQ(q, lbl, sk, chapKey, isWrong, sk, Boolean(markedMap[q.id]));
       });
     });
   }
@@ -776,6 +782,7 @@ function cbtCollectLocalBlitzPool() {
       if (!hasSubmittedStatus(sub.id, currentUser.id)) return;
       const att = typeof getAttempt === "function" ? getAttempt(sub.id, currentUser.id) : null;
       const ansMap = (att && att.answers) || {};
+      const markedMap = (att && att.marked) || {};
       const sets = getEligibleSetsForUser(sub.id, currentUser.id);
       const chapKey = `grp_${sub.id}`;
       sets.forEach(({ set }) => {
@@ -783,7 +790,7 @@ function cbtCollectLocalBlitzPool() {
         set.questions.forEach((q) => {
           const ch = ansMap[q.id];
           const isWrong = Boolean(ch && ch !== q.correct);
-          pushQ(q, `👥 ${sub.title}`, `grp_${sub.id}_${q.id}`, chapKey, isWrong);
+          pushQ(q, `👥 ${sub.title}`, `grp_${sub.id}_${q.id}`, chapKey, isWrong, `${sub.id}_${q.id}`, Boolean(markedMap[q.id]));
         });
       });
     });
@@ -1098,7 +1105,23 @@ function cbtBlitzNext() {
   }
 }
 
+function cbtBlitzToggleStar(qIdx, btnEl = null) {
+  if (!cbtBlitzActive || !cbtBlitzRun || !cbtBlitzRun.questions[qIdx]) return;
+  const q = cbtBlitzRun.questions[qIdx];
+  if (!q.starKey || typeof cbtToggleQuestionStar !== "function") return;
+  const nextVal = cbtToggleQuestionStar(q.starKey, q.examMarked);
+  const targetBtn = btnEl || document.getElementById(`cbt-blitz-star-${qIdx}`);
+  if (targetBtn) {
+    targetBtn.classList.toggle("is-starred", nextVal);
+    targetBtn.textContent = nextVal ? "★" : "☆";
+  }
+  if (typeof showToast === "function") {
+    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+  }
+}
+
 function cbtExitDailyBlitz() {
+  if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   cbtStopBlitzMode();
   setExamChrome(false);
   switchTab(activeTab || "stats");
@@ -1189,11 +1212,17 @@ function cbtRenderBlitzScreen() {
             : st === "wrong"
             ? `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Wrong (${ch})</span>`
             : `<span class="badge badge-skip">Skipped</span>`;
+        const isStarRev = q.starKey && typeof cbtIsQuestionStarred === "function"
+          ? cbtIsQuestionStarred(q.starKey, q.examMarked)
+          : Boolean(q.examMarked);
         return `
           <div class="card" style="padding:13px;">
-            <div class="card-header" style="margin-bottom:6px;">
+            <div class="card-header" style="margin-bottom:6px;align-items:center;">
               <span class="q-num-badge">Q${idx + 1}</span>
-              ${badge}
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" id="cbt-blitz-star-${idx}" class="cbt-star-btn ${isStarRev ? "is-starred" : ""}" onclick="cbtBlitzToggleStar(${idx}, this)" aria-label="Star question">${isStarRev ? "★" : "☆"}</button>
+                ${badge}
+              </div>
             </div>
             <div class="q-text" style="font-size:14.5px;margin-bottom:8px;">${esc(q.text)}</div>
             <div class="vault-ans-box">
@@ -1272,8 +1301,8 @@ function cbtRenderBlitzScreen() {
       <div class="exam-body">
         <div class="card anim-in">
           <div class="q-topbar">
-            <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
               ${
                 q.blitzKind === "weak"
                   ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
@@ -1283,6 +1312,12 @@ function cbtRenderBlitzScreen() {
               }
               ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
             </div>
+            ${(() => {
+              const isSt = q.starKey && typeof cbtIsQuestionStarred === "function"
+                ? cbtIsQuestionStarred(q.starKey, q.examMarked)
+                : Boolean(q.examMarked);
+              return `<button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>`;
+            })()}
           </div>
           <div class="q-text">${esc(q.text)}</div>
           ${optsHtml}
@@ -1403,10 +1438,11 @@ function cbtExBindHooks() {
     window.closeModal.__cbtBlitzWrapped = true;
   }
 
-  // Stop Blitz & Direct Quick Practice cleanly on tab switch or global timer stop
+  // Stop Blitz, Direct Quick Practice & Universal Viewer cleanly on tab switch or global timer stop
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
     window.stopAllTimers = function (...args) {
+      const wasOverlayExam = cbtBlitzActive || cbtTbActive || cbtUvActive;
       cbtStopBlitzMode();
       cbtTbActive = false;
       if (cbtUvActive) {
@@ -1414,6 +1450,7 @@ function cbtExBindHooks() {
         cbtUvActive = false;
         cbtUvState = null;
       }
+      if (wasOverlayExam && typeof setExamChrome === "function") setExamChrome(false);
       return orig.apply(this, args);
     };
     window.stopAllTimers.__cbtExWrapped = true;
@@ -1432,28 +1469,7 @@ function cbtExBindHooks() {
     }
   });
 
-  // Bind Direct-Tap Quick Practice onto attempted PYQ Subject & Full Mock cards
-  if (typeof window.renderPyqSubjectChapterList === "function" && !window.renderPyqSubjectChapterList.__cbtTbWrapped) {
-    const orig = window.renderPyqSubjectChapterList;
-    window.renderPyqSubjectChapterList = function (...args) {
-      cbtTbActive = false;
-      const res = orig.apply(this, args);
-      cbtTbBindAttemptedPyqCards();
-      return res;
-    };
-    window.renderPyqSubjectChapterList.__cbtTbWrapped = true;
-  }
 
-  if (typeof window.renderPyqFullMocksList === "function" && !window.renderPyqFullMocksList.__cbtTbWrapped) {
-    const orig = window.renderPyqFullMocksList;
-    window.renderPyqFullMocksList = function (...args) {
-      cbtTbActive = false;
-      const res = orig.apply(this, args);
-      cbtTbBindAttemptedPyqCards();
-      return res;
-    };
-    window.renderPyqFullMocksList.__cbtTbWrapped = true;
-  }
 
   cbtExInitSmartSwipe();
 }
@@ -1709,6 +1725,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
       window.history.pushState({ cbtTbDirect: true, pyqId }, "", `#tb_${pyqId}`);
     } catch (_) {}
 
+    if (typeof setExamChrome === "function") setExamChrome(true);
     window.scrollTo({ top: 0, behavior: "instant" });
     cbtTbRenderDirectScreen();
   } catch (err) {
@@ -1724,6 +1741,7 @@ function cbtClosePyqDirectPractice(fromPopstate = false) {
   const backType = cbtTbState.backType;
   const backKey = cbtTbState.backKey;
   cbtTbActive = false;
+  if (typeof setExamChrome === "function") setExamChrome(false);
 
   if (!fromPopstate && window.history.state && window.history.state.cbtTbDirect) {
     try {
@@ -1806,6 +1824,8 @@ function cbtTbRenderDirectScreen() {
   const view = document.getElementById("main-view");
   if (!view) return;
 
+  if (typeof setExamChrome === "function") setExamChrome(true);
+
   const item = cbtTbState.items[cbtTbState.idx] || cbtTbState.items[0];
   const q = item.q;
   const total = cbtTbState.items.length;
@@ -1853,18 +1873,18 @@ function cbtTbRenderDirectScreen() {
       <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
       ${optsHtml}
       ${feedbackHtml}
-
-      <div class="btn-row cbt-tb-nav-row">
-        <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
-        <button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtTbNext()">Next &rarr;</button>
-      </div>
     </div>`;
 
-  // Fast incremental update if header + round strip are already mounted (ZERO strip jump/flash!)
+  const footerHtml = `
+    <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
+    <button type="button" class="btn btn-primary" ${isLast ? "disabled" : ""} onclick="cbtTbNext()">Next &rarr;</button>`;
+
   const existingStage = document.getElementById("cbt-tb-stage");
   const existingStrip = document.getElementById("cbt-tb-strip");
-  if (existingStage && existingStrip && existingStage.dataset.pyqId === cbtTbState.pyqId) {
+  const existingFooter = document.getElementById("cbt-tb-footer");
+  if (existingStage && existingStrip && existingFooter && existingStage.dataset.pyqId === cbtTbState.pyqId) {
     existingStage.innerHTML = cardHtml;
+    existingFooter.innerHTML = footerHtml;
     const countEl = document.getElementById("cbt-tb-top-count");
     if (countEl) countEl.textContent = `Q ${item.qNum}/${total}`;
     const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
@@ -1875,7 +1895,6 @@ function cbtTbRenderDirectScreen() {
     return;
   }
 
-  // Initial mount: Header + Round Strip + Clipped Card Stage
   const stripHtml = cbtTbState.items
     .map((it, i) => {
       const cls = it.origStatus === "right" ? "st-right" : it.origStatus === "wrong" ? "st-wrong" : "";
@@ -1885,17 +1904,28 @@ function cbtTbRenderDirectScreen() {
     .join("");
 
   view.innerHTML = `
-    <div class="cbt-tb-head">
-      <button type="button" class="btn btn-sm btn-outline" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
-      <div class="cbt-tb-title">
-        ${esc(cbtTbState.title)}
+    <div class="exam-header">
+      <div class="exam-head-left">
+        <button type="button" class="btn btn-sm btn-glass" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
+        <div class="exam-title-wrap">
+          <div class="exam-sub-name">${esc(cbtTbState.title)}</div>
+          <div class="exam-sub-meta">🎯 Quick Practice • Score Safe</div>
+        </div>
       </div>
-      <span id="cbt-tb-top-count" class="q-num-badge" style="flex-shrink:0;">Q ${item.qNum}/${total}</span>
+      <div class="exam-right-controls">
+        <span id="cbt-tb-top-count" class="timer-pill">Q ${item.qNum}/${total}</span>
+      </div>
     </div>
 
-    <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+    <div class="cbt-uv-strip-wrap">
+      <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+    </div>
 
-    <div id="cbt-tb-stage" class="cbt-card-stage" data-pyq-id="${esc(cbtTbState.pyqId)}">${cardHtml}</div>`;
+    <div class="exam-body">
+      <div id="cbt-tb-stage" class="cbt-card-stage" data-pyq-id="${esc(cbtTbState.pyqId)}">${cardHtml}</div>
+    </div>
+
+    <div id="cbt-tb-footer" class="exam-footer exam-footer-2">${footerHtml}</div>`;
 
   const tbStripEl = document.getElementById("cbt-tb-strip");
   cbtTbScrollChipIntoView(tbStripEl, false);
@@ -2031,7 +2061,7 @@ function cbtGetActiveSliderTarget() {
   if (typeof revQuizActive !== "undefined" && revQuizActive && typeof revQuizFinished !== "undefined" && !revQuizFinished && Array.isArray(revQuizItems) && revQuizItems.length) {
     const isFlash = typeof revFlashMode !== "undefined" && revFlashMode;
     return {
-      cardEl: mainView.querySelector(":scope > .card"),
+      cardEl: mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card"),
       canPrev: revQuizIdx > 0,
       canNext: revQuizIdx < revQuizItems.length - 1,
       goPrev: () => {
@@ -2231,9 +2261,10 @@ function cbtUvFlushCloudIfNeeded() {
       cbtUvState.streakCredited = true;
     }
   }
-  if (cbtUvState.leitnerTouched && typeof cbtCloudSyncFlushNow === "function") {
+  if ((cbtUvState.leitnerTouched || cbtUvState.starTouched) && typeof cbtCloudSyncFlushNow === "function") {
     cbtCloudSyncFlushNow();
     cbtUvState.leitnerTouched = false;
+    cbtUvState.starTouched = false;
   }
 }
 
@@ -2276,11 +2307,12 @@ function cbtOpenUniversalViewer(opts = {}) {
     preserveOrigChips: opts.preserveOrigChips !== false,
     showFinishSummary: Boolean(opts.showFinishSummary),
     items,
-    idx: 0,
+    idx: Math.max(0, Math.min(Number(opts.startIdx) || 0, items.length - 1)),
     localPicks: {},
     finished: false,
     streakCredited: false,
     leitnerTouched: false,
+    starTouched: false,
     onBack: typeof opts.onBack === "function" ? opts.onBack : null
   };
 
@@ -2299,6 +2331,7 @@ function cbtCloseUniversalViewer(fromPopstate = false) {
   cbtUvFlushCloudIfNeeded();
   cbtUvActive = false;
   cbtUvState = null;
+  if (typeof setExamChrome === "function") setExamChrome(false);
 
   if (!fromPopstate && window.history.state && window.history.state.cbtUvDirect) {
     try {
@@ -2393,6 +2426,27 @@ function cbtUvPickOption(uidKey, opt) {
   }
 }
 
+function cbtUvToggleCurrentStar(btnEl = null) {
+  if (!cbtUvActive || !cbtUvState || cbtUvState.finished) return;
+  const item = cbtUvState.items[cbtUvState.idx];
+  if (!item) return;
+  const starKey = item.starKey || item.uidKey;
+  if (!starKey || typeof cbtToggleQuestionStar !== "function") return;
+
+  const nextVal = cbtToggleQuestionStar(starKey, Boolean(item.examMarked));
+  item.isStar = nextVal;
+  cbtUvState.starTouched = true;
+
+  const btn = btnEl || document.getElementById("cbt-uv-star-btn");
+  if (btn) {
+    btn.classList.toggle("is-starred", nextVal);
+    btn.textContent = nextVal ? "★" : "☆";
+  }
+  if (typeof showToast === "function") {
+    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+  }
+}
+
 function cbtUvFinishPractice() {
   if (!cbtUvActive || !cbtUvState) return;
   cbtUvState.finished = true;
@@ -2443,8 +2497,9 @@ function cbtUvRenderScreen() {
   if (st.idx >= list.length) st.idx = list.length - 1;
   if (st.idx < 0) st.idx = 0;
 
-  // Practice Summary Screen (after Finish tap)
+  // Practice Summary Screen (after Finish tap -> restore normal app chrome)
   if (st.finished) {
+    if (typeof setExamChrome === "function") setExamChrome(false);
     let right = 0, wrong = 0;
     list.forEach((it) => {
       const ch = st.localPicks[it.uidKey];
@@ -2487,6 +2542,9 @@ function cbtUvRenderScreen() {
       </div>`;
     return;
   }
+
+  // Active 1-by-1 Question Screen -> Hide app topbar & bottom-nav, lock Prev/Next at bottom!
+  if (typeof setExamChrome === "function") setExamChrome(true);
 
   const item = list[st.idx];
   const q = item.q;
@@ -2559,8 +2617,14 @@ function cbtUvRenderScreen() {
 
   const nextBtnHtml =
     isLast && showTopFinish
-      ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
-      : `<button type="button" class="btn btn-sm btn-primary" style="flex:1;" ${isLast ? "disabled" : ""} onclick="cbtUvNext()">Next &rarr;</button>`;
+      ? `<button type="button" class="btn btn-success" onclick="cbtUvFinishPractice()">Finish ✓</button>`
+      : `<button type="button" class="btn btn-primary" ${isLast ? "disabled" : ""} onclick="cbtUvNext()">Next &rarr;</button>`;
+
+  const footerHtml = `
+    <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtUvPrev()">&larr; Prev</button>
+    ${nextBtnHtml}`;
+
+  const modeSubText = isPractice ? `🎯 Practice Mode • Q ${st.idx + 1}/${total}` : `👁 View Solutions • Q ${st.idx + 1}/${total}`;
 
   const cardHtml = `
     <div class="card cbt-tb-card cbt-uv-card">
@@ -2568,10 +2632,19 @@ function cbtUvRenderScreen() {
         <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
           <span class="q-num-badge">${cardBadgeText}</span>
           ${!isPractice && item.timeSec ? `<span class="q-meta-pill pill-my-time" style="padding:3px 8px;font-size:11px;">⏱ ${formatQTime(item.timeSec)}</span>` : ""}
-          ${item.isStar ? `<span class="badge" style="background:var(--purple-bg);color:var(--purple);">★</span>` : ""}
           ${item.q.topic ? `<span class="badge badge-completed">${esc(item.q.topic)}</span>` : ""}
         </div>
-        ${rightPillHtml}
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${(() => {
+            const sk = item.starKey || item.uidKey;
+            const isSt = sk && typeof cbtIsQuestionStarred === "function"
+              ? cbtIsQuestionStarred(sk, Boolean(item.examMarked))
+              : Boolean(item.isStar);
+            item.isStar = isSt;
+            return `<button type="button" id="cbt-uv-star-btn" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="cbtUvToggleCurrentStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>`;
+          })()}
+          ${rightPillHtml}
+        </div>
       </div>
 
       ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
@@ -2580,22 +2653,21 @@ function cbtUvRenderScreen() {
       ${optsHtml}
       ${skipNoteHtml}
       ${expHtml}
-
-      <div class="btn-row cbt-tb-nav-row">
-        <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtUvPrev()">&larr; Prev</button>
-        ${nextBtnHtml}
-      </div>
     </div>`;
 
   const shellSig = `${st.source}|${st.mode}|${st.title}|${total}`;
   const existingStage = document.getElementById("cbt-uv-stage");
   const existingStrip = document.getElementById("cbt-uv-strip");
+  const existingFooter = document.getElementById("cbt-uv-footer");
 
-  // Fast incremental update when header + round strip are already mounted (ZERO strip jump / ZERO nav flicker!)
-  if (existingStage && existingStrip && existingStage.dataset.shellSig === shellSig) {
+  // Fast incremental update when header + round strip + fixed footer are already mounted!
+  if (existingStage && existingStrip && existingFooter && existingStage.dataset.shellSig === shellSig) {
     existingStage.innerHTML = cardHtml;
+    existingFooter.innerHTML = footerHtml;
     const countEl = document.getElementById("cbt-uv-top-count");
     if (countEl) countEl.textContent = `Q ${st.idx + 1}/${total}`;
+    const subEl = document.getElementById("cbt-uv-sub-meta");
+    if (subEl) subEl.textContent = modeSubText;
     const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
     if (prevCur) prevCur.classList.remove("is-current");
     const nextCur = existingStrip.children[st.idx];
@@ -2611,7 +2683,7 @@ function cbtUvRenderScreen() {
     return;
   }
 
-  // Initial mount: Header + Round Strip + Clipped Card Stage
+  // Initial mount: Sticky Dark Header + Round Strip + Clipped Card Stage + Fixed Bottom Footer
   const stripHtml = list
     .map((it, i) => {
       let cls = "";
@@ -2628,19 +2700,32 @@ function cbtUvRenderScreen() {
     .join("");
 
   const topRightHtml = showTopFinish
-    ? `<button type="button" class="btn btn-sm btn-success" style="flex-shrink:0;" onclick="cbtUvFinishPractice()">Finish ✓</button>`
-    : `<span id="cbt-uv-top-count" class="q-num-badge" style="flex-shrink:0;">Q ${st.idx + 1}/${total}</span>`;
+    ? `<button type="button" class="btn btn-sm btn-success" onclick="cbtUvFinishPractice()">Finish ✓</button>`
+    : `<span id="cbt-uv-top-count" class="timer-pill">Q ${st.idx + 1}/${total}</span>`;
 
   view.innerHTML = `
-    <div class="cbt-tb-head">
-      <button type="button" class="btn btn-sm btn-outline" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
-      <div class="cbt-tb-title">${esc(st.title)}</div>
-      ${topRightHtml}
+    <div class="exam-header">
+      <div class="exam-head-left">
+        <button type="button" class="btn btn-sm btn-glass" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
+        <div class="exam-title-wrap">
+          <div class="exam-sub-name">${esc(st.title)}</div>
+          <div id="cbt-uv-sub-meta" class="exam-sub-meta">${modeSubText}</div>
+        </div>
+      </div>
+      <div class="exam-right-controls">
+        ${topRightHtml}
+      </div>
     </div>
 
-    <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+    <div class="cbt-uv-strip-wrap">
+      <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+    </div>
 
-    <div id="cbt-uv-stage" class="cbt-card-stage" data-shell-sig="${esc(shellSig)}">${cardHtml}</div>`;
+    <div class="exam-body">
+      <div id="cbt-uv-stage" class="cbt-card-stage" data-shell-sig="${esc(shellSig)}">${cardHtml}</div>
+    </div>
+
+    <div id="cbt-uv-footer" class="exam-footer exam-footer-2">${footerHtml}</div>`;
 
   const uvStripEl = document.getElementById("cbt-uv-strip");
   cbtTbScrollChipIntoView(uvStripEl, false);
