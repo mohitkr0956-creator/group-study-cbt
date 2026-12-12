@@ -1315,7 +1315,7 @@ function startRevisionQuiz() {
     isSkippedMode
   };
   haptic(15);
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
 }
 
@@ -1393,14 +1393,14 @@ function startTestReattemptPractice(subId) {
     backToSubId: subId
   };
   haptic(15);
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
 }
 
 function cbtRevQuizPrev() {
   if (!revQuizActive || revFlashMode || revQuizFinished || revQuizIdx <= 0) return;
   revQuizIdx--;
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
 }
 
@@ -1419,7 +1419,7 @@ function cbtFlashPrevCard() {
   if (!revQuizActive || !revFlashMode || revQuizFinished || revQuizIdx <= 0) return;
   revQuizIdx--;
   revFlashFlipped = false;
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderVaultFlashcardScreen();
 }
 
@@ -1665,7 +1665,7 @@ function startVaultFlashcards(retryItems = null) {
     cbtNavRecord({ type: "revQuiz" });
   }
   haptic(14);
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderVaultFlashcardScreen();
 }
 
@@ -2973,23 +2973,35 @@ function resetPersonalQuizzesCache() {
   pqReviewQuizId = null;
 }
 
+let pqLoadPromise = null;
+
 async function loadPersonalQuizzes(force = false) {
   if (!currentUser) return [];
   if (!force && pqCache.uid === currentUser.id) return pqCache.list;
-  try {
-    const snap = await fs
-      .collection("personal")
-      .doc(currentUser.id)
-      .collection("quizzes")
-      .orderBy("createdAt", "desc")
-      .get();
-    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    pqCache = { uid: currentUser.id, list };
-    return list;
-  } catch (err) {
-    console.error("Personal quiz load error:", err);
-    return pqCache.uid === currentUser.id ? pqCache.list : [];
-  }
+  if (!force && pqLoadPromise) return pqLoadPromise;
+  const uidSnap = currentUser.id;
+  const req = (async () => {
+    try {
+      const snap = await fs
+        .collection("personal")
+        .doc(uidSnap)
+        .collection("quizzes")
+        .orderBy("createdAt", "desc")
+        .get();
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (currentUser && currentUser.id === uidSnap) {
+        pqCache = { uid: uidSnap, list };
+      }
+      return list;
+    } catch (err) {
+      console.error("Personal quiz load error:", err);
+      return pqCache.uid === uidSnap ? pqCache.list : [];
+    } finally {
+      if (pqLoadPromise === req) pqLoadPromise = null;
+    }
+  })();
+  pqLoadPromise = req;
+  return req;
 }
 
 /* --- CREATE TAB LAUNCHER CARD (HAR MEMBER KO DIKHEGA) --- */
@@ -3533,9 +3545,10 @@ async function buildPersonalQuizFromBulk() {
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
 ========================================================= */
 async function startPersonalExam(quizId, isReattempt = false) {
-  setLoading(true, "Loading your private quiz...");
+  const needLoad = !currentUser || pqCache.uid !== currentUser.id;
+  if (needLoad) setLoading(true, "Loading your private quiz...");
   try {
-    const list = await loadPersonalQuizzes(false);
+    const list = needLoad ? await loadPersonalQuizzes(false) : pqCache.list;
     const quiz = list.find((q) => q.id === quizId);
     if (!quiz || !quiz.questions || !quiz.questions.length) {
       showToast("Quiz nahi mila.", "warn");
@@ -3568,7 +3581,7 @@ async function startPersonalExam(quizId, isReattempt = false) {
     renderPersonalExamScreen();
     startPersonalExamTimer();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
@@ -4016,12 +4029,13 @@ async function openPersonalHistoryView(force = false) {
   pqReviewQuizId = null;
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
 
-  setLoading(true, "Loading your private history...");
+  const needLoad = force || !currentUser || pqCache.uid !== currentUser.id;
+  if (needLoad) setLoading(true, "Loading your private history...");
   try {
-    await loadPersonalQuizzes(force);
+    if (needLoad) await loadPersonalQuizzes(force);
     renderPersonalHistoryList();
   } finally {
-    setLoading(false);
+    if (needLoad) setLoading(false);
   }
 }
 
