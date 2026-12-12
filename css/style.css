@@ -2860,3 +2860,57 @@ html[data-theme="dark"] .pyq-icon-btn.pyq-icon-del {
   background: rgba(244, 63, 94, 0.14);
   border-color: rgba(251, 113, 133, 0.4);
 }
+
+/* =========================================================
+   17. 60FPS MOBILE GPU SCROLL + MAKHAN SWIPE SURFACE TUNING
+========================================================= */
+.exam-protected,
+.exam-body,
+.cbt-card-stage {
+  touch-action: pan-y;
+}
+
+.cbt-qstrip-bar,
+.friend-strip,
+.quick-bar,
+.result-switcher,
+.stats-chart-wrap,
+.pyq-exam-chip-row {
+  touch-action: pan-x;
+}
+
+.cbt-slide-in-next {
+  animation: cbtSlideInNext 0.125s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  will-change: auto;
+}
+
+.cbt-slide-in-prev {
+  animation: cbtSlideInPrev 0.125s cubic-bezier(0.22, 1, 0.36, 1) both !important;
+  will-change: auto;
+}
+
+@media (max-width: 600px) {
+  /* Disable scroll-snap magnetic braking for silky inertial flick scrolling */
+  .cbt-qstrip-bar,
+  .friend-strip,
+  .result-switcher,
+  .stats-chart-wrap {
+    scroll-snap-type: none !important;
+  }
+
+  /* Remove heavy per-chip shadows on 50+ round number chips for locked 60fps strip scroll */
+  .cbt-qchip.st-right,
+  .cbt-qchip.st-wrong,
+  .cbt-qstrip-bar,
+  .folder-card,
+  .rank-row,
+  .breakdown-card,
+  .q-list-item {
+    box-shadow: none !important;
+  }
+
+  .bottom-nav {
+    will-change: auto;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+  }
+}
