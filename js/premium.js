@@ -495,7 +495,9 @@ function collectMyVaultAndStats() {
     sets.forEach(({ user: author, set }) => {
       set.questions.forEach((q) => {
         const chosen = att.answers ? att.answers[q.id] || null : null;
-        const isStarred = Boolean(markedMap[q.id]);
+        const grpKey = `${sub.id}_${q.id}`;
+        const examMarked = Boolean(markedMap[q.id]);
+        const isStarred = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(grpKey, examMarked) : examMarked;
         const isRight = Boolean(chosen && chosen === q.correct);
         const isWrong = Boolean(chosen && chosen !== q.correct);
         const isSkipped = !chosen;
@@ -507,7 +509,8 @@ function collectMyVaultAndStats() {
         }
 
         vaultItems.push({
-          uidKey: `${sub.id}_${q.id}`,
+          uidKey: grpKey,
+          examMarked,
           sourceType: "group",
           sourceBadge: single ? "👑 Admin" : "👥 Group",
           subId: sub.id,
@@ -577,7 +580,9 @@ function collectMyVaultAndStats() {
         let calcTime = 0;
         questions.forEach((q) => {
           const chosen = answersMap[q.id] || null;
-          const isStarred = Boolean(markedMap[q.id]);
+          const pyqKey = `pyq_${attDoc.pyqId}_${q.id}`;
+          const examMarked = Boolean(markedMap[q.id]);
+          const isStarred = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(pyqKey, examMarked) : examMarked;
           const isRight = Boolean(chosen && chosen === q.correct);
           const isWrong = Boolean(chosen && chosen !== q.correct);
           const isSkipped = !chosen;
@@ -589,7 +594,8 @@ function collectMyVaultAndStats() {
           }
 
           vaultItems.push({
-            uidKey: `pyq_${attDoc.pyqId}_${q.id}`,
+            uidKey: pyqKey,
+            examMarked,
             sourceType,
             sourceBadge: isFull ? "🎯 Full Mock" : "📚 PYQ",
             subId: namespacedSubId,
@@ -807,6 +813,8 @@ function openVaultQuickViewer(mode = "practice") {
     const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
     return {
       uidKey: item.uidKey,
+      starKey: item.uidKey,
+      examMarked: Boolean(item.examMarked),
       qNum: idx + 1,
       q: item.q,
       examChosen: item.chosen || null,
@@ -1320,6 +1328,8 @@ function startTestReattemptPractice(subId) {
     .filter((st) => st.subjectId === subId && st.status === "submitted" && st.count > 0)
     .map((st) => st.authorId);
 
+  const myAtt = currentUser ? getAttempt(subId, currentUser.id) : null;
+  const myMarkedMap = (myAtt && myAtt.marked) || {};
   const uvItems = [];
   let qNum = 0;
   submittedAuthors.forEach((aid) => {
@@ -1329,13 +1339,18 @@ function startTestReattemptPractice(subId) {
     const author = getUser(aid);
     setObj.questions.forEach((q) => {
       qNum++;
+      const sk = `${subId}_${q.id}`;
+      const exMk = Boolean(myMarkedMap[q.id]);
+      const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(sk, exMk) : exMk;
       uvItems.push({
         uidKey: `re_${subId}_${aid}_${q.id}`,
+        starKey: sk,
+        examMarked: exMk,
         qNum,
         q,
         examChosen: null,
         examStatus: "right",
-        isStar: false,
+        isStar: isSt,
         timeSec: 0,
         sourceLabel: !single ? `✍️ Set by <b>${esc(author.name.split(" ")[0])}</b>` : "",
         marksBadgeText: "🔄 Re-Attempt",
@@ -1424,6 +1439,7 @@ function exitRevisionQuiz() {
   revQuizActive = false;
   revFlashMode = false;
   revFlashFlipped = false;
+  if (typeof setExamChrome === "function") setExamChrome(false);
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   if (revQuizMeta && revQuizMeta.backToSubId) {
     openHistorySubject(revQuizMeta.backToSubId);
@@ -1451,6 +1467,7 @@ function renderRevisionQuiz() {
   const isHistoryPractice = Boolean(revQuizMeta && revQuizMeta.backToSubId);
 
   if (revQuizFinished) {
+    if (typeof setExamChrome === "function") setExamChrome(false);
     let right = 0, wrong = 0;
     revQuizItems.forEach((item) => {
       const ch = revQuizAnswers[item.uidKey];
@@ -1479,9 +1496,16 @@ function renderRevisionQuiz() {
     return;
   }
 
+  if (typeof setExamChrome === "function") setExamChrome(true);
+
   const item = revQuizItems[revQuizIdx];
+  const total = revQuizItems.length;
+  const pct = Math.round(((revQuizIdx + 1) / Math.max(1, total)) * 100);
   const chosen = revQuizAnswers[item.uidKey] || null;
   const lBadge = !isHistoryPractice ? cbtLeitnerFormatBadgeHtml(cbtLeitnerGetState(item.uidKey)) : "";
+  const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
+  const isFirst = revQuizIdx === 0;
+  const isLast = revQuizIdx >= total - 1;
 
   const optsHtml = ["A", "B", "C", "D"]
     .map((k) => {
@@ -1490,7 +1514,7 @@ function renderRevisionQuiz() {
         if (k === item.q.correct) cls += " opt-correct";
         else if (k === chosen && chosen !== item.q.correct) cls += " opt-wrong";
       }
-      return `<button class="${cls}" onclick="pickRevisionOpt('${item.uidKey}', '${k}')">
+      return `<button type="button" class="${cls}" onclick="pickRevisionOpt('${item.uidKey}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(item.q.options[k])}</span>
       </button>`;
@@ -1504,27 +1528,57 @@ function renderRevisionQuiz() {
       : "";
 
   view.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button class="btn btn-sm btn-outline" onclick="exitRevisionQuiz()">&larr; Exit Practice</button>
-      <div style="display:flex;align-items:center;gap:6px;">
-        ${lBadge}
-        <span class="q-num-badge">Q ${revQuizIdx + 1} / ${revQuizItems.length}</span>
+    <div class="exam-header">
+      <div class="exam-head-left">
+        <button type="button" class="btn btn-sm btn-glass" onclick="exitRevisionQuiz()">&larr; Exit</button>
+        <div class="exam-title-wrap">
+          <div class="exam-sub-name">${esc(revQuizMeta.title || "Revision Practice")}</div>
+          <div class="exam-sub-meta">🧠 Practice Mode • Q ${revQuizIdx + 1}/${total}</div>
+        </div>
+      </div>
+      <div class="exam-right-controls">
+        <button type="button" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="toggleRevQuizItemStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>
+        <button type="button" class="btn btn-sm btn-success" onclick="finishRevisionQuizNow()">Finish</button>
+      </div>
+    </div>
+    <div class="exam-progress-track">
+      <div class="exam-progress-fill" style="width:${pct}%"></div>
+    </div>
+
+    <div class="exam-body">
+      <div class="card">
+        <div class="card-header cbt-tb-card-head">
+          <span class="q-num-badge">Q ${revQuizIdx + 1} / ${total}</span>
+          ${lBadge}
+        </div>
+        <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
+        <div class="q-text">${esc(item.q.text)}</div>
+        ${optsHtml}
+        ${expHtml}
       </div>
     </div>
 
-    <div class="card anim-in">
-      <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b> • Practice Mode</div>
-      <div class="q-text">${esc(item.q.text)}</div>
-      ${optsHtml}
-      ${expHtml}
-      <div class="btn-row" style="margin-top:14px;">
-        <button class="btn btn-outline" ${revQuizIdx === 0 ? "disabled" : ""} onclick="revQuizIdx--; renderRevisionQuiz();">&larr; Prev</button>
-        <button class="btn btn-primary" style="flex:1;" onclick="${revQuizIdx < revQuizItems.length - 1 ? "revQuizIdx++; renderRevisionQuiz();" : "finishRevisionQuizNow();"}">
-          ${revQuizIdx < revQuizItems.length - 1 ? "Next Question &rarr;" : "Finish Practice ✓"}
-        </button>
-      </div>
+    <div class="exam-footer exam-footer-2">
+      <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtRevQuizPrev()">&larr; Prev</button>
+      <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtRevQuizNext()">
+        ${isLast ? "Finish Practice ✓" : "Next &rarr;"}
+      </button>
     </div>
   `;
+}
+
+function toggleRevQuizItemStar(btnEl) {
+  if (!revQuizActive || !revQuizItems[revQuizIdx]) return;
+  const item = revQuizItems[revQuizIdx];
+  const sk = item.starKey || item.uidKey;
+  if (!sk || typeof cbtToggleQuestionStar !== "function") return;
+  const nextVal = cbtToggleQuestionStar(sk, Boolean(item.examMarked));
+  item.isStarred = nextVal;
+  if (btnEl) {
+    btnEl.classList.toggle("is-starred", nextVal);
+    btnEl.textContent = nextVal ? "★" : "☆";
+  }
+  showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
 }
 
 function pickRevisionOpt(uidKey, opt) {
@@ -1667,6 +1721,7 @@ function renderVaultFlashcardScreen() {
   const view = document.getElementById("main-view");
 
   if (revQuizFinished) {
+    if (typeof setExamChrome === "function") setExamChrome(false);
     let yaad = 0, bhool = 0;
     revQuizItems.forEach((it) => {
       const r = revQuizAnswers[it.uidKey];
@@ -1696,11 +1751,17 @@ function renderVaultFlashcardScreen() {
     return;
   }
 
+  if (typeof setExamChrome === "function") setExamChrome(true);
+
   const item = revQuizItems[revQuizIdx];
   const total = revQuizItems.length;
   const pct = Math.round(((revQuizIdx + (revFlashFlipped ? 0.5 : 0)) / Math.max(1, total)) * 100);
   const lState = !revQuizMeta.isSkippedMode ? cbtLeitnerGetState(item.uidKey) : null;
   const lBadge = lState ? cbtLeitnerFormatBadgeHtml(lState) : "";
+  const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
+  const isFirst = revQuizIdx === 0;
+  const isLast = revQuizIdx >= total - 1;
+
   const lockHint =
     lState && !lState.isDue
       ? `<span class="muted" style="font-size:11px;">🔒 Practice Only (Box Lock Safe)</span>`
@@ -1727,30 +1788,39 @@ function renderVaultFlashcardScreen() {
        </div>`;
 
   view.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button type="button" class="btn btn-sm btn-outline" onclick="exitRevisionQuiz()">&larr; Exit</button>
-      <div style="display:flex;align-items:center;gap:6px;">
-        ${lBadge}
-        <span class="q-num-badge">⚡ ${revQuizIdx + 1} / ${total}</span>
+    <div class="exam-header">
+      <div class="exam-head-left">
+        <button type="button" class="btn btn-sm btn-glass" onclick="exitRevisionQuiz()">&larr; Exit</button>
+        <div class="exam-title-wrap">
+          <div class="exam-sub-name">⚡ Flashcards</div>
+          <div class="exam-sub-meta">Card ${revQuizIdx + 1} of ${total} • Active Recall</div>
+        </div>
+      </div>
+      <div class="exam-right-controls">
+        <button type="button" class="cbt-star-btn ${isSt ? "is-starred" : ""}" onclick="toggleRevQuizItemStar(this)" aria-label="Star question">${isSt ? "★" : "☆"}</button>
+        <button type="button" class="btn btn-sm btn-success" onclick="finishVaultFlashcards()">Finish</button>
+      </div>
+    </div>
+    <div class="exam-progress-track">
+      <div class="exam-progress-fill" style="width:${Math.max(4, pct)}%"></div>
+    </div>
+
+    <div class="exam-body">
+      <div class="card" style="padding:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${lBadge}${lockHint}</div>
+        </div>
+        <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" onclick="if(!revFlashFlipped) flipVaultFlashcard();">${esc(item.q.text)}</div>
+        ${faceHtml}
       </div>
     </div>
 
-    <div class="mastery-bar-track" style="height:6px;margin-bottom:12px;">
-      <div class="mastery-bar-fill" style="width:${Math.max(4, pct)}%;background:linear-gradient(90deg,#7c3aed,#4f46e5,#06b6d4);"></div>
-    </div>
-
-    <div class="card anim-in" style="padding:16px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-        <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
-        ${lockHint}
-      </div>
-      <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" onclick="if(!revFlashFlipped) flipVaultFlashcard();">${esc(item.q.text)}</div>
-      ${faceHtml}
-    </div>
-
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
-      <button type="button" class="btn btn-sm btn-outline" ${revQuizIdx === 0 ? "disabled" : ""} onclick="revQuizIdx--; revFlashFlipped=false; renderVaultFlashcardScreen();">&larr; Prev Card</button>
-      <button type="button" class="btn btn-sm btn-outline" onclick="finishVaultFlashcards()">Finish Early</button>
+    <div class="exam-footer exam-footer-2">
+      <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtFlashPrevCard()">&larr; Prev Card</button>
+      <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtFlashNextCard()">
+        ${isLast ? "Finish ✓" : "Next Card &rarr;"}
+      </button>
     </div>`;
 }
 
@@ -4074,13 +4144,18 @@ function openPersonalQuizViewer(quizId, mode = "solution", statusFilter = "all")
         : examStatus === "wrong"
         ? `Wrong (-${quiz.negMark})`
         : "Skipped (0)";
+    const pqKey = `pq_${quiz.id}_${q.id}`;
+    const pqExamMk = Boolean(markedMap[q.id]);
+    const pqIsStar = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(pqKey, pqExamMk) : pqExamMk;
     return {
-      uidKey: `pq_${quiz.id}_${q.id}`,
+      uidKey: pqKey,
+      starKey: pqKey,
+      examMarked: pqExamMk,
       qNum: idx + 1,
       q,
       examChosen: chosen,
       examStatus,
-      isStar: Boolean(markedMap[q.id]),
+      isStar: pqIsStar,
       timeSec: qTimes[q.id] || 0,
       sourceLabel: "",
       marksBadgeText,
@@ -4113,7 +4188,7 @@ function renderPersonalQuizReview() {
   const att = quiz.attempt;
   const r = att.result;
   const markedMap = att.marked || {};
-  const starCount = quiz.questions.filter((q) => markedMap[q.id]).length;
+  const starCount = quiz.questions.filter((q) => (typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(`pq_${quiz.id}_${q.id}`, markedMap[q.id]) : Boolean(markedMap[q.id]))).length;
   const accuracyPct = r.attempted > 0 ? Math.round((r.correct / r.attempted) * 100) : 0;
   const avgSec = r.totalQ > 0 && r.totalTimeSec ? Math.round(r.totalTimeSec / r.totalQ) : 0;
 
