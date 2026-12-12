@@ -2802,8 +2802,11 @@ function setHistoryStatusFilter(val) {
 function buildHistoryReviewViewerItems(sub, targetUser, attempt, mode = "solution", statusFilter = "all") {
   const single = isSingleTest(sub);
   const isPractice = mode === "practice";
+  const isOwnSheet = Boolean(currentUser && targetUser.id === currentUser.id);
   const sets = getEligibleSetsForUser(sub.id, targetUser.id);
   const markedMap = attempt.marked || {};
+  const myOwnAttempt = !isOwnSheet && currentUser ? getAttempt(sub.id, currentUser.id) : attempt;
+  const myOwnMarkedMap = (myOwnAttempt && myOwnAttempt.marked) || {};
   const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
   const allSubmittedUsers = db.users
     .map((u) => ({ user: u, att: getAttempt(sub.id, u.id) }))
@@ -2817,11 +2820,14 @@ function buildHistoryReviewViewerItems(sub, targetUser, attempt, mode = "solutio
     set.questions.forEach((q) => {
       runningNum++;
       const chosen = (attempt.answers && attempt.answers[q.id]) || null;
-      const isStar = Boolean(markedMap[q.id]);
+      const starKey = `${sub.id}_${q.id}`;
+      const myExamMarked = Boolean(myOwnMarkedMap[q.id]);
+      const myEffectiveStar = cbtIsQuestionStarred(starKey, myExamMarked);
+      const filterStar = isOwnSheet ? myEffectiveStar : Boolean(markedMap[q.id]);
       const examStatus = !chosen ? "skipped" : chosen === q.correct ? "right" : "wrong";
 
       if (statusFilter === "starred") {
-        if (!isStar) return;
+        if (!filterStar) return;
       } else if (statusFilter !== "all" && statusFilter !== examStatus) {
         return;
       }
@@ -2868,12 +2874,14 @@ function buildHistoryReviewViewerItems(sub, targetUser, attempt, mode = "solutio
 
       items.push({
         uidKey: `grp_${sub.id}_${author.id}_${q.id}`,
+        starKey,
+        examMarked: myExamMarked,
         qNum: runningNum,
         authorId: author.id,
         q,
         examChosen: chosen,
         examStatus,
-        isStar,
+        isStar: myEffectiveStar,
         timeSec: mySec,
         sourceLabel: isPractice && !single ? `✍️ Set by <b>${esc(author.name.split(" ")[0])}</b>` : "",
         metaHtml,
@@ -2896,7 +2904,7 @@ function openHistoryReviewViewer(mode = "solution", statusFilter = "all") {
   }
 
   const isOwnSheet = Boolean(currentUser && targetUser.id === currentUser.id);
-  const finalMode = "solution";
+  const finalMode = mode === "practice" && isOwnSheet ? "practice" : "solution";
   const finalFilter = statusFilter === "correct" ? "right" : (statusFilter || "all");
   const single = isSingleTest(sub);
 
@@ -3019,6 +3027,8 @@ function renderHistoryReview() {
   const sets = getEligibleSetsForUser(sub.id, targetUser.id);
   const markedMap = attempt.marked || {};
   const hasTimeData = Boolean(attempt.qTimes && Object.keys(attempt.qTimes).length > 0);
+  const checkQStar = (qId) => (isOwnSheet ? cbtIsQuestionStarred(`${sub.id}_${qId}`, markedMap[qId]) : Boolean(markedMap[qId]));
+
   let scopeStarred = 0;
   let scopeTimeSec = 0;
   let scopeTimeCount = 0;
@@ -3026,7 +3036,7 @@ function renderHistoryReview() {
   sets.forEach(({ user: author, set }) => {
     if (!single && historyAuthorFilter !== "all" && historyAuthorFilter !== author.id) return;
     set.questions.forEach((q) => {
-      if (markedMap[q.id]) scopeStarred++;
+      if (checkQStar(q.id)) scopeStarred++;
       if (hasTimeData) {
         scopeTimeSec += attempt.qTimes[q.id] || 0;
         scopeTimeCount++;
@@ -3040,7 +3050,7 @@ function renderHistoryReview() {
          .map((b) => {
            const isSelected = historyAuthorFilter === b.authorId;
            const authorSet = db.sets[`${sub.id}_${b.authorId}`];
-           const bStarred = authorSet ? authorSet.questions.filter((q) => markedMap[q.id]).length : 0;
+           const bStarred = authorSet ? authorSet.questions.filter((q) => checkQStar(q.id)).length : 0;
            return `
            <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
              <div>
@@ -3070,9 +3080,19 @@ function renderHistoryReview() {
       ? ` • ⏱ ${formatQTime(scopeTimeSec)}`
       : "";
 
-  const solOwnerSub = isOwnSheet
-    ? "1-by-1 Answer Key, Group Avg & Short Line"
-    : `${esc(targetUser.name.split(" ")[0])} ka 1-by-1 Answer Sheet & Group Avg`;
+  const solActionsHtml = isOwnSheet
+    ? `<div class="sol-launch-actions-2">
+         <button type="button" class="btn btn-sm btn-primary" onclick="event.stopPropagation(); openHistoryReviewViewer('solution', 'all')">
+           👁 View Solutions
+         </button>
+         <button type="button" class="btn btn-sm btn-purple" onclick="event.stopPropagation(); openHistoryReviewViewer('practice', 'all')">
+           🎯 Practice
+         </button>
+       </div>`
+    : `<div class="sol-launch-footer">
+         <span class="sol-launch-sub">${esc(targetUser.name.split(" ")[0])} ka 1-by-1 Answer Sheet & Group Avg</span>
+         <span class="sol-launch-cta">👁 View Solutions &rarr;</span>
+       </div>`;
 
   const solutionsCardHtml = `
     <div class="section-title"><span>Answer Key & Solutions</span></div>
@@ -3094,10 +3114,7 @@ function renderHistoryReview() {
           </div>
         </div>
       </div>
-      <div class="sol-launch-footer">
-        <span class="sol-launch-sub">${solOwnerSub}</span>
-        <span class="sol-launch-cta">👁 View Solutions &rarr;</span>
-      </div>
+      ${solActionsHtml}
     </div>`;
 
   document.getElementById("main-view").innerHTML = `
@@ -4992,6 +5009,7 @@ let cbtCloudSync = {
   saveTimer: null,
   data: {
     leitner: {},
+    stars: {},
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
@@ -5003,6 +5021,7 @@ let cbtCloudSync = {
 function cbtCloudSyncDefaultData() {
   return {
     leitner: {},
+    stars: {},
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
@@ -5025,6 +5044,7 @@ function cbtCloudSyncGet() {
 function cbtCloudSyncTrimData(d) {
   if (!d || typeof d !== "object") return cbtCloudSyncDefaultData();
   if (!d.leitner || typeof d.leitner !== "object") d.leitner = {};
+  if (!d.stars || typeof d.stars !== "object") d.stars = {};
   if (!d.daily || typeof d.daily !== "object") d.daily = {};
   if (!d.blitz || typeof d.blitz !== "object") d.blitz = { sessionNo: 0, history: {}, chapCounts: {} };
   if (!d.blitz.history || typeof d.blitz.history !== "object") d.blitz.history = {};
@@ -5189,6 +5209,7 @@ async function cbtCloudSyncLoad(force = false) {
       if (snap.exists) {
         const raw = snap.data() || {};
         if (raw.leitner && typeof raw.leitner === "object") base.leitner = { ...raw.leitner };
+        if (raw.stars && typeof raw.stars === "object") base.stars = { ...raw.stars };
         if (raw.daily && typeof raw.daily === "object") base.daily = { ...raw.daily };
         if (raw.blitz && typeof raw.blitz === "object") {
           base.blitz = {
@@ -5266,6 +5287,7 @@ function cbtCloudSyncSave(partial, immediate = false) {
   const cur = cbtCloudSyncGet();
   if (partial && typeof partial === "object") {
     if (partial.leitner !== undefined) cur.leitner = partial.leitner;
+    if (partial.stars !== undefined) cur.stars = partial.stars;
     if (partial.daily !== undefined) cur.daily = partial.daily;
     if (partial.blitz !== undefined) cur.blitz = partial.blitz;
     if (partial.theme !== undefined) cur.theme = partial.theme === "dark" ? "dark" : "light";
@@ -5304,3 +5326,27 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", () => {
   if (cbtCloudSync.dirty) cbtCloudSyncFlushNow();
 });
+function cbtIsQuestionStarred(starKey, examMarked = false) {
+  if (!starKey || !currentUser) return Boolean(examMarked);
+  const syncData = cbtCloudSyncGet();
+  const stars = syncData && syncData.stars && typeof syncData.stars === "object" ? syncData.stars : null;
+  if (stars && Object.prototype.hasOwnProperty.call(stars, starKey)) {
+    return Boolean(stars[starKey]);
+  }
+  return Boolean(examMarked);
+}
+
+function cbtToggleQuestionStar(starKey, examMarked = false) {
+  if (!starKey || !currentUser) return false;
+  const syncData = cbtCloudSyncGet();
+  const stars = { ...((syncData && syncData.stars) || {}) };
+  const nextVal = !cbtIsQuestionStarred(starKey, examMarked);
+  if (nextVal === Boolean(examMarked)) {
+    delete stars[starKey];
+  } else {
+    stars[starKey] = nextVal;
+  }
+  cbtCloudSyncSave({ stars }, false);
+  if (typeof haptic === "function") haptic(12);
+  return nextVal;
+}
