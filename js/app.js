@@ -305,28 +305,38 @@ async function loadMembersOnly() {
   db.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+let cbtCoreLoadPromise = null;
+let cbtLastCoreLoadMs = 0;
+
 async function loadCoreData() {
-  const [memSnap, subSnap, stSnap, attStSnap] = await Promise.all([
-    fs.collection("members").orderBy("createdAt", "asc").get(),
-    fs.collection("subjects").orderBy("createdAt", "asc").get(),
-    fs.collection("setStatus").get(),
-    fs.collection("attemptStatus").get()
-  ]);
+  if (cbtCoreLoadPromise) return cbtCoreLoadPromise;
+  cbtCoreLoadPromise = (async () => {
+    const [memSnap, subSnap, stSnap, attStSnap] = await Promise.all([
+      fs.collection("members").orderBy("createdAt", "asc").get(),
+      fs.collection("subjects").orderBy("createdAt", "asc").get(),
+      fs.collection("setStatus").get(),
+      fs.collection("attemptStatus").get()
+    ]);
 
-  db.users = memSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  db.subjects = subSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    db.users = memSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    db.subjects = subSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-  db.setStatuses = {};
-  stSnap.forEach((d) => { db.setStatuses[d.id] = d.data(); });
+    db.setStatuses = {};
+    stSnap.forEach((d) => { db.setStatuses[d.id] = d.data(); });
 
-  db.attemptStatuses = {};
-  attStSnap.forEach((d) => { db.attemptStatuses[d.id] = d.data(); });
+    db.attemptStatuses = {};
+    attStSnap.forEach((d) => { db.attemptStatuses[d.id] = d.data(); });
 
-  if (currentUser) {
-    const fresh = db.users.find((u) => u.id === currentUser.id);
-    if (fresh) currentUser = fresh;
-  }
-  saveCoreCache();
+    if (currentUser) {
+      const fresh = db.users.find((u) => u.id === currentUser.id);
+      if (fresh) currentUser = fresh;
+    }
+    cbtLastCoreLoadMs = Date.now();
+    saveCoreCache();
+  })().finally(() => {
+    cbtCoreLoadPromise = null;
+  });
+  return cbtCoreLoadPromise;
 }
 
 async function fetchMySet(subId) {
@@ -457,19 +467,39 @@ function clearSavedRoute() {
 ========================================================= */
 let isAuthBusy = false;
 
+let cbtCoreCacheTimer = null;
+
 function getCoreSig() {
-  return JSON.stringify([db.users, db.subjects, db.setStatuses, db.attemptStatuses]);
+  const uSig = db.users.map((u) => `${u.id}:${u.name}:${u.role}`).join("|");
+  const sSig = db.subjects.map((s) => `${s.id}:${s.status}:${s.title}:${s.startTimeMs || 0}`).join("|");
+  const stKeys = Object.keys(db.setStatuses);
+  let stSum = 0;
+  for (let i = 0; i < stKeys.length; i++) {
+    const v = db.setStatuses[stKeys[i]];
+    if (v) stSum += (v.count || 0) + (v.status === "submitted" ? 1000 : 0) + ((v.updatedAt || 0) % 100000);
+  }
+  const attKeys = Object.keys(db.attemptStatuses);
+  let attSub = 0;
+  for (let i = 0; i < attKeys.length; i++) {
+    const v = db.attemptStatuses[attKeys[i]];
+    if (v && v.submitted) attSub++;
+  }
+  return `${uSig}#${sSig}#${stKeys.length}:${stSum}#${attKeys.length}:${attSub}`;
 }
 
 function saveCoreCache() {
-  try {
-    localStorage.setItem("cbt_core_cache", JSON.stringify({
-      users: db.users,
-      subjects: db.subjects,
-      setStatuses: db.setStatuses,
-      attemptStatuses: db.attemptStatuses
-    }));
-  } catch (_) {}
+  if (cbtCoreCacheTimer) clearTimeout(cbtCoreCacheTimer);
+  cbtCoreCacheTimer = setTimeout(() => {
+    cbtCoreCacheTimer = null;
+    try {
+      localStorage.setItem("cbt_core_cache", JSON.stringify({
+        users: db.users,
+        subjects: db.subjects,
+        setStatuses: db.setStatuses,
+        attemptStatuses: db.attemptStatuses
+      }));
+    } catch (_) {}
+  }, 1500);
 }
 
 function loadCoreCache() {
@@ -647,6 +677,15 @@ async function enterAppScreen(fromCache = false) {
     }
     setLoading(false);
     await restoreSavedRoute();
+    // Silent background RAM pre-warm from Firestore (zero localStorage bloat!)
+    if (typeof loadPyqIndex === "function" && currentUser) {
+      const uidSnap = currentUser.id;
+      setTimeout(() => {
+        if (currentUser && currentUser.id === uidSnap && !examSubjectId) {
+          loadPyqIndex(false).catch(() => {});
+        }
+      }, 350);
+    }
 
     if (fromCache) {
       const oldSig = getCoreSig();
@@ -801,7 +840,11 @@ async function switchTab(tab) {
   if (tab === "history") renderHistoryTab();
   if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
 
-  // Peeche silently server se fresh data sync karo
+  // Realtime onSnapshot live hone par har tab switch par 4 collections dobara download mat karo!
+  const isLiveSynced = typeof cbtLiveReady !== "undefined" && cbtLiveReady && typeof cbtLiveUid !== "undefined" && currentUser && cbtLiveUid === currentUser.id;
+  if (isLiveSynced && Date.now() - cbtLastCoreLoadMs < 300000) {
+    return;
+  }
   const oldSig = getCoreSig();
   try {
     await loadCoreData();
@@ -1882,7 +1925,6 @@ function renderExamScreen() {
   const sub = db.subjects.find((s) => s.id === examSubjectId);
   const attempt = getAttempt(examSubjectId, currentUser.id);
   if (!sub || !attempt) return switchTab("live");
-  saveRoute({ view: "exam", tab: "live", subId: examSubjectId, authorId: examAuthorId, qIndex: examQIndex });
 
   if (examScreenMode === "summary") {
     if (activeQuestionId) scheduleAttemptCloudSave(examSubjectId);
@@ -2668,9 +2710,19 @@ async function openHistorySubject(subId) {
   historyInspectUserId = null;
   saveRoute({ view: "historySubject", tab: "history", subId });
 
+  const isLiveSynced = typeof cbtLiveReady !== "undefined" && cbtLiveReady && currentUser && cbtLiveUid === currentUser.id;
+  const subUsers = Object.values(db.attemptStatuses).filter((st) => st.subjectId === subId && st.submitted).map((st) => st.userId);
+  const allAttsWarm = sub && sub.status === "completed" && subUsers.length > 0 && subUsers.every((u) => Boolean(db.attempts[`${subId}_${u}`]));
+
+  if (allAttsWarm && isLiveSynced) {
+    renderHistoryLeaderboard(true);
+    fetchHistorySubjectData(subId).catch(() => {});
+    return;
+  }
+
   setLoading(true, "Loading ranking...");
   try {
-    await loadCoreData();
+    if (!isLiveSynced) await loadCoreData();
     const unlocked = await fetchHistorySubjectData(subId);
     renderHistoryLeaderboard(unlocked);
   } catch (err) {
@@ -3267,12 +3319,14 @@ function cbtGetTrueElapsedSec(clockKey, runObj) {
     cbtAnchorExamClock(clockKey, runObj);
   }
   const monoElapsed = (runObj._baseElapsed || 0) + Math.floor((performance.now() - runObj._monoStart) / 1000);
-  const prevMax = Math.max(runObj._maxElapsed || 0, cbtReadClockHighWater(clockKey, runObj.startedAt));
+  const prevMax = runObj._maxElapsed || 0;
   const trueElapsed = Math.max(0, wallElapsed, monoElapsed, prevMax);
 
-  if (trueElapsed > (runObj._maxElapsed || 0)) {
+  if (trueElapsed > prevMax) {
     runObj._maxElapsed = trueElapsed;
-    if (trueElapsed % 3 === 0 || trueElapsed - prevMax >= 3) {
+    const lastW = runObj._lastHwWrite || 0;
+    if (trueElapsed - lastW >= 10) {
+      runObj._lastHwWrite = trueElapsed;
       cbtWriteClockHighWater(clockKey, runObj.startedAt, trueElapsed);
     }
   }
@@ -3405,19 +3459,18 @@ function cbtGetScrollY() {
 
 function cbtRestoreScroll(y = 0) {
   const targetY = Math.max(0, Math.round(Number(y) || 0));
+  if (targetY === 0 && cbtGetScrollY() <= 4) return;
   const apply = () => {
     try {
       window.scrollTo({ top: targetY, left: 0, behavior: "instant" });
     } catch (_) {
       window.scrollTo(0, targetY);
     }
-    document.documentElement.scrollTop = targetY;
-    document.body.scrollTop = targetY;
   };
   apply();
-  requestAnimationFrame(apply);
   if (targetY > 0) {
-    setTimeout(apply, 60);
+    requestAnimationFrame(apply);
+    setTimeout(apply, 50);
   }
 }
 
@@ -4364,10 +4417,11 @@ if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "f
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !currentUser) return;
   const now = Date.now();
-  if (now - cbtLastFocusSyncMs < 30000) return;
+  if (now - cbtLastFocusSyncMs < 300000) return;
   cbtLastFocusSyncMs = now;
-  if (typeof pyqIndexCache !== "undefined" && !pyqViewActive) {
-    pyqIndexCache.uid = "";
+  // Silent background refresh without wiping RAM cache (0 spinner flash!)
+  if (typeof loadPyqIndex === "function" && !pyqViewActive && !examSubjectId) {
+    loadPyqIndex(true).catch(() => {});
   }
 });
 
@@ -4954,31 +5008,54 @@ function cbtBindExamShieldWrappers() {
   }
 }
 
+let cbtShieldDirty = false;
+let cbtShieldClickTimer = null;
+
+function cbtIsAnyExamRunning() {
+  return Boolean(
+    examSubjectId ||
+    (typeof pyqRun !== "undefined" && pyqRun) ||
+    (typeof pqRun !== "undefined" && pqRun)
+  );
+}
+
 function initExamShieldEngine() {
   cbtBindExamShieldWrappers();
   if (cbtShieldInitDone) return;
   cbtShieldInitDone = true;
 
+  // Zero work outside active exams! Inside exam, debounce shield save cleanly.
   document.addEventListener("click", () => {
-    setTimeout(() => cbtSaveExamShieldNow(false), 40);
+    if (!cbtIsAnyExamRunning()) return;
+    cbtShieldDirty = true;
+    if (cbtShieldClickTimer) clearTimeout(cbtShieldClickTimer);
+    cbtShieldClickTimer = setTimeout(() => {
+      cbtShieldClickTimer = null;
+      if (cbtIsAnyExamRunning() && cbtShieldDirty) {
+        cbtShieldDirty = false;
+        cbtSaveExamShieldNow(false);
+      }
+    }, 350);
   }, { passive: true, capture: true });
 
+  const flushIfExam = () => {
+    if (!cbtIsAnyExamRunning()) return;
+    cbtShieldDirty = false;
+    cbtSaveExamShieldNow(true);
+  };
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cbtSaveExamShieldNow(true);
+    if (document.hidden) flushIfExam();
   });
-  window.addEventListener("pagehide", () => cbtSaveExamShieldNow(true));
-  window.addEventListener("beforeunload", () => cbtSaveExamShieldNow(true));
-  window.addEventListener("blur", () => cbtSaveExamShieldNow(true));
+  window.addEventListener("pagehide", flushIfExam);
+  window.addEventListener("beforeunload", flushIfExam);
+  window.addEventListener("blur", flushIfExam);
 
   setInterval(() => {
-    if (
-      examSubjectId ||
-      (typeof pyqRun !== "undefined" && pyqRun) ||
-      (typeof pqRun !== "undefined" && pqRun)
-    ) {
+    if (cbtIsAnyExamRunning()) {
+      cbtShieldDirty = false;
       cbtSaveExamShieldNow(false);
     }
-  }, 2000);
+  }, 6000);
 
   if (typeof auth !== "undefined" && auth && typeof auth.onAuthStateChanged === "function") {
     auth.onAuthStateChanged((fbUser) => {
