@@ -2928,7 +2928,8 @@ html[data-theme="dark"] .pyq-icon-btn.pyq-icon-del {
   overflow-x: hidden !important;
 }
 
-.cbt-swipe-ghost {
+.cbt-swipe-ghost,
+.cbt-swipe-neighbor {
   pointer-events: none !important;
   user-select: none !important;
   -webkit-user-select: none !important;
