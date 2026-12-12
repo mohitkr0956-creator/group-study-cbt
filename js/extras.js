@@ -1090,7 +1090,7 @@ function cbtBlitzClearAnswer(qId) {
 function cbtBlitzPrev() {
   if (!cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.qIdx <= 0) return;
   cbtBlitzRun.qIdx--;
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   cbtRenderBlitzScreen();
 }
 
@@ -1282,6 +1282,51 @@ function cbtRenderBlitzScreen() {
     )
     .join("");
 
+  const isStBlitz = q.starKey && typeof cbtIsQuestionStarred === "function"
+    ? cbtIsQuestionStarred(q.starKey, q.examMarked)
+    : Boolean(q.examMarked);
+
+  const blitzCardHtml = `
+    <div class="card">
+      <div class="q-topbar">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+          <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
+          ${
+            q.blitzKind === "weak"
+              ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
+              : q.blitzKind === "repeat"
+              ? `<span class="badge cbt-blitz-badge-repeat">🔁 Repeat</span>`
+              : `<span class="badge cbt-blitz-badge-new">🆕 New</span>`
+          }
+          ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
+        </div>
+        <button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star Lagao"}</button>
+      </div>
+      <div class="q-text">${esc(q.text)}</div>
+      ${optsHtml}
+    </div>`;
+
+  const blitzFooterHtml = `
+    <button type="button" class="btn btn-sm btn-outline" onclick="cbtBlitzClearAnswer('${q.id}')">Clear</button>
+    <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtBlitzPrev()">&larr; Prev</button>
+    <div class="exam-footer-right">
+      <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="cbtBlitzNext()">
+        ${isLast ? "Finish Blitz ✓" : "Save & Next &rarr;"}
+      </button>
+    </div>`;
+
+  const existingStage = document.getElementById("cbt-blitz-stage");
+  const existingFooter = document.getElementById("cbt-blitz-footer");
+  if (existingStage && existingFooter) {
+    existingStage.innerHTML = blitzCardHtml;
+    existingFooter.innerHTML = blitzFooterHtml;
+    const fill = view.querySelector(".exam-progress-fill");
+    if (fill) fill.style.width = `${pct}%`;
+    const metaEl = view.querySelector(".exam-sub-meta");
+    if (metaEl) metaEl.textContent = `6 Min Sprint • ${done}/${total} Solved`;
+    return;
+  }
+
   view.innerHTML = `
     <div class="exam-protected">
       <div class="exam-header">
@@ -1300,40 +1345,10 @@ function cbtRenderBlitzScreen() {
       </div>
 
       <div class="exam-body">
-        <div class="card anim-in">
-          <div class="q-topbar">
-            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-              <span class="q-num-badge">Q ${cbtBlitzRun.qIdx + 1} of ${total}</span>
-              ${
-                q.blitzKind === "weak"
-                  ? `<span class="badge cbt-blitz-badge-weak">🔥 Weak</span>`
-                  : q.blitzKind === "repeat"
-                  ? `<span class="badge cbt-blitz-badge-repeat">🔁 Repeat</span>`
-                  : `<span class="badge cbt-blitz-badge-new">🆕 New</span>`
-              }
-              ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
-            </div>
-            ${(() => {
-              const isSt = q.starKey && typeof cbtIsQuestionStarred === "function"
-                ? cbtIsQuestionStarred(q.starKey, q.examMarked)
-                : Boolean(q.examMarked);
-              return `<button type="button" id="cbt-blitz-star-${cbtBlitzRun.qIdx}" data-full-label="1" class="mark-toggle ${isSt ? "active" : ""}" onclick="cbtBlitzToggleStar(${cbtBlitzRun.qIdx}, this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>`;
-            })()}
-          </div>
-          <div class="q-text">${esc(q.text)}</div>
-          ${optsHtml}
-        </div>
+        <div id="cbt-blitz-stage" class="cbt-card-stage">${blitzCardHtml}</div>
       </div>
 
-      <div class="exam-footer">
-        <button type="button" class="btn btn-sm btn-outline" onclick="cbtBlitzClearAnswer('${q.id}')">Clear</button>
-        <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtBlitzPrev()">&larr; Prev</button>
-        <div class="exam-footer-right">
-          <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="cbtBlitzNext()">
-            ${isLast ? "Finish Blitz ✓" : "Save & Next &rarr;"}
-          </button>
-        </div>
-      </div>
+      <div id="cbt-blitz-footer" class="exam-footer">${blitzFooterHtml}</div>
     </div>`;
 }
 
@@ -1569,16 +1584,19 @@ let cbtTbState = {
 
 function cbtTbScrollChipIntoView(barEl, smooth = false) {
   if (!barEl) return;
-  const activeChip = barEl.querySelector(".cbt-qchip.is-current");
-  if (!activeChip) return;
-  const targetLeft = Math.max(0, activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2);
-  if (smooth && typeof barEl.scrollTo === "function") {
-    try {
-      barEl.scrollTo({ left: targetLeft, behavior: "smooth" });
-      return;
-    } catch (_) {}
-  }
-  barEl.scrollLeft = targetLeft;
+  requestAnimationFrame(() => {
+    const activeChip = barEl.querySelector(".cbt-qchip.is-current");
+    if (!activeChip) return;
+    const targetLeft = Math.max(0, activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2);
+    if (Math.abs(barEl.scrollLeft - targetLeft) < 6) return;
+    if (smooth && typeof barEl.scrollTo === "function") {
+      try {
+        barEl.scrollTo({ left: targetLeft, behavior: "smooth" });
+        return;
+      } catch (_) {}
+    }
+    barEl.scrollLeft = targetLeft;
+  });
 }
 
 let cbtDeskDragState = { el: null, startX: 0, startScroll: 0, didDrag: false, globalBound: false };
@@ -1782,14 +1800,14 @@ function cbtTbJumpTo(idx) {
 function cbtTbPrev() {
   if (!cbtTbActive || cbtTbState.idx <= 0) return;
   cbtTbState.idx--;
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   cbtTbRenderDirectScreen();
 }
 
 function cbtTbNext() {
   if (!cbtTbActive || cbtTbState.idx >= cbtTbState.items.length - 1) return;
   cbtTbState.idx++;
-  window.scrollTo({ top: 0, behavior: "instant" });
+  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   cbtTbRenderDirectScreen();
 }
 
@@ -1992,7 +2010,7 @@ function cbtGetActiveSliderTarget() {
   if (cbtBlitzActive && cbtBlitzRun && !cbtBlitzRun.finished) {
     const total = cbtBlitzRun.questions.length;
     return {
-      cardEl: mainView.querySelector(".exam-body > .card"),
+      cardEl: mainView.querySelector("#cbt-blitz-stage > .card") || mainView.querySelector(".exam-body > .card"),
       canPrev: cbtBlitzRun.qIdx > 0,
       canNext: cbtBlitzRun.qIdx < total - 1,
       goPrev: () => cbtBlitzPrev(),
@@ -2114,7 +2132,7 @@ function cbtRunSmoothSlideTransition(target, direction) {
   if (!mainView) return;
 
   cbtSwipeAnimating = true;
-  cbtSwipeSuppressClickUntil = Date.now() + 260;
+  cbtSwipeSuppressClickUntil = Date.now() + 180;
   if (typeof haptic === "function") haptic(8);
 
   const goFn = direction === "next" ? target.goNext : target.goPrev;
@@ -2122,16 +2140,43 @@ function cbtRunSmoothSlideTransition(target, direction) {
 
   try {
     goFn();
-    const newCard = mainView.querySelector(".cbt-card-stage > .card") || mainView.querySelector(".exam-body > .card") || mainView.querySelector(".cbt-uv-card") || mainView.querySelector(":scope > .card");
+    const newCard =
+      mainView.querySelector(".cbt-card-stage > .card") ||
+      mainView.querySelector(".exam-body > .card") ||
+      mainView.querySelector(".cbt-uv-card") ||
+      mainView.querySelector(":scope > .card");
     if (newCard) {
       newCard.classList.remove("anim-in", "cbt-slide-in-next", "cbt-slide-in-prev");
       newCard.classList.add(enterCls);
       setTimeout(() => {
         if (newCard) newCard.classList.remove(enterCls);
-      }, 170);
+      }, 140);
     }
   } finally {
-    setTimeout(() => { cbtSwipeAnimating = false; }, 120);
+    setTimeout(() => { cbtSwipeAnimating = false; }, 75);
+  }
+}
+
+let cbtSwipeDragRaf = 0;
+
+function cbtResetCardDrag(cardEl, animateBack = true) {
+  if (cbtSwipeDragRaf) {
+    cancelAnimationFrame(cbtSwipeDragRaf);
+    cbtSwipeDragRaf = 0;
+  }
+  if (!cardEl) return;
+  if (animateBack && cardEl.style.transform) {
+    cardEl.style.transition = "transform 0.14s cubic-bezier(0.22, 1, 0.36, 1)";
+    cardEl.style.transform = "translate3d(0, 0, 0)";
+    setTimeout(() => {
+      if (cardEl) {
+        cardEl.style.transition = "";
+        cardEl.style.transform = "";
+      }
+    }, 150);
+  } else {
+    cardEl.style.transition = "";
+    cardEl.style.transform = "";
   }
 }
 
@@ -2187,7 +2232,7 @@ function cbtExInitSmartSwipe() {
     { passive: true }
   );
 
-  // 100% passive touchmove -> native 60fps GPU scrolling across the entire app!
+  // 100% passive touchmove (60fps native vertical scroll) + rAF tactile finger-follow on horizontal swipe!
   mainView.addEventListener(
     "touchmove",
     (ev) => {
@@ -2202,7 +2247,7 @@ function cbtExInitSmartSwipe() {
           cbtSwipeState.verticalLocked = true;
           return;
         }
-        if (absX > 10 && absX > absY * 1.15) {
+        if (absX > 8 && absX > absY * 1.05) {
           cbtSwipeState.horizontalLocked = true;
         } else {
           return;
@@ -2211,6 +2256,21 @@ function cbtExInitSmartSwipe() {
 
       cbtSwipeState.lastDx = dx;
       cbtSwipeState.lastDy = dy;
+
+      const card = cbtSwipeState.target && cbtSwipeState.target.cardEl;
+      if (card && !cbtSwipeDragRaf) {
+        cbtSwipeDragRaf = requestAnimationFrame(() => {
+          cbtSwipeDragRaf = 0;
+          if (!cbtSwipeState.active || !cbtSwipeState.horizontalLocked || !cbtSwipeState.target) return;
+          const t = cbtSwipeState.target;
+          const curDx = cbtSwipeState.lastDx;
+          const allowed = (curDx < 0 && t.canNext) || (curDx > 0 && t.canPrev);
+          const limit = allowed ? 32 : 10;
+          const damped = Math.max(-limit, Math.min(limit, curDx * (allowed ? 0.34 : 0.14)));
+          card.style.transition = "none";
+          card.style.transform = `translate3d(${damped.toFixed(1)}px, 0, 0)`;
+        });
+      }
     },
     { passive: true }
   );
@@ -2233,25 +2293,35 @@ function cbtExInitSmartSwipe() {
     cbtSwipeState.verticalLocked = false;
     cbtSwipeState.target = null;
 
-    if (cancelled || !t || cbtSwipeAnimating) return;
+    if (!t || cbtSwipeAnimating) {
+      if (t && t.cardEl) cbtResetCardDrag(t.cardEl, false);
+      return;
+    }
 
     const absX = Math.abs(dx);
     const absY = Math.abs(dy);
-    const isLightSwipe = absX >= 30 && absX > absY * 1.05 && dt < 900;
-    const isQuickFlick = absX >= 20 && absX > absY * 1.1 && dt < 260;
+    const isLightSwipe = absX >= 26 && absX > absY * 1.05 && dt < 900;
+    const isQuickFlick = absX >= 18 && absX > absY * 1.05 && dt < 260;
+    // Recover genuine horizontal swipe even if Android Chrome fired touchcancel mid-drag!
+    const isCancelledHoriz = cancelled && wasHoriz && absX >= 24 && absX > absY * 1.1;
 
-    if (isLightSwipe || isQuickFlick) {
+    if (isLightSwipe || isQuickFlick || isCancelledHoriz) {
       const isLeftSwipe = dx < 0;
       if (isLeftSwipe && t.canNext) {
+        cbtResetCardDrag(t.cardEl, false);
         cbtRunSmoothSlideTransition(t, "next");
         return;
       }
       if (!isLeftSwipe && t.canPrev) {
+        cbtResetCardDrag(t.cardEl, false);
         cbtRunSmoothSlideTransition(t, "prev");
         return;
       }
-    } else if (wasHoriz) {
-      cbtSwipeSuppressClickUntil = Date.now() + 200;
+    }
+
+    if (wasHoriz) {
+      cbtSwipeSuppressClickUntil = Date.now() + 160;
+      cbtResetCardDrag(t.cardEl, true);
     }
   };
 
