@@ -39,7 +39,7 @@
         </div>
         <div class="brand-pill" id="login-brand-pill">Cloud Sync • Private CBT</div>
         <h1>Gap-Shap Area</h1>
-        <p class="muted">Apna naam chuno aur 4-digit secret PIN daalo</p>
+        <p class="muted">Select your name and enter your 4-digit PIN</p>
 
         <form id="login-form">
           <div class="form-group">
@@ -57,27 +57,27 @@
           </button>
         </form>
         <div class="login-note">
-          Security On: Har dost ke draft questions aur answers safe rehte hain.
+          🔒 Privacy Protected: Every member's drafts and answers stay private and secure.
         </div>
       </div>
 
-      <!-- FIRST-TIME ADMIN SETUP CARD (Sirf bilkul naye database par dikhega) -->
+      <!-- FIRST-TIME ADMIN SETUP CARD (Shown only on a fresh database) -->
       <div id="setup-card" class="login-card hidden">
         <div class="brand-pill">First-Time Setup</div>
-        <h1>Admin Account Banao</h1>
-        <p class="muted" style="margin-bottom:14px;">Pehli baar setup ho raha hai. Apna Admin naam aur 4-digit secret PIN set karo, phir andar se baaki 5 doston ko add kar lena.</p>
+        <h1>Create Admin Account</h1>
+        <p class="muted" style="margin-bottom:14px;">First-time setup. Set your Admin name and 4-digit secret PIN — you can add group members anytime inside Friends.</p>
 
         <form id="setup-admin-form">
           <div class="form-group">
-            <label for="setup-name">Admin ka Naam</label>
-            <input type="text" id="setup-name" placeholder="Jaise: Kishan" required />
+            <label for="setup-name">Admin Name</label>
+            <input type="text" id="setup-name" placeholder="e.g., Kishan" required />
           </div>
           <div class="form-group">
             <label for="setup-pin">4-Digit Secret PIN</label>
-            <input type="password" id="setup-pin" maxlength="4" inputmode="numeric" placeholder="Jaise: 1234" required />
+            <input type="password" id="setup-pin" maxlength="4" inputmode="numeric" placeholder="e.g., 1234" required />
           </div>
           <p id="setup-error" class="error-text"></p>
-          <button type="submit" class="btn btn-success btn-lg btn-full">Admin Account Create Karo</button>
+          <button type="submit" class="btn btn-success btn-lg btn-full">Create Admin Account</button>
         </form>
       </div>
     </div>
@@ -125,7 +125,7 @@
         <span class="nav-icon">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
         </span>
-        <span>All Test</span>
+        <span>All Tests</span>
       </button>
       <button class="nav-item" data-tab="stats">
         <span class="nav-icon">
@@ -164,7 +164,7 @@
   <script src="js/ai-engine.js"></script>
   <script src="js/premium.js"></script>
   <script src="js/pyq.js"></script>
-  <script src="js/core-patches.js"></script>
+  <script src="js/core-patch.js"></script>
   <script src="js/phase2-patch.js"></script>
   <script src="js/extras.js"></script>
 </body>
