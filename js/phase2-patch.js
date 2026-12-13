@@ -62,7 +62,7 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
   const maxSafeBytes = 900 * 1024; // 900 KB safety ceiling (Firestore hard cap = 1 MiB / 1024 KiB)
   if (estBytes > maxSafeBytes) {
     const estKb = Math.round(estBytes / 1024);
-    const msg = `⚠️ "${metaObj.title || "PYQ"}" ka size ~${estKb} KB hai (900 KB safe limit se zyada!). Auto-Split (50-50 Parts) ON karo ya is set ko 2 chhote parts me baant kar upload karo.`;
+    const msg = `⚠️ "${metaObj.title || "PYQ"}" is ~${estKb} KB (above the 900 KB safe limit!). Turn ON Auto-Split (50-Q parts) or split this set into 2 smaller uploads.`;
     showToast(msg, "warn");
     throw new Error(msg);
   }
@@ -94,7 +94,7 @@ window.buildPyqBlindVerifyPrompts = function (lang) {
   const sysPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert solving MCQs BLIND from scratch (no answer key is given).
 ${langRule}
 TRUE BLIND AUDIT RULES:
-1. Solve EVERY question independently using verified NCERT, Lucent GK, and standard Indian exam facts.
+1. Solve EVERY question independently using verified NCERT, Standard GK, and official Indian exam facts.
 2. READ EVERY WORD carefully — especially negative words ("नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "सिवाय"), exact years, units, and qualifiers.
 3. Think step-by-step inside "analysis" (18–32 words) BEFORE choosing "status", "correct", and "confidence" (0–100).
 4. CHOOSE STATUS ACCURATELY:
@@ -104,9 +104,9 @@ TRUE BLIND AUDIT RULES:
    - "outdated": Time-sensitive current-affairs question without a specific year whose answer has definitely changed. Explain in "whyWrong".
    - "verify_web": Recent Current Affairs (2023–2026 appointments, awards, sports, indices, schemes, budgets) or a fact where live web verification is needed.
 5. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
-6. In "explanation", write a crisp 1–2 line student-friendly solution + 1 extra exam fact (20–38 words) without citing option letters like "Option B".
+6. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "Write crisp 2–3 bullet Exam Notes (35–48 words) in explanation without citing option letters."}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"analysis":"18-32 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":92,"whyWrong":"","explanation":"crisp 1-2 line real solution + extra fact"}]`;
+[{"idx":0,"analysis":"18-32 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":92,"whyWrong":"","explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   return { sysPrompt };
 };
@@ -122,7 +122,7 @@ window.buildPyqBlindVerifyUserPrompt = function (items) {
     .join("\n");
 
   return `Solve each MCQ independently from scratch (watch carefully for NOT / नहीं / गलत / असत्य).
-Write verified "analysis" first, then "status", "correct" ("A"|"B"|"C"|"D" or ""), "confidence" (0–100), "whyWrong" (empty if ok), and crisp 1–2 line "explanation".
+Write verified "analysis" first, then "status", "correct" ("A"|"B"|"C"|"D" or ""), "confidence" (0–100), "whyWrong" (empty if ok), and crisp 2–3 bullet Exam Notes ("• " separated by \\n, 35–48 words total) in "explanation".
 
 Questions:
 ${payloadText}`;
@@ -139,7 +139,7 @@ window.buildPyqStrictJudgePrompts = function (lang, suspects) {
   const hasWebTool = cbtP2IsPaidMode() || Boolean(aiLiveModelsCache && aiLiveModelsCache.searchFree && aiLiveModelsCache.searchFree.length);
   const searchDirective = hasWebTool
     ? "If the Google Search tool is available in this request, use it to fact-check recent Current Affairs (2023–2026), exact dates, awards, appointments, and tricky GK/Science facts before deciding."
-    : "You are judging offline from verified NCERT, Lucent GK, and official SSC/RRB exam standards (no live web tool). For post-March-2026 Current Affairs where you cannot be 100% certain, keep confidence < 90 so valid recent keys are not falsely overturned.";
+    : "You are judging from verified NCERT, Standard GK, and official SSC/RRB exam standards (no live web tool). For post-March-2026 Current Affairs where you cannot be 100% certain, keep confidence < 90 so valid recent keys are not falsely overturned.";
 
   const sysPrompt = `You are the FINAL Chief-Examiner Judge performing a 2ND-TIME DEEP RE-ANALYSIS ONLY on flagged questions where Blind Pass 1 disagreed with the Saved Answer Key or flagged an issue.
 ${langRule}
@@ -147,8 +147,8 @@ ${searchDirective}
 
 STRICT JUDGING RULES:
 1. Re-read the question word-by-word from scratch — check carefully for "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय".
-2. Verify against NCERT, Lucent GK, and official Indian exam answer-key standards inside "reasoning" BEFORE picking "verdict".
-3. ZERO-FALSE-ALARM PRINCIPLE: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set "confidence" (0–100). If NCERT/Lucent/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, choose "old_correct".
+2. Verify against NCERT, Standard GK, and official Indian exam answer-key standards inside "reasoning" BEFORE picking "verdict".
+3. ZERO-FALSE-ALARM PRINCIPLE: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set "confidence" (0–100). If NCERT/Standard GK/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, choose "old_correct".
 4. Choose ONE exact "verdict":
    - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write a crisp 1–2 line "explanation" proving Saved Key.
    - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write a crisp 1–2 line real solution in "explanation".
@@ -156,8 +156,9 @@ STRICT JUDGING RULES:
    - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
 5. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only.
+6. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "Write crisp 2–3 bullet Exam Notes (35–48 words) in explanation."}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"crisp 1-2 line real solution + extra fact"}]`;
+[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   const payloadText = suspects
     .map((s, i) => {
@@ -190,7 +191,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
@@ -204,7 +205,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   });
 
   if (!targetIndices.length) {
-    showToast("Sabhi questions me short line / explanation pehle se hai!", "success");
+    showToast("All questions already have exam notes!", "success");
     return;
   }
 
@@ -218,8 +219,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   const startedMs = Date.now();
   let statusText =
     mode === "exp_only"
-      ? "✨ Fast Lite (3.5-Flash-Lite) short lines bana raha hai..."
-      : "⏳ Pass 1/2: True Blind Audit shuru ho raha hai...";
+      ? "✨ Fast Lite (3.5-Flash-Lite) generating exam notes..."
+      : "⏳ Pass 1/2: Starting Blind Audit...";
   let lastUsedModel = "";
 
   if (statusEl) {
@@ -299,7 +300,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
       haptic(22);
       if (expBatchRes.failedItems && expBatchRes.failedItems.length > 0) {
-        showToast(`⚠️ ${expAddedTotal} Short Lines bani, par ${expBatchRes.failedItems.length} Qs limit par ruk gaye — dubara button dabao.`, "warn");
+        showToast(`⚠️ Generated ${expAddedTotal} exam notes; ${expBatchRes.failedItems.length} paused by rate limit — tap again to finish.`, "warn");
       } else {
         showToast(`✨ ${expAddedTotal} Short Lines ready (${totalSec}s via ${lastUsedModel || "3.5-Flash-Lite"})!`, "success");
       }
@@ -388,7 +389,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
     let sawWebGrounded = false;
 
     if (suspects.length > 0 && pyqStudio) {
-      statusText = `⏳ Pass 1 done (${suspects.length} flagged) • 3s me Pass 2 Judge shuru...`;
+      statusText = `⏳ Pass 1 done (${suspects.length} flagged) • Starting Pass 2 Judge in 3s...`;
       updateLiveBanner();
       await new Promise((r) => setTimeout(r, 3000));
 
@@ -475,7 +476,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           } catch (jErr) {
             console.warn("Studio Pass-2 Judge skipped batch:", jErr);
             studioPass2Skipped += jChunk.length;
-            showToast(`⚠️ Pass 2 limit par ruk gaya (${jChunk.length} Qs pending) — 20s baad retry karo.`, "warn");
+            showToast(`⚠️ Pass 2 paused by rate limit (${jChunk.length} Qs pending) — retry in 20s.`, "warn");
           }
         }
       });
@@ -483,19 +484,19 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     const stSkippedCount = (p1BatchRes && p1BatchRes.failedItems ? p1BatchRes.failedItems.length : 0) + studioPass2Skipped;
-    const modeTag = sawWebGrounded ? "🌐 Web" : "🧠 Offline AI";
+    const modeTag = sawWebGrounded ? "🌐 Web" : "🧠 AI Judge";
     haptic(22);
 
     if (stSkippedCount > 0) {
-      showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs check hue (${stSkippedCount} Qs limit par baki hain).`, "warn");
+      showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs verified (${stSkippedCount} remaining due to rate limit).`, "warn");
     } else if (confirmedIssues > 0) {
       showToast(
-        `🚨 ${modeTag}: ${confirmedIssues} Pakke Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
+        `🚨 ${modeTag}: ${confirmedIssues} Confirmed Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ ${modeTag}: Sabhi ${checkedTotal} Qs Sahi Hain!${clearedFalseAlarms ? ` (${clearedFalseAlarms} doubtful auto-verified)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Short Lines)` : ""} • ${totalSec}s`,
+        `✅ ${modeTag}: All ${checkedTotal} Qs Verified Correct!${clearedFalseAlarms ? ` (${clearedFalseAlarms} flagged cleared)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Exam Notes)` : ""} • ${totalSec}s`,
         "success"
       );
     }
@@ -503,12 +504,12 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   } catch (err) {
     console.error(err);
     if (checkedTotal > 0) {
-      showToast(`✓ ${checkedTotal} Qs check ho gaye! Bache hue par retry karo.`, "warn");
+      showToast(`✓ Checked ${checkedTotal} Qs! Tap retry for the remaining items.`, "warn");
       renderPyqUploadStudio();
     } else {
-      if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
+      if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI request failed.")}</div>`;
       if (btnAll) btnAll.disabled = false;
-      showToast(err.message || "Verification fail ho gaya.", "warn");
+      showToast(err.message || "Verification failed.", "warn");
     }
   } finally {
     clearInterval(liveClock);
@@ -525,13 +526,13 @@ window.runPyqBulkAuditScan = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle PYQ Studio → Photo / PDF AI me ⚙️ Gemini API Key save karo!", "warn");
+    showToast("Save your ⚙️ Gemini API Key in PYQ Studio → Photo / PDF AI first!", "warn");
     return;
   }
 
   const picked = st.chapters.filter((m) => st.selectedIds[m.id]);
   if (!picked.length) {
-    showToast("Kam se kam 1 chapter select karo!", "warn");
+    showToast("Select at least 1 chapter!", "warn");
     return;
   }
 
@@ -554,7 +555,7 @@ window.runPyqBulkAuditScan = async function () {
   renderPyqBulkAuditScreen();
 
   const startedMs = Date.now();
-  let statusText = "⏳ Chapters cloud se load ho rahe hain...";
+  let statusText = "⏳ Loading chapters from cloud...";
   let progressPct = 4;
 
   const updateBanner = () => {
@@ -593,7 +594,7 @@ window.runPyqBulkAuditScan = async function () {
     st.totalTargetQs = flatWork.length;
     if (!flatWork.length) {
       st.scannedDone = true;
-      showToast("Sabhi selected questions me short lines pehle se hain!", "success");
+      showToast("All selected questions already have exam notes!", "success");
       return;
     }
 
@@ -664,10 +665,10 @@ window.runPyqBulkAuditScan = async function () {
       }
       const totalExp = Object.values(st.expFilledByChapter).reduce((a, b) => a + b, 0);
       if (st.pendingPass1Work.length > 0) {
-        st.lastError = `Sirf ${st.scannedQsCount}/${st.totalTargetQs} Qs ki short line ban payi (${st.pendingPass1Work.length} Qs baki hain).`;
-        showToast(`⚠️ ${totalExp} Short Lines bani, ${st.pendingPass1Work.length} baki hain!`, "warn");
+        st.lastError = `Generated notes for ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining).`;
+        showToast(`⚠️ Generated ${totalExp} exam notes; ${st.pendingPass1Work.length} remaining!`, "warn");
       } else {
-        showToast(`✨ ${totalExp} Short Lines ready (${st.usedModel || "Lite"})! Neeche Cloud Save dabao.`, "success");
+        showToast(`✨ ${totalExp} exam notes ready (${st.usedModel || "Lite"})! Tap Cloud Save below.`, "success");
       }
       return;
     }
@@ -759,13 +760,13 @@ window.runPyqBulkAuditScan = async function () {
       st.pendingPass1Work.push(...blkP1Res.failedItems);
     }
     if (st.pendingPass1Work.length > 0) {
-      st.lastError = `Pass 1 me ${st.scannedQsCount}/${st.totalTargetQs} Qs check hue (${st.pendingPass1Work.length} Qs baki hain). Neeche 'Resume Remaining' dabao.`;
+      st.lastError = `Pass 1 checked ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining). Tap 'Resume Remaining' below.`;
     }
 
     // PASS 2: STRICT JUDGE ONLY ON FLAGGED QUESTIONS (8 Qs / batch)
     let sawWebGrounded = false;
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
-      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} flagged) • 3s me Pass 2 Judge shuru...`;
+      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} flagged) • Starting Pass 2 Judge in 3s...`;
       updateBanner();
       await new Promise((r) => setTimeout(r, 3000));
 
@@ -862,7 +863,7 @@ window.runPyqBulkAuditScan = async function () {
           } catch (jErr) {
             console.warn("Bulk Pass-2 Judge skipped batch:", jErr);
             st.pendingPass2Suspects.push(...jChunk);
-            st.lastError = "Pass 2 Judge API limit par ruk gaya: " + ((jErr && jErr.message) || "429") + " — neeche 'Retry Pass 2 Only' dabao.";
+            st.lastError = "Pass 2 Judge paused by rate limit: " + ((jErr && jErr.message) || "429") + " — tap 'Retry Pass 2 Only' below.";
           }
 
           progressPct = Math.min(99, 75 + Math.round((judgedSoFar / Math.max(1, pass1Suspects.length)) * 24));
@@ -874,29 +875,29 @@ window.runPyqBulkAuditScan = async function () {
     st.scannedDone = true;
     progressPct = 100;
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    const viaLbl = sawWebGrounded ? "🌐 Web" : "🧠 Offline AI";
+    const viaLbl = sawWebGrounded ? "🌐 Web" : "🧠 AI Judge";
     haptic(25);
 
     if (st.pendingPass2Suspects && st.pendingPass2Suspects.length > 0) {
-      showToast(`⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs baki hain (20s baad 'Retry Pass 2 Only' dabao).`, "warn");
+      showToast(`⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs remaining (tap 'Retry Pass 2 Only' in 20s).`, "warn");
     } else if (st.mismatches.length > 0) {
       showToast(
-        `🚨 ${viaLbl}: ${st.mismatches.length} Pakke Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
+        `🚨 ${viaLbl}: ${st.mismatches.length} Confirmed Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ ${viaLbl}: Sabhi ${st.scannedQsCount} Qs 100% Sahi Hain!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
+        `✅ ${viaLbl}: All ${st.scannedQsCount} Qs Verified 100% Correct!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "success"
       );
     }
   } catch (err) {
     console.error(err);
-    st.lastError = (err && err.message) || "AI Audit me network/limit issue aaya.";
+    st.lastError = (err && err.message) || "Network or rate-limit issue during AI Audit.";
     st.scannedDone = st.scannedQsCount > 0;
     showToast(
       st.mismatches.length > 0
-        ? `Audit ruk gaya par ab tak ${st.mismatches.length} verified issues safe hain.`
+        ? `Audit paused, but ${st.mismatches.length} verified issues are saved safely.`
         : st.lastError,
       "warn"
     );
@@ -917,7 +918,7 @@ window.resumePendingBulkPass1 = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili!", "warn");
+    showToast("No API key found!", "warn");
     return;
   }
 
@@ -979,9 +980,9 @@ window.resumePendingBulkPass1 = async function () {
         st.pendingPass1Work.push(...res.failedItems);
       }
       if (st.pendingPass1Work.length) {
-        st.lastError = `${st.pendingPass1Work.length} Qs abhi bhi baki hain.`;
+        st.lastError = `${st.pendingPass1Work.length} Qs are still remaining.`;
       } else {
-        showToast(`✅ Sabhi remaining Short Lines complete (${st.usedModel || "Lite"})!`, "success");
+        showToast(`✅ All remaining exam notes complete (${st.usedModel || "Lite"})!`, "success");
       }
       renderPyqBulkAuditScreen();
       return;
@@ -1055,7 +1056,7 @@ window.resumePendingBulkPass1 = async function () {
       st.pendingPass1Work.push(...p1Res.failedItems);
     }
     if (st.pendingPass1Work.length) {
-      st.lastError = `${st.pendingPass1Work.length} Qs abhi bhi limit se baki hain.`;
+      st.lastError = `${st.pendingPass1Work.length} Qs are still pending due to rate limits.`;
     }
     if (pass1Suspects.length > 0) {
       st.pendingPass2Suspects.push(...pass1Suspects);
@@ -1065,7 +1066,7 @@ window.resumePendingBulkPass1 = async function () {
     renderPyqBulkAuditScreen();
   } catch (err) {
     st.pendingPass1Work = workQueue;
-    st.lastError = (err && err.message) || "Resume fail hua.";
+    st.lastError = (err && err.message) || "Resume failed.";
     showToast(st.lastError, "warn");
     renderPyqBulkAuditScreen();
   } finally {
@@ -1081,7 +1082,7 @@ window.retryPendingBulkPass2 = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili!", "warn");
+    showToast("No API key found!", "warn");
     return;
   }
 
@@ -1162,19 +1163,19 @@ window.retryPendingBulkPass2 = async function () {
           });
         } catch (jErr) {
           st.pendingPass2Suspects.push(...jChunk);
-          st.lastError = "Pass 2 retry limit par ruk gaya: " + ((jErr && jErr.message) || "429");
+          st.lastError = "Pass 2 retry paused by rate limit: " + ((jErr && jErr.message) || "429");
         }
       }
     });
 
-    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 Offline Judge";
+    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 AI Judge";
     haptic(22);
     if (st.pendingPass2Suspects.length > 0) {
-      showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs abhi bhi pending hain — 20s baad retry karo.`, "warn");
+      showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs still pending — retry in 20s.`, "warn");
     } else if (st.mismatches.length > 0) {
-      showToast(`⚖️ ${viaLbl} (${st.usedModel || "AI"}): ${st.mismatches.length} Pakke Issues!`, "warn");
+      showToast(`⚖️ ${viaLbl} (${st.usedModel || "AI"}): ${st.mismatches.length} Confirmed Issues!`, "warn");
     } else {
-      showToast(`✅ ${viaLbl} (${st.usedModel || "AI"}): Sabhi Questions Sahi Hain!`, "success");
+      showToast(`✅ ${viaLbl} (${st.usedModel || "AI"}): All Questions Verified Correct!`, "success");
     }
     renderPyqBulkAuditScreen();
   } finally {
@@ -1190,12 +1191,12 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
   const q = pyqStudio.questions[qIdx];
-  setLoading(true, `🔎 Q#${qIdx + 1} Deep Verify ho raha hai...`);
+  setLoading(true, `🔎 Deep verifying Q#${qIdx + 1}...`);
   try {
     const sup = {
       qIdx,
@@ -1219,7 +1220,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
-    if (!jItem) throw new Error("Verify response khaali mila.");
+    if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
     const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
@@ -1227,7 +1228,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
     const webOk = cbtP2IsWebGrounded(jRes);
-    const viaTag = webOk ? "🌐 Google Verified" : "🧠 Offline AI Verified";
+    const viaTag = webOk ? "🌐 Google Verified" : "🧠 AI Knowledge Verified";
     const extraNote = webOk
       ? sources.length
         ? ` (${sources.length} sources)`
@@ -1240,34 +1241,34 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       q._aiVerified = true;
       if (jExp) q.explanation = jExp;
       haptic(18);
-      showToast(`${viaTag} (${jRes.usedModel || "AI"}): Q#${qIdx + 1} ka Saved Answer (${q.correct}) SAHI hai!${extraNote}`, "success");
+      showToast(`${viaTag} (${jRes.usedModel || "AI"}): Q#${qIdx + 1} Saved Answer (${q.correct}) is CORRECT!${extraNote}`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       q._aiMismatch = {
         issueType: verdict,
         aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
         aiExp: jExp,
-        issueNote: `${webOk ? "" : "[Offline AI] "}${jNote || jExp}`,
+        issueNote: `${webOk ? "" : "[AI Knowledge] "}${jNote || jExp}`,
         sources
       };
       q._aiVerified = false;
       haptic(20);
-      showToast(`${viaTag}: Q#${qIdx + 1} me issue mila (${verdict})!${extraNote}`, "warn");
+      showToast(`${viaTag}: Issue found in Q#${qIdx + 1} (${verdict})!${extraNote}`, "warn");
     } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
       q._aiMismatch = {
         issueType: "wrong_answer",
         aiCorrect: jAns,
         aiExp: jExp,
-        issueNote: `${webOk ? "" : "[Offline AI] "}${jNote}`,
+        issueNote: `${webOk ? "" : "[AI Knowledge] "}${jNote}`,
         sources
       };
       q._aiVerified = false;
       haptic(20);
-      showToast(`${viaTag}: Q#${qIdx + 1} ka sahi answer Option ${jAns} hai!${extraNote}`, "warn");
+      showToast(`${viaTag}: Correct answer for Q#${qIdx + 1} is Option ${jAns}!${extraNote}`, "warn");
     }
     savePyqStudioDraft(true);
     renderPyqUploadStudio();
   } catch (err) {
-    showToast(err.message || "Verify fail ho gaya.", "warn");
+    showToast(err.message || "Verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1283,11 +1284,11 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle PYQ Studio → Photo / PDF AI me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in PYQ Studio → Photo / PDF AI first!", "warn");
     return;
   }
 
-  setLoading(true, `🔎 Q${mm.qIndex + 1} Deep Verify ho raha hai...`);
+  setLoading(true, `🔎 Deep verifying Q${mm.qIndex + 1}...`);
   try {
     const sup = {
       text: mm.text,
@@ -1310,7 +1311,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
-    if (!jItem) throw new Error("Verify response khaali mila.");
+    if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
     const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
@@ -1318,7 +1319,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
     const webOk = cbtP2IsWebGrounded(jRes);
-    const viaTag = webOk ? "🌐 Google Verified" : "🧠 Offline AI Verified";
+    const viaTag = webOk ? "🌐 Google Verified" : "🧠 AI Knowledge Verified";
     const extraNote = webOk
       ? sources.length
         ? ` (${sources.length} proof links)`
@@ -1336,12 +1337,12 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       st.mismatches.splice(mmIdx, 1);
       st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
       haptic(18);
-      showToast(`${viaTag} (${jRes.usedModel || "AI"}): Q${mm.qIndex + 1} ka Purana Answer (${mm.oldCorrect}) SAHI tha — list se hata diya!${extraNote}`, "success");
+      showToast(`${viaTag} (${jRes.usedModel || "AI"}): Q${mm.qIndex + 1} Saved Answer (${mm.oldCorrect}) is CORRECT — cleared from list!${extraNote}`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       st.mismatches[mmIdx] = {
         ...mm,
         issueType: verdict,
-        issueNote: `${webOk ? "" : "[Offline AI] "}${jNote || jExp}`,
+        issueNote: `${webOk ? "" : "[AI Knowledge] "}${jNote || jExp}`,
         aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
         aiExp: jExp,
         sources,
@@ -1353,18 +1354,18 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       st.mismatches[mmIdx] = {
         ...mm,
         issueType: "wrong_answer",
-        issueNote: `${webOk ? "" : "[Offline AI] "}${jNote}`,
+        issueNote: `${webOk ? "" : "[AI Knowledge] "}${jNote}`,
         aiCorrect: jAns,
         aiExp: jExp || mm.aiExp,
         sources,
         chosenAction: "ai"
       };
       haptic(18);
-      showToast(`${viaTag}: Option ${jAns} sahi hai${extraNote}`, "success");
+      showToast(`${viaTag}: Option ${jAns} is correct${extraNote}`, "success");
     }
     renderPyqBulkAuditScreen();
   } catch (err) {
-    showToast(err.message || "Verify fail ho gaya.", "warn");
+    showToast(err.message || "Verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1429,7 +1430,7 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     .replace(/\u00a0/g, " ")
     .trim();
 
-  if (!cleaned) return { valid: [], errors: ["Pehle text paste karo."] };
+  if (!cleaned) return { valid: [], errors: ["Please paste question text first."] };
 
   const lines = cleaned.split("\n");
   const blocks = [];
@@ -1498,7 +1499,7 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     const optMarkers = cbtFindOrderedOptionMarkers(fullBody);
 
     if (!optMarkers) {
-      errors.push(`Block #${bIdx + 1}: 4 options (A-D ya अ-द / क-घ) clear nahi mile.`);
+      errors.push(`Block #${bIdx + 1}: Could not find all 4 options (A–D or अ–द / क–घ).`);
       return;
     }
 
@@ -1531,12 +1532,12 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     }
 
     if (!qTextRaw || !options.A || !options.B || !options.C || !options.D) {
-      errors.push(`Block #${bIdx + 1}: Question ya koi option khaali reh gaya.`);
+      errors.push(`Block #${bIdx + 1}: Question or one of the options is empty.`);
       return;
     }
 
     if (!["A", "B", "C", "D"].includes(correct)) {
-      errors.push(`Block #${bIdx + 1} ("${qTextRaw.slice(0, 28)}..."): 'Ans: A/B/C/D' ya 'उत्तर: अ-द' nahi mila.`);
+      errors.push(`Block #${bIdx + 1} ("${qTextRaw.slice(0, 28)}..."): Missing 'Ans: A/B/C/D' or 'उत्तर: अ-द'.`);
       return;
     }
 
@@ -1565,7 +1566,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
@@ -1586,7 +1587,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   });
 
   if (!suspects.length) {
-    showToast("Re-verify karne ke liye koi flagged question nahi hai.", "success");
+    showToast("No flagged questions left to re-verify.", "success");
     return;
   }
 
@@ -1658,13 +1659,13 @@ window.reverifyStudioFlaggedOnly = async function () {
       }
     });
 
-    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 Offline Judge";
+    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 AI Judge";
     haptic(20);
     savePyqStudioDraft(true);
-    showToast(`⚖️ ${viaLbl}: ${confirmed} Pakke Issues • ${cleared} False Alarms Clear!`, confirmed ? "warn" : "success");
+    showToast(`⚖️ ${viaLbl}: ${confirmed} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmed ? "warn" : "success");
     renderPyqUploadStudio();
   } catch (err) {
-    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+    showToast(err.message || "2nd-pass re-verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1677,7 +1678,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili! Neeche '📋 2nd-Pass Prompt (App)' se Gemini App me re-check kar lo.", "warn");
+    showToast("No API key found! Use '📋 2nd-Pass Prompt (App)' below to re-check in Gemini App.", "warn");
     return;
   }
 
@@ -1761,14 +1762,14 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
       }
     });
 
-    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 Offline Judge";
+    const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 AI Judge";
     st.mismatches = nextMismatches;
     st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
     haptic(22);
-    showToast(`⚖️ ${viaLbl}: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, nextMismatches.length ? "warn" : "success");
+    showToast(`⚖️ ${viaLbl}: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, nextMismatches.length ? "warn" : "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
-    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+    showToast(err.message || "2nd-pass re-verification failed.", "warn");
   } finally {
     setLoading(false);
   }
