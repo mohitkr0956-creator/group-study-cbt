@@ -3139,3 +3139,212 @@ html[data-theme="dark"] .cbt-shield-card {
 html[data-theme="dark"] .cbt-shield-prog-track {
   background: #273449;
 }
+
+/* =========================================================
+   19. REAL CBT EXAM QUESTION LAYOUT (STATEMENTS & MATCH TABLES)
+========================================================= */
+.cbt-q-line,
+.cbt-q-head,
+.cbt-q-tail,
+.cbt-match-table {
+  white-space: normal;
+}
+
+.cbt-q-line {
+  margin-bottom: 5px;
+  line-height: 1.5;
+}
+
+.cbt-q-line:last-child {
+  margin-bottom: 0;
+}
+
+.cbt-q-head {
+  margin-bottom: 7px;
+  line-height: 1.48;
+}
+
+.cbt-q-stmt {
+  padding-left: 2px;
+}
+
+.cbt-q-lbl {
+  color: var(--primary);
+  font-weight: 800;
+}
+
+.cbt-q-tail {
+  margin-top: 7px;
+  margin-bottom: 0;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.cbt-match-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 7px 0 8px;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: var(--surface-alt);
+}
+
+.cbt-match-table th {
+  width: 50%;
+  padding: 7px 10px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-bottom: 1.5px solid var(--border);
+}
+
+.cbt-match-table th:first-child,
+.cbt-match-table td:first-child {
+  border-right: 1px solid var(--border);
+}
+
+.cbt-match-table td {
+  width: 50%;
+  padding: 7px 10px;
+  vertical-align: top;
+  color: var(--navy);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  word-break: break-word;
+}
+
+.cbt-match-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.cbt-match-key {
+  color: var(--primary);
+  font-weight: 800;
+}
+
+@media (max-width: 600px) {
+  .cbt-q-line {
+    margin-bottom: 4.5px;
+    line-height: 1.48;
+  }
+  .cbt-match-table {
+    font-size: 12.8px;
+    margin: 6px 0 7px;
+  }
+  .cbt-match-table th,
+  .cbt-match-table td {
+    padding: 6px 8px;
+  }
+}
+
+html[data-theme="dark"] .cbt-q-lbl,
+html[data-theme="dark"] .cbt-match-key {
+  color: #a5b4fc;
+}
+
+html[data-theme="dark"] .cbt-match-table {
+  background: #172033;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .cbt-match-table th {
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+  border-color: #334155;
+}
+
+html[data-theme="dark"] .cbt-match-table td {
+  background: #111827;
+  color: #f1f5f9;
+  border-color: #2b374b;
+}
+
+/* =========================================================
+   20. SMART EXAM NOTES (2-3 CRISP BULLET POINTS)
+========================================================= */
+.cbt-exp-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #b45309;
+  margin-bottom: 4px;
+  line-height: 1.3;
+  white-space: normal;
+}
+
+.cbt-exp-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+  white-space: normal;
+}
+
+.cbt-exp-list li {
+  line-height: 1.44;
+  word-break: break-word;
+}
+
+.cbt-exp-list li::marker {
+  color: #d97706;
+  font-weight: 800;
+}
+
+.cbt-vault-exp-wrap {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(5, 150, 105, 0.28);
+  font-size: 12.8px;
+  line-height: 1.44;
+  white-space: normal;
+}
+
+.vault-ans-box .cbt-exp-title {
+  color: #047857;
+}
+
+.vault-ans-box .cbt-exp-list li::marker {
+  color: #059669;
+}
+
+@media (max-width: 600px) {
+  .cbt-exp-title {
+    font-size: 11.8px;
+    margin-bottom: 3px;
+  }
+  .cbt-exp-list {
+    padding-left: 15px;
+    gap: 3px;
+  }
+  .cbt-exp-list li {
+    font-size: 12.4px;
+    line-height: 1.42;
+  }
+}
+
+html[data-theme="dark"] .cbt-exp-title {
+  color: #fbbf24;
+}
+
+html[data-theme="dark"] .cbt-exp-list li::marker {
+  color: #f59e0b;
+}
+
+html[data-theme="dark"] .cbt-vault-exp-wrap {
+  border-top-color: rgba(52, 211, 153, 0.25);
+}
+
+html[data-theme="dark"] .vault-ans-box .cbt-exp-title {
+  color: #6ee7b7;
+}
+
+html[data-theme="dark"] .vault-ans-box .cbt-exp-list li::marker {
+  color: #34d399;
+}
