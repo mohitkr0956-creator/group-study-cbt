@@ -252,7 +252,7 @@ function cbtPatchOptionAndStarButtons(selectedOpt, isMarked) {
   const markBtn = document.querySelector("#main-view .mark-toggle");
   if (markBtn) {
     markBtn.classList.toggle("active", Boolean(isMarked));
-    markBtn.textContent = isMarked ? "★ Starred" : "☆ Star Lagao";
+    markBtn.textContent = isMarked ? "★ Starred" : "☆ Star";
   }
   return true;
 }
@@ -309,7 +309,7 @@ window.selectAnswer = function (qId, opt) {
   haptic(12);
   if (attempt.answers[qId] === opt) {
     delete attempt.answers[qId];
-    showToast("Answer blank kar diya");
+    showToast("Answer cleared");
   } else {
     attempt.answers[qId] = opt;
   }
@@ -325,7 +325,7 @@ window.clearAnswer = function (qId) {
     haptic(12);
     delete attempt.answers[qId];
     scheduleAttemptCloudSave(examSubjectId);
-    showToast("Answer clear ho gaya");
+    showToast("Answer cleared");
     if (!cbtPatchLiveExamDom(qId)) renderExamScreen();
   }
 };
@@ -337,10 +337,10 @@ window.toggleMarkReview = function (qId) {
   haptic(14);
   if (attempt.marked[qId]) {
     delete attempt.marked[qId];
-    showToast("Star hata diya");
+    showToast("☆ Star removed");
   } else {
     attempt.marked[qId] = true;
-    showToast("★ Star list me add ho gaya");
+    showToast("★ Added to Starred list");
   }
   scheduleAttemptCloudSave(examSubjectId);
   if (!cbtPatchLiveExamDom(qId)) renderExamScreen();
@@ -538,13 +538,13 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
 
     setExamChrome(false);
     haptic(25);
-    showToast(isAuto ? "Time up! Paper auto-submit ho gaya." : "Test cloud par submit ho gaya!", "success");
+    showToast(isAuto ? "Time up! Exam auto-submitted." : "Exam submitted successfully!", "success");
     await jumpToMyResult(subId);
   } catch (err) {
     console.error(err);
     attempt.submittedAt = null;
     attempt._submitting = false;
-    showToast("Submit fail ho gaya, internet check karke dobara try karo!", "warn");
+    showToast("Submission failed! Check your internet and try again.", "warn");
   } finally {
     setLoading(false);
   }
@@ -552,7 +552,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
 window.finalizeSubjectExam.__cbtShieldWrapped = true;
 
 window.deleteSubject = async function (subId) {
-  if (!confirm("Ye test aur iske saare questions permanently delete karne hain?")) return;
+  if (!confirm("Permanently delete this test and all its questions?")) return;
 
   setLoading(true, "Deleting test...");
   try {
@@ -582,11 +582,11 @@ window.deleteSubject = async function (subId) {
       delete db.attempts[k];
     });
     saveCoreCache();
-    showToast("Test delete ho gaya");
+    showToast("Test deleted");
     switchTab(activeTab);
   } catch (err) {
     console.error(err);
-    showToast("Delete fail ho gaya.", "warn");
+    showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -602,7 +602,7 @@ function cbtHandlePaidModeToggle(chkEl) {
   showToast(
     on
       ? "💎 Paid API Mode ON: Gemini 4 Neon/Carbon + Paid Search active!"
-      : "⚡ Free API Mode ON: Sirf Free-Tier models (Hydrogen / 3.8 Flash / 3.5 Lite) chalenge.",
+      : "⚡ Free API Mode ON: Only Free-Tier models (Hydrogen / 3.8 Flash / 3.5 Lite) will be used.",
     "success"
   );
 }
@@ -613,11 +613,11 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
   const rawKey = typeof getSharedAiKeyRaw === "function" ? await getSharedAiKeyRaw() : "";
   const apiKeys = typeof parseAiKeysList === "function" ? parseAiKeysList(rawKey) : [];
   if (!apiKeys.length) {
-    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Pehle kam se kam 1 Gemini API Key save karo!</div>`;
+    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Please save at least 1 Gemini API key first!</div>`;
     return;
   }
 
-  outEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;margin-top:6px;">🧪 ${apiKeys.length} Key(s) par live models check ho rahe hain...</div>`;
+  outEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;margin-top:6px;">🧪 Checking live models across ${apiKeys.length} key(s)...</div>`;
   try {
     const info = await getLiveGeminiModels(apiKeys, { force: true });
     const paidOn = typeof cbtIsPaidAiMode === "function" && cbtIsPaidAiMode();
@@ -625,7 +625,7 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
       ? "Paid Search ON (5,000/mo free on Paid Tier)"
       : info.searchFree && info.searchFree.length
       ? `Legacy Free Search OK (${info.searchFree.join(", ")})`
-      : "Offline Judge (Free Tier par Gemini 3/4 Search N/A)";
+      : "AI Knowledge Judge (Live Search N/A on Free Tier)";
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.5;">
@@ -636,7 +636,7 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
         <div><b>🌐 Search:</b> ${escRaw(searchLabel)}</div>
       </div>`;
   } catch (err) {
-    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check fail hua: ${escRaw((err && err.message) || "Network error")}</div>`;
+    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
   }
 }
 
@@ -651,14 +651,14 @@ function cbtInjectPaidToggleInto(boxId) {
   wrap.style.cssText = "margin-top:9px;padding-top:8px;border-top:1px dashed var(--border);";
   wrap.innerHTML = `
     <div class="muted" style="font-size:11px;margin-bottom:6px;">
-      💡 <b>Multi-Key Tip:</b> Alag-alag Google Accounts/Projects ki keys daalo (ek hi project ki 2 keys se free quota nahi badhta).
+      💡 <b>Multi-Key Tip:</b> Use keys from separate Google accounts/projects (2 keys from the same project share one quota).
     </div>
     <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;cursor:pointer;margin-bottom:7px;">
       <input type="checkbox" ${isPaid ? "checked" : ""} onchange="cbtHandlePaidModeToggle(this)" style="width:auto;" />
       <span>💎 Paid Billing API Key ON (Gemini 4 Neon/Carbon + Paid Search)</span>
     </label>
     <button type="button" class="btn btn-sm btn-outline btn-full" onclick="cbtRunLiveModelDiagnostic('${diagId}')">
-      🧪 Live Models & Search Check Karo
+      🧪 Test Live Models & Search
     </button>
     <div id="${diagId}"></div>
   `;
