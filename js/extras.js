@@ -1170,12 +1170,14 @@ function cbtBlitzSelectAnswer(qId, opt) {
   if (fill) fill.style.width = `${Math.round((doneCnt / Math.max(1, total)) * 100)}%`;
   const metaEl = document.querySelector("#main-view .exam-sub-meta");
   if (metaEl) metaEl.textContent = `6 Min Sprint • ${doneCnt}/${total} Solved`;
+  cbtSaveBlitzReloadSnap();
 }
 
 function cbtBlitzClearAnswer(qId) {
   if (!cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.finished) return;
   if (cbtBlitzRun.answers[qId]) {
     delete cbtBlitzRun.answers[qId];
+    cbtSaveBlitzReloadSnap();
     cbtRenderBlitzScreen();
   }
 }
@@ -1183,6 +1185,7 @@ function cbtBlitzClearAnswer(qId) {
 function cbtBlitzPrev() {
   if (!cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.qIdx <= 0) return;
   cbtBlitzRun.qIdx--;
+  cbtSaveBlitzReloadSnap();
   if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   cbtRenderBlitzScreen();
 }
@@ -1191,6 +1194,7 @@ function cbtBlitzNext() {
   if (!cbtBlitzActive || !cbtBlitzRun) return;
   if (cbtBlitzRun.qIdx < cbtBlitzRun.questions.length - 1) {
     cbtBlitzRun.qIdx++;
+    cbtSaveBlitzReloadSnap();
     window.scrollTo({ top: 0, behavior: "instant" });
     cbtRenderBlitzScreen();
   } else {
@@ -1214,10 +1218,40 @@ function cbtBlitzToggleStar(qIdx, btnEl = null) {
   }
 }
 
-function cbtExitDailyBlitz() {
+function cbtExitDailyBlitz(fromBackConfirm = false) {
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   cbtStopBlitzMode();
-  setExamChrome(false);
+  if (typeof setExamChrome === "function") setExamChrome(false);
+
+  if (fromBackConfirm) {
+    const targetRoute =
+      typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack) && cbtNavStack[cbtNavIdx]
+        ? cbtNavStack[cbtNavIdx]
+        : { type: "tab", tab: activeTab || "stats" };
+    if (typeof cbtPersistSessionRoute === "function") cbtPersistSessionRoute(targetRoute);
+    if (typeof cbtPersistNavStack === "function") cbtPersistNavStack();
+    if (typeof cbtRestoreRouteFast === "function") {
+      cbtRestoreRouteFast(targetRoute);
+    } else if (typeof switchTab === "function") {
+      switchTab(targetRoute.tab || activeTab || "stats");
+    }
+    return;
+  }
+
+  if (typeof cbtNavIdx === "number" && cbtNavIdx > 0 && typeof cbtNavStack !== "undefined" && cbtNavStack[cbtNavIdx - 1]) {
+    cbtNavIdx--;
+    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+    const prevRoute = cbtNavStack[cbtNavIdx];
+    if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
+    try { window.history.back(); } catch (_) {}
+    if (typeof cbtPersistSessionRoute === "function") cbtPersistSessionRoute(prevRoute);
+    if (typeof cbtPersistNavStack === "function") cbtPersistNavStack();
+    if (typeof cbtRestoreRouteFast === "function") {
+      cbtRestoreRouteFast(prevRoute);
+      return;
+    }
+  }
+
   switchTab(activeTab || "stats");
 }
 
@@ -1610,10 +1644,17 @@ function cbtBlitzResumeFromBackConfirm() {
   if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
   else if (typeof closeModal === "function") closeModal();
   if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  try {
-    const idxVal = typeof cbtNavIdx === "number" ? cbtNavIdx : 1;
-    window.history.pushState({ cbtNav: true, idx: idxVal, route: { type: "revQuiz" } }, "", `#s${idxVal}`);
-  } catch (_) {}
+  const blitzRoute = { type: "blitz", scrollY: 0 };
+  if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
+    cbtNavIdx++;
+    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
+    cbtNavStack.push(blitzRoute);
+    try {
+      window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: blitzRoute }, "", `#s${cbtNavIdx}`);
+    } catch (_) {}
+    if (typeof cbtPersistNavStack === "function") cbtPersistNavStack();
+    if (typeof cbtPersistSessionRoute === "function") cbtPersistSessionRoute(blitzRoute);
+  }
 }
 
 function cbtBlitzConfirmExitFromBack() {
@@ -1621,7 +1662,7 @@ function cbtBlitzConfirmExitFromBack() {
   if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
   else if (typeof closeModal === "function") closeModal();
   if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  cbtExitDailyBlitz();
+  cbtExitDailyBlitz(true);
 }
 
 window.addEventListener(
@@ -1633,12 +1674,34 @@ window.addEventListener(
     if (modOv && !modOv.classList.contains("hidden")) {
       if (cbtBlitzBackConfirmOpen) {
         ev.stopImmediatePropagation();
+        const st2 = ev.state;
+        if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
+          if (st2 && st2.cbtNav && typeof st2.idx === "number") {
+            cbtNavIdx = st2.idx;
+            cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+            if (st2.route) cbtNavStack[cbtNavIdx] = st2.route;
+          } else if (cbtNavIdx > 0) {
+            cbtNavIdx--;
+            cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+          }
+        }
         cbtBlitzConfirmExitFromBack();
       }
       return;
     }
     if (!cbtBlitzRun.finished) {
       ev.stopImmediatePropagation();
+      const st = ev.state;
+      if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
+        if (st && st.cbtNav && typeof st.idx === "number") {
+          cbtNavIdx = st.idx;
+          cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+          if (st.route) cbtNavStack[cbtNavIdx] = st.route;
+        } else if (cbtNavIdx > 0) {
+          cbtNavIdx--;
+          cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
+        }
+      }
       cbtBlitzBackConfirmOpen = true;
       const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
       if (typeof openFn === "function") {
@@ -1859,9 +1922,17 @@ async function cbtOpenPyqDirectPractice(pyqId, restoreOpts = null) {
       localPicks: restoreOpts && restoreOpts.localPicks && typeof restoreOpts.localPicks === "object" ? { ...restoreOpts.localPicks } : {}
     };
 
-    try {
-      window.history.pushState({ cbtTbDirect: true, pyqId }, "", `#tb_${pyqId}`);
-    } catch (_) {}
+    const tbFromRefresh = Boolean(restoreOpts && restoreOpts.fromRefresh);
+    const alreadyTbState = Boolean(window.history.state && window.history.state.cbtTbDirect);
+    if (!alreadyTbState) {
+      if (tbFromRefresh) {
+        if (typeof cbtDirectOverlayNeedsRearm !== "undefined") cbtDirectOverlayNeedsRearm = { kind: "tb", pyqId };
+      } else {
+        try {
+          window.history.pushState({ cbtTbDirect: true, pyqId }, "", `#tb_${pyqId}`);
+        } catch (_) {}
+      }
+    }
 
     if (typeof setExamChrome === "function") setExamChrome(true);
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -2934,9 +3005,17 @@ function cbtOpenUniversalViewer(opts = {}) {
     onBack: typeof opts.onBack === "function" ? opts.onBack : null
   };
 
-  try {
-    window.history.pushState({ cbtUvDirect: true, src: cbtUvState.source }, "", `#uv_${Date.now()}`);
-  } catch (_) {}
+  const uvFromRefresh = Boolean(opts.fromRefresh || window.__cbtUvFromRefresh);
+  const alreadyUvState = Boolean(window.history.state && window.history.state.cbtUvDirect);
+  if (!alreadyUvState) {
+    if (uvFromRefresh) {
+      if (typeof cbtDirectOverlayNeedsRearm !== "undefined") cbtDirectOverlayNeedsRearm = { kind: "uv", src: cbtUvState.source };
+    } else {
+      try {
+        window.history.pushState({ cbtUvDirect: true, src: cbtUvState.source }, "", `#uv_${Date.now()}`);
+      } catch (_) {}
+    }
+  }
 
   window.scrollTo({ top: 0, behavior: "instant" });
   cbtUvRenderScreen();
