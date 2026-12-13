@@ -3026,6 +3026,27 @@ async function loadPersonalQuizzes(force = false) {
   return req;
 }
 
+async function fetchSinglePersonalQuiz(quizId) {
+  if (!currentUser || !quizId) return null;
+  try {
+    const doc = await fs
+      .collection("personal")
+      .doc(currentUser.id)
+      .collection("quizzes")
+      .doc(quizId)
+      .get();
+    if (!doc.exists) return null;
+    const quiz = { id: doc.id, ...doc.data() };
+    const idx = pqCache.list.findIndex((x) => x.id === quiz.id);
+    if (idx !== -1) pqCache.list[idx] = quiz;
+    else pqCache.list.unshift(quiz);
+    return quiz;
+  } catch (err) {
+    console.error("Single personal quiz fetch error:", err);
+    return null;
+  }
+}
+
 /* --- CREATE TAB LAUNCHER CARD (HAR MEMBER KO DIKHEGA) --- */
 function renderPersonalLauncherCardHtml() {
   if (!currentUser) return "";
@@ -3568,14 +3589,27 @@ async function buildPersonalQuizFromBulk() {
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
 ========================================================= */
 async function startPersonalExam(quizId, isReattempt = false) {
-  const needLoad = !currentUser || pqCache.uid !== currentUser.id;
+  const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pq", quizId) : null;
+  let quiz =
+    (currentUser && pqCache.uid === currentUser.id ? pqCache.list.find((q) => q.id === quizId) : null) ||
+    (instantPack && instantPack.quiz && instantPack.quiz.id === quizId ? instantPack.quiz : null);
+
+  const needLoad = !quiz;
   if (needLoad) setLoading(true, "Loading your private quiz...");
   try {
-    const list = needLoad ? await loadPersonalQuizzes(false) : pqCache.list;
-    const quiz = list.find((q) => q.id === quizId);
+    if (needLoad) {
+      quiz = await fetchSinglePersonalQuiz(quizId);
+    }
     if (!quiz || !quiz.questions || !quiz.questions.length) {
       showToast("Quiz not found.", "warn");
       return;
+    }
+
+    if (typeof cbtSaveActiveExamPack === "function") {
+      cbtSaveActiveExamPack("pq", quiz.id, { quiz });
+    }
+    if (currentUser && pqCache.uid !== currentUser.id) {
+      loadPersonalQuizzes(false).catch(() => {});
     }
 
     stopAllTimers();
