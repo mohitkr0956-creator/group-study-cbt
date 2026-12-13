@@ -1524,7 +1524,7 @@ function renderRevisionQuiz() {
   const expText = item.q.explanation ? String(item.q.explanation).trim() : "";
   const expHtml =
     chosen && expText
-      ? `<div class="exp-box"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+      ? `<div class="exp-box">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(expText) : `<b>💡 Exam Notes:</b> ${esc(expText)}`}</div>`
       : "";
 
   view.innerHTML = `
@@ -1782,7 +1782,7 @@ function renderVaultFlashcardScreen() {
        </div>`
     : `<div class="vault-ans-box anim-in" style="margin-top:12px;padding:12px 13px;">
          <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
-         ${item.q.explanation ? `<div style="margin-top:7px;font-size:13px;line-height:1.45;"><b>💡 Trick:</b> ${esc(item.q.explanation)}</div>` : ""}
+         ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${esc(item.q.explanation)}`}</div>` : ""}
        </div>
        <div class="btn-row" style="margin-top:12px;">
          <button type="button" class="btn btn-danger-outline" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(false)">✕ Bhool Gaya</button>
@@ -2611,6 +2611,15 @@ function buildPatternBlueprint(levelKey) {
   4) ~15% Chronological Order or Match-the-Pairs Questions.`;
 }
 
+function cbtBuildExamNotesPromptRule() {
+  return `EXAM NOTES ("explanation") RULES (2–3 CRISP BULLETS, 35–48 WORDS TOTAL):
+- Format as 2–3 short newline-separated bullets starting with "• " (e.g., "• Point 1\\n• Point 2\\n• Point 3").
+- Bullet 1: Directly confirm WHY the answer is right using the actual concept/term (NEVER write "Option A/B/C/D" or just repeat the question).
+- Bullet 2–3: Add 1–2 high-yield related static exam facts frequently asked in SSC / RRB / BPSC on this exact topic (year, article, river/pass link, SI unit, founder, contrast pair, etc.).
+- For Maths / Reasoning numericals: Write the direct formula + crisp 2-step shortcut instead of GK facts.
+- STRICT ACCURACY: Include ONLY 100% verified textbook/static facts — NEVER guess uncertain rankings, figures, or unverified current affairs. Keep total strictly under 48 words.`;
+}
+
 function buildGenerationPrompts(batchSize, lang, levelKey, avoidLines) {
   const langRule = buildLanguageDirective(lang);
   const patternRule = buildPatternBlueprint(levelKey);
@@ -2624,15 +2633,24 @@ Generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the
 
 ${patternRule}
 
+REAL CBT EXAM LAYOUT & LINE-BREAK RULES (MANDATORY):
+- Statement / Assertion-Reason Questions: ALWAYS put "\n" before EVERY statement and before the final question line. Example:
+  "निम्नलिखित कथनों पर विचार कीजिए:\nकथन 1: ...\nकथन 2: ...\nउपर्युक्त में से कौन-सा/से कथन सही है/हैं?"
+- Match-the-Pairs Questions: NEVER squash pairs into a single paragraph! ALWAYS use clean List-I / List-II (या सूची-I / सूची-II) with "\n" before every item, e.g.:
+  "निम्नलिखित को सुमेलित कीजिए:\nसूची-I:\n1. जोजिला\n2. बनिहाल\n3. फोटुला\n4. खर्दुंगला\nसूची-II:\nक. लद्दाख श्रेणी\nख. जास्कर श्रेणी\nग. पीरपंजाल श्रेणी\nघ. वृहद हिमालय\nनीचे दिए गए कूट से सही उत्तर चुनिए:"
+- Chronological / Numbered Lists: ALWAYS put "\n" before 1., 2., 3., 4. and before the closing question line.
+
 ANTI-REPETITION & QUALITY RULES:
 1. Scan the page systematically from top to bottom so EVERY question tests a DIFFERENT fact/line — NEVER ask two questions on the same fact in different words.
 2. Vary your sentence openings (Who / When / What / Under which / Identify the incorrect pair / Consider the following statements / Arrange in chronological order). NEVER start more than 2 questions in a row with the same opening phrase.
 3. Make the 3 wrong options realistic and close to the right answer.
-4. Put a crisp 1-line memory fact or exam trick in "explanation" using the actual answer word/concept (NEVER write "Option A/B/C/D" in explanation). Distribute correct answers randomly across A, B, C, and D.
+4. Distribute correct answers randomly across A, B, C, and D. Follow the EXAM NOTES rules below for "explanation".
 5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines}
 
+${cbtBuildExamNotesPromptRule()}
+
 Return ONLY a valid JSON array with exact keys:
-[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"1-line fact/trick"}]`;
+[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   return { systemPrompt, userPrompt };
 }
@@ -2694,9 +2712,10 @@ async function runAiPhotoGeneration() {
       const langRule = buildLanguageDirective(lang);
       const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
       const usrPrompt = `Extract EVERY printed objective MCQ from these book/test page image(s).
-Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write a crisp 1-line "explanation".
+Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write crisp exam-value notes in "explanation".
+${cbtBuildExamNotesPromptRule()}
 ${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
-Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
@@ -2778,7 +2797,7 @@ async function copyProAiPrompt() {
 
   let promptText = "";
   if (aiMode === "extract") {
-    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these book page photos with accurate answers and 1-line tricks. Return ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"Topic","explanation":"1-line trick"}]`;
+    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these book page photos with accurate answers and crisp 2–3 bullet Exam Notes.\n${cbtBuildExamNotesPromptRule()}\nReturn ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"Topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
   } else {
     const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
     promptText = `${systemPrompt}\n\n${userPrompt}`;
@@ -3447,9 +3466,10 @@ async function runPersonalAiQuizGen() {
       const langRule = buildLanguageDirective(lang);
       const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
       const usrPrompt = `Extract EVERY printed objective MCQ from these book/test page image(s).
-Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write a crisp 1-line "explanation".
+Keep exact options (A, B, C, D), provide the 100% factually correct option in "correct", and write crisp exam-value notes in "explanation".
+${cbtBuildExamNotesPromptRule()}
 ${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
-Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"1-line trick"}]`;
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
@@ -4282,7 +4302,7 @@ function renderPersonalQuizReview() {
         🔄 Fresh Exam (Timer ON • New Score)
       </button>
       <div class="uv-panel-hint">
-        • <b>View Solutions:</b> 1-by-1 screen me sabhi answers aur Short Line dekho.<br/>
+        • <b>View Solutions:</b> 1-by-1 screen me sabhi answers aur Exam Notes dekho.<br/>
         • <b>Practice Again:</b> Timer OFF, saare options blank, purana score 100% safe rahega.<br/>
         • <b>Fresh Exam:</b> Asli timer ke saath naya attempt count hoga.
       </div>
