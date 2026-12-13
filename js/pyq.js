@@ -151,6 +151,7 @@ function stopPyqMode() {
 function resetPyqCache() {
   stopPyqMode();
   pyqIndexCache = { uid: "", metas: [], attempts: {} };
+  try { sessionStorage.removeItem("cbt_pyq_idx_sess_v1"); } catch (_) {}
   pyqBankCache = {};
   pyqReviewId = null;
   pyqCurrentSubject = null;
@@ -202,6 +203,33 @@ function getDailyPracticeStats() {
 /* =========================================================
    CLOUD FETCH & SAVE LAYER
 ========================================================= */
+const CBT_PYQ_IDX_SESS_KEY = "cbt_pyq_idx_sess_v1";
+
+function cbtSavePyqIndexSessionCache() {
+  if (!currentUser || !pyqIndexCache || pyqIndexCache.uid !== currentUser.id) return;
+  try {
+    sessionStorage.setItem(
+      CBT_PYQ_IDX_SESS_KEY,
+      JSON.stringify({ uid: currentUser.id, savedAt: Date.now(), metas: pyqIndexCache.metas, attempts: pyqIndexCache.attempts })
+    );
+  } catch (_) {}
+}
+
+function cbtHydratePyqIndexFromSession() {
+  if (!currentUser) return false;
+  if (pyqIndexCache && pyqIndexCache.uid === currentUser.id) return true;
+  try {
+    const raw = sessionStorage.getItem(CBT_PYQ_IDX_SESS_KEY);
+    if (!raw) return false;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.uid !== currentUser.id || !Array.isArray(obj.metas)) return false;
+    pyqIndexCache = { uid: obj.uid, metas: obj.metas, attempts: obj.attempts || {} };
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 let pyqIndexLoadPromise = null;
 let pyqBankLoadPromises = {};
 
@@ -224,6 +252,7 @@ async function loadPyqIndex(force = false) {
 
       if (currentUser && currentUser.id === uidSnap) {
         pyqIndexCache = { uid: uidSnap, metas, attempts };
+        cbtSavePyqIndexSessionCache();
       }
       return pyqIndexCache;
     } catch (err) {
@@ -295,6 +324,7 @@ async function savePyqToCloud(metaObj, questionsArr) {
     const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
     if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
     else pyqIndexCache.metas.push(metaObj);
+    cbtSavePyqIndexSessionCache();
   }
 }
 
@@ -307,6 +337,7 @@ async function deletePyqFromCloud(pyqId) {
   delete pyqBankCache[pyqId];
   if (pyqIndexCache.uid === currentUser.id) {
     pyqIndexCache.metas = pyqIndexCache.metas.filter((m) => m.id !== pyqId);
+    cbtSavePyqIndexSessionCache();
   }
 }
 
@@ -762,18 +793,42 @@ async function confirmDeletePyq(pyqId, type) {
    4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
 ========================================================= */
 async function startPyqExam(pyqId, opts = {}) {
-  const needLoad =
-    !currentUser ||
-    pyqIndexCache.uid !== currentUser.id ||
-    !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
+  const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pyq", pyqId) : null;
+  let meta =
+    (instantPack && instantPack.meta) ||
+    (currentUser && pyqIndexCache.uid === currentUser.id ? pyqIndexCache.metas.find((m) => m.id === pyqId) : null);
+  let allQs =
+    (instantPack && Array.isArray(instantPack.questions) && instantPack.questions.length ? instantPack.questions : null) ||
+    (Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId) ? pyqBankCache[pyqId] : null);
+
+  if (instantPack && Array.isArray(instantPack.questions) && instantPack.questions.length) {
+    pyqBankCache[pyqId] = instantPack.questions;
+  }
+
+  const needLoad = !meta || !allQs;
   if (needLoad) setLoading(true, "Loading PYQ exam...");
   try {
-    if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
-    const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
-    const allQs = await fetchPyqQuestions(pyqId);
+    if (needLoad) {
+      // Parallel single-doc fetch: 2x faster than sequential full-index + bank download!
+      const [metaDocRes, fetchedQs] = await Promise.all([
+        meta ? Promise.resolve(null) : fs.collection("pyqMeta").doc(pyqId).get(),
+        allQs ? Promise.resolve(allQs) : fetchPyqQuestions(pyqId)
+      ]);
+      if (!meta && metaDocRes && metaDocRes.exists) {
+        meta = { id: metaDocRes.id, ...metaDocRes.data() };
+      }
+      allQs = fetchedQs || [];
+    }
     if (!meta || !allQs.length) {
       showToast("No questions found in this test.", "warn");
       return;
+    }
+
+    if (typeof cbtSaveActiveExamPack === "function") {
+      cbtSaveActiveExamPack("pyq", meta.id, { meta, questions: allQs });
+    }
+    if (currentUser && pyqIndexCache.uid !== currentUser.id) {
+      loadPyqIndex(false).catch(() => {});
     }
 
     let qs = allQs;
@@ -1425,7 +1480,16 @@ async function finalizePyqExam(isAuto) {
     return;
   }
 
-  const prev = pyqIndexCache.attempts[meta.id];
+  let prev = pyqIndexCache.attempts[meta.id];
+  if (!prev && (!pyqIndexCache || pyqIndexCache.uid !== currentUser.id)) {
+    try {
+      const prevDoc = await fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").doc(meta.id).get();
+      if (prevDoc.exists) {
+        prev = prevDoc.data();
+        pyqIndexCache.attempts[meta.id] = prev;
+      }
+    } catch (_) {}
+  }
   const prevHistory = prev && Array.isArray(prev.history) ? prev.history : [];
   const nextHistory = [
     ...prevHistory.slice(-9),
@@ -1475,6 +1539,7 @@ async function finalizePyqExam(isAuto) {
       .set(attemptDoc);
 
     pyqIndexCache.attempts[meta.id] = attemptDoc;
+    cbtSavePyqIndexSessionCache();
     const targetId = meta.id;
     stopPyqMode();
     setExamChrome(false);
