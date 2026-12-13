@@ -1893,7 +1893,7 @@ function renderPyqReadMode() {
           showAnswers
             ? `<div class="vault-ans-box" style="margin-top:4px;">
                  <div><b>✓ Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
-                 ${q.explanation ? `<div style="margin-top:4px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
+                 ${q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(q.explanation) : `<b>💡 Exam Notes:</b> ${esc(q.explanation)}`}</div>` : ""}
                </div>`
             : `<div class="meta-row" style="margin:0;">
                  <span><b>A:</b> ${esc(q.options.A)}</span>
@@ -3257,7 +3257,8 @@ async function copyPyqStudioProPrompt() {
 
   let promptText = "";
   if (isExt) {
-    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these PYQ book page photos with accurate answers, exam year tag (if printed), and crisp 2-line concept explanation + extra fact. Return ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"2-line clear definition + extra fact"}]`;
+    const notesRule = typeof cbtBuildExamNotesPromptRule === "function" ? `\n${cbtBuildExamNotesPromptRule()}` : "";
+    promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these PYQ book page photos with accurate answers, exam year tag (if printed), and crisp 2–3 bullet Exam Notes.${notesRule}\nReturn ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
   } else {
     const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
     promptText = `${systemPrompt}\n\n${userPrompt}`;
@@ -3344,9 +3345,10 @@ async function runPyqStudioAiImport() {
       const langRule = buildLanguageDirective(lang);
       const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} Return ONLY a valid JSON array.`;
       const usrPrompt = `Extract EVERY printed objective MCQ from these PYQ book/test page image(s).
-Keep exact 4 options (A, B, C, D), provide the 100% factually correct option in "correct", include exam year if printed in "examTag", and write a crisp 2-line student-friendly "explanation" (clear definition + 1 high-yield extra fact).
+Keep exact 4 options (A, B, C, D), provide the 100% factually correct option in "correct", include exam year if printed in "examTag", and write crisp 2–3 bullet Exam Notes in "explanation".
+${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : ""}
 ${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
-Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"2-line clear definition + extra fact"}]`;
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
@@ -3683,8 +3685,9 @@ ZERO-FALSE-ALARM AUDIT RULES (INNOCENT UNTIL 100% PROVEN WRONG):
    - "verify_web": Use for ANY recent Current Affairs (2023–2026 awards, appointments, sports, indices, schemes, budgets) OR if you strongly suspect SavedAns might be wrong and want Pass 2 to verify it LIVE on Google Search!
 5. If you suspect SavedAns is wrong OR are unsure (confidence < 70), flag it honestly so Pass 2 (High-Thinking Google Judge) verifies it deeply.
 6. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
+7. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : ""}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"analysis":"20-35 word verified check","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"whyWrong":"","explanation":"crisp 1-2 line real solution + extra fact"}]`;
+[{"idx":0,"analysis":"20-35 word verified check","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"whyWrong":"","explanation":"• Direct answer proof\\n• High-yield exam fact 1\\n• High-yield exam fact 2"}]`;
 
   return { sysPrompt };
 }
@@ -3699,7 +3702,7 @@ function buildPyqBlindVerifyUserPrompt(items) {
     .join("\n");
 
   return `Read each MCQ carefully word-by-word (watch for NOT / नहीं / गलत / असत्य).
-First think and write verified factual "analysis" (20–35 words), then set "status" ("ok" | "bad_question" | "bad_options" | "outdated" | "verify_web"), then "correct" ("A"|"B"|"C"|"D" or ""), "whyWrong" (empty if ok, else exact reason why question/options are wrong), and a crisp 1–2 line student-friendly "explanation" (real solution + 1 extra exam fact).
+First think and write verified factual "analysis" (20–35 words), then set "status" ("ok" | "bad_question" | "bad_options" | "outdated" | "verify_web"), then "correct" ("A"|"B"|"C"|"D" or ""), "whyWrong" (empty if ok, else exact reason why question/options are wrong), and crisp 2–3 bullet Exam Notes in "explanation" (35–48 words: direct answer proof + 1–2 high-yield related static exam facts, formatted with "• " bullets separated by \n).
 
 Questions:
 ${payloadText}`;
@@ -3715,10 +3718,11 @@ function buildPyqShortLineOnlyPrompts(lang, items) {
 
   const sysPrompt = `You are a senior Indian competitive exam teacher (SSC, RRB NTPC, Group D, BPSC).
 ${langRule}
-Write a crisp 1–2 line student-friendly "explanation" (20–38 words: clear real concept/solution + 1 high-yield exam fact/trick) proving WHY the given SavedAns is correct.
+${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : ""}
+Prove WHY the given SavedAns is correct in Bullet 1, and add 1–2 high-yield related static exam facts in Bullets 2–3.
 STRICTLY NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →).
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"explanation":"crisp 1-2 line real solution + extra fact"}]`;
+[{"idx":0,"explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   const payloadText = items
     .map(({ idx, q }) => {
@@ -3727,7 +3731,7 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
     })
     .join("\n");
 
-  const usrPrompt = `Write crisp 1–2 line real solution/short-line "explanation" for each question below:\n${payloadText}`;
+  const usrPrompt = `Write crisp 2–3 bullet Exam Notes ("• " separated by \\n, 35–48 words total) in "explanation" for each question below:\n${payloadText}`;
   return { sysPrompt, usrPrompt };
 }
 
@@ -3755,8 +3759,9 @@ STRICT JUDGING RULES:
    - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY options are wrong and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
 5. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only.
+6. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : ""}
 Return ONLY a valid JSON array (no markdown fences, no extra text) with exact keys:
-[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"crisp 1-2 line real solution + extra fact"}]`;
+[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   const payloadText = suspects
     .map((s, i) => {
@@ -3789,9 +3794,9 @@ async function generateSingleQuestionExplanation(qObj, targetCorrect, lang, mode
       ? "Write the explanation in pure, clear Hindi (Devanagari script) only."
       : "Match the language of the question.";
 
-  const sysPrompt = `You are an expert Indian competitive exam teacher. ${langRule} NEVER use LaTeX ($...$, \\frac, \\text{}). Use plain Unicode symbols only. Return ONLY a valid JSON array: [{"idx":0,"explanation":"crisp 1-2 line real solution + extra fact"}]`;
+  const sysPrompt = `You are an expert Indian competitive exam teacher. ${langRule} NEVER use LaTeX ($...$, \\frac, \\text{}). Use plain Unicode symbols only.\n${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : ""}\nReturn ONLY a valid JSON array: [{"idx":0,"explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
   const o = qObj.options || {};
-  const usrPrompt = `Write a crisp 1–2 line student-friendly "explanation" (20–38 words) clearly explaining WHY Option ${targetCorrect} (${o[targetCorrect] || ""}) is the correct answer, plus 1 high-yield related exam fact.
+  const usrPrompt = `Write crisp 2–3 bullet Exam Notes ("• " separated by \\n, 35–48 words total) in "explanation" proving WHY Option ${targetCorrect} (${o[targetCorrect] || ""}) is correct plus 1–2 high-yield related static exam facts.
 Q: ${qObj.text}
 A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}
 Correct Answer: Option ${targetCorrect} (${o[targetCorrect] || ""})`;
