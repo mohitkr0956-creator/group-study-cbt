@@ -144,6 +144,7 @@ function stopPyqMode() {
   pyqRun = null;
   pyqReadState = null;
   pyqStudio = null;
+  pyqReviewId = null;
   pyqViewActive = false;
 }
 
@@ -321,7 +322,7 @@ function renderPyqAdminLauncherHtml() {
           <span class="cat-mini-pill" style="background:rgba(251,191,36,0.2);color:#fde68a;">👑 Admin PYQ Bank</span>
           <h3 style="color:#fff;font-size:16px;margin-top:6px;">PYQ Upload Studio</h3>
           <p style="color:#cbd5e1;font-size:12px;margin-top:3px;line-height:1.45;">
-            Chapter-wise PYQs aur NTPC / Group D / SSC ke Sectional Full Mock Sets ek click me upload karo (JSON File, Bulk Paste ya Photo → AI).
+            Upload Chapter-wise PYQs and Sectional Full Mock Sets (NTPC, Group D, SSC) in 1 click via JSON File, Bulk Paste, or Photo → AI.
           </p>
         </div>
       </div>
@@ -429,7 +430,7 @@ function buildPyqSubjectsHubHtml(loading = false) {
                   ? "Syncing..."
                   : list.length
                   ? `${list.length} Ch • ${totalQs} Qs (${done} Done)`
-                  : "Abhi chapter nahi"
+                  : "No chapters yet"
               }
             </div>
           </div>`;
@@ -446,13 +447,19 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
   stopPyqMode();
   setExamChrome(false);
 
-  activeTab = "history";
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  else {
+    activeTab = "history";
+    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+  }
   historyFolder = null;
   historySubjectId = null;
+  historyInspectUserId = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  pyqCurrentSubject = null;
+  pyqReviewId = null;
   pyqViewActive = true;
   pyqCurrentFullFilter = examFilter || "all";
-
-  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
 
   const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
   if (needLoad) setLoading(true, "Loading PYQ Full Mocks...");
@@ -486,13 +493,14 @@ function openPyqUnattemptedModal(pyqId) {
          ▶ Start Exam (Timer ON)
        </button>
        <button type="button" class="btn btn-outline btn-full" onclick="closeModal(); openPyqReadMode('${meta.id}')">
-         📖 Quick Read (Answers Dekho)
+         📖 Quick Read (View Answers)
        </button>
      </div>`
   );
 }
 
 function renderPyqFullMocksList() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const isAdmin = currentUser && currentUser.role === "admin";
   const allFull = pyqIndexCache.metas.filter((m) => m.type === "full");
   const dynamicGroups = getDynamicPyqExamGroups(allFull);
@@ -576,8 +584,8 @@ function renderPyqFullMocksList() {
         })
         .join("")
     : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
-         Is exam category me abhi koi Full PYQ Mock upload nahi hua hai.<br/>
-         ${isAdmin ? `<button class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('full')">+ Pehla Full Mock Upload Karo</button>` : `<span style="font-size:12px;">Admin jaldi hi NTPC / Group D / SSC ke original sets upload karenge.</span>`}
+         No Full PYQ Mock sets uploaded in this exam category yet.<br/>
+         ${isAdmin ? `<button class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('full')">+ Upload First Full Mock</button>` : `<span style="font-size:12px;">Admin will upload official NTPC / Group D / SSC mock sets soon.</span>`}
        </div>`;
 
   document.getElementById("main-view").innerHTML = `
@@ -592,7 +600,7 @@ function renderPyqFullMocksList() {
 
     <div class="card hero-result-card anim-in" style="padding:15px;">
       <h3 style="font-size:17px;">🎯 PYQ Full Mock Sets</h3>
-      <div class="hero-sub">Asli exam jaisa Sectional & Mixed CBT • 100% Private • Unlimited Attempts</div>
+      <div class="hero-sub">Real-exam Sectional & Mixed CBT • 100% Private • Unlimited Attempts</div>
     </div>
 
     <div class="result-switcher">${filterPills}</div>
@@ -609,14 +617,19 @@ async function openPyqSubjectView(subjectKey, force = false) {
   stopPyqMode();
   setExamChrome(false);
 
-  activeTab = "history";
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  else {
+    activeTab = "history";
+    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
+  }
   historyFolder = null;
   historySubjectId = null;
+  historyInspectUserId = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  pyqReviewId = null;
   pyqViewActive = true;
   pyqCurrentSubject = subjectKey;
   pyqChapterExamTagFilter = "all";
-
-  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === "history"));
 
   const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
   if (needLoad) setLoading(true, `Loading ${subjectKey} PYQs...`);
@@ -629,6 +642,7 @@ async function openPyqSubjectView(subjectKey, force = false) {
 }
 
 function renderPyqSubjectChapterList() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const isAdmin = currentUser && currentUser.role === "admin";
   const meta = getPyqSubjectMeta(pyqCurrentSubject);
   const allChapters = pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === pyqCurrentSubject);
@@ -698,8 +712,8 @@ function renderPyqSubjectChapterList() {
         })
         .join("")
     : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
-         <b>${esc(pyqCurrentSubject)}</b> me abhi koi PYQ chapter upload nahi hai.<br/>
-         ${isAdmin ? `<button class="btn btn-warn btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ ${esc(pyqCurrentSubject)} Chapter Upload Karo</button>` : `<span style="font-size:12px;">Admin jaise hi chapters upload karenge, tum unlimited private practice kar paoge.</span>`}
+         No PYQ chapters uploaded in <b>${esc(pyqCurrentSubject)}</b> yet.<br/>
+         ${isAdmin ? `<button class="btn btn-warn btn-sm" style="margin-top:10px;" onclick="openPyqUploadStudio('chapter', null, '${escJs(pyqCurrentSubject)}')">+ Upload ${esc(pyqCurrentSubject)} Chapter</button>` : `<span style="font-size:12px;">Once Admin uploads chapters, you can practice privately with unlimited attempts.</span>`}
        </div>`;
 
   document.getElementById("main-view").innerHTML = `
@@ -729,16 +743,16 @@ function renderPyqSubjectChapterList() {
 
 async function confirmDeletePyq(pyqId, type) {
   if (!currentUser || currentUser.role !== "admin") return;
-  if (!confirm("Ye PYQ chapter/set permanently delete karna hai?")) return;
+  if (!confirm("Permanently delete this PYQ chapter/set?")) return;
   setLoading(true, "Deleting PYQ...");
   try {
     await deletePyqFromCloud(pyqId);
-    showToast("PYQ delete ho gaya");
+    showToast("PYQ deleted");
     if (type === "full") renderPyqFullMocksList();
     else renderPyqSubjectChapterList();
   } catch (err) {
     console.error(err);
-    showToast("Delete fail ho gaya.", "warn");
+    showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -758,7 +772,7 @@ async function startPyqExam(pyqId, opts = {}) {
     const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
     const allQs = await fetchPyqQuestions(pyqId);
     if (!meta || !allQs.length) {
-      showToast("Is test me koi question nahi mila.", "warn");
+      showToast("No questions found in this test.", "warn");
       return;
     }
 
@@ -768,7 +782,7 @@ async function startPyqExam(pyqId, opts = {}) {
       const idSet = new Set(opts.wrongOnlyIds);
       qs = allQs.filter((q) => idSet.has(q.id));
       if (!qs.length) {
-        showToast("Retry ke liye koi galat question nahi bacha!", "success");
+        showToast("No wrong questions left to retry!", "success");
         return;
       }
     }
@@ -828,7 +842,7 @@ async function startPyqExam(pyqId, opts = {}) {
     startPyqExamTimer();
   } catch (err) {
     console.error(err);
-    showToast("PYQ exam load nahi ho paya.", "warn");
+    showToast("Could not load PYQ exam.", "warn");
   } finally {
     if (needLoad) setLoading(false);
   }
@@ -936,7 +950,7 @@ function renderPyqExamScreen() {
   if (pyqRun.screenMode === "summary") {
     const secTable = isSectional
       ? `<div class="card anim-in">
-           <div class="section-title" style="margin-top:0;">Section-wise Status (Tap Karke Map Kholo)</div>
+           <div class="section-title" style="margin-top:0;">Section-wise Status (Tap to Open Map)</div>
            <table class="summary-table">
              <thead><tr><th>Section</th><th>Total</th><th>Done</th><th>Skip</th><th>★</th></tr></thead>
              <tbody>
@@ -966,7 +980,7 @@ function renderPyqExamScreen() {
         <div class="exam-body">
           <div class="card anim-in">
             <h3 style="margin-bottom:4px;">${pyqRun.isWrongRetry ? "Wrong Retry Summary" : "Private PYQ Exam Summary"}</h3>
-            <p class="muted">Final submit karte hi complete analysis aur solutions unlock ho jayenge.</p>
+            <p class="muted">Submitting will immediately unlock full analysis and solutions.</p>
             <div class="stat-grid">
               <div class="stat-box"><div class="stat-val">${c.total}</div><div class="stat-lbl">Total Qs</div></div>
               <div class="stat-box"><div class="stat-val" style="color:var(--success)">${c.answered}</div><div class="stat-lbl">Answered</div></div>
@@ -1021,7 +1035,7 @@ function renderPyqExamScreen() {
               </div>`;
           })
           .join("")
-      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is list me koi question nahi bacha hai.</div>`;
+      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">No questions left in this list.</div>`;
 
     document.getElementById("main-view").innerHTML = `
       <div class="exam-protected">
@@ -1119,13 +1133,13 @@ function renderPyqExamScreen() {
               ${isSectional ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(activeSecName)}</span>` : ""}
             </div>
             <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${activeQ.id}')">
-              ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+              ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
           ${activeQ.examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(activeQ.examTag)}</span></div>` : ""}
           <div class="q-text">${esc(activeQ.text)}</div>
           ${optsHtml}
-          <div class="tap-hint">${isSectional ? "Tip: Upar kisi bhi section (Maths / Science / Reasoning / GK) par tap karke switch kar sakte ho." : "Tip: Upar Palette button se kisi bhi question number par seedha jaa sakte ho."}</div>
+          <div class="tap-hint">${isSectional ? "Tip: Tap any section tab above (Maths / Science / Reasoning / GK) to switch." : "Tip: Tap All Qs above to jump directly to any question number."}</div>
         </div>
       </div>
 
@@ -1291,7 +1305,7 @@ function openPyqPaletteDrawer(secIdxOverride = null) {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div>
         <h3>${esc(sec.name)}${secRangeTag} — Map</h3>
-        <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
+        <div class="muted" style="font-size:12px;">Tap any number to jump directly to that question</div>
       </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
     </div>
@@ -1327,7 +1341,7 @@ function jumpPyqQ(secIdx, qIdx) {
 }
 
 function exitPyqExamEarly() {
-  if (!confirm("Bina submit kiye exam se bahar nikalna hai?")) return;
+  if (!confirm("Exit exam without submitting?")) return;
   const meta = pyqActiveMeta;
   stopPyqMode();
   setExamChrome(false);
@@ -1465,12 +1479,12 @@ async function finalizePyqExam(isAuto) {
     stopPyqMode();
     setExamChrome(false);
     haptic(25);
-    showToast(isAuto ? "Time up! Private PYQ submit ho gaya." : "Private PYQ result save ho gaya!", "success");
+    showToast(isAuto ? "Time up! Private PYQ submitted." : "Private PYQ result saved!", "success");
     await openPyqReview(targetId);
   } catch (err) {
     console.error(err);
     if (pyqRun) pyqRun._submitting = false;
-    showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
+    showToast("Save failed! Check your Firestore rules.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1479,7 +1493,7 @@ async function finalizePyqExam(isAuto) {
 function startPyqWrongRetry(pyqId) {
   const ids = pyqWrongRetryMap[pyqId] || [];
   if (!ids.length) {
-    showToast("Retry ke liye koi galat question nahi bacha!", "success");
+    showToast("No wrong questions left to retry!", "success");
     return;
   }
   startPyqExam(pyqId, { wrongOnlyIds: ids });
@@ -1499,8 +1513,8 @@ function renderPyqWrongRetrySummary(snap) {
       <div class="btn-row" style="margin-top:14px;">
         ${
           snap.wrongIds.length
-            ? `<button class="btn btn-warn btn-full" onclick="startPyqWrongRetry('${snap.meta.id}')">🔁 Baaki ${snap.wrongIds.length} Galat Phir Se Try Karo</button>`
-            : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Sabhi purani galtiyan 100% clear ho gayin!</div>`
+            ? `<button class="btn btn-warn btn-full" onclick="startPyqWrongRetry('${snap.meta.id}')">🔁 Retry Remaining ${snap.wrongIds.length} Wrong Questions</button>`
+            : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Awesome! All previous mistakes cleared 100%!</div>`
         }
         <button class="btn btn-outline btn-full" onclick="openPyqReview('${snap.meta.id}')">&larr; Back to Full Analysis</button>
       </div>
@@ -1512,6 +1526,11 @@ function renderPyqWrongRetrySummary(snap) {
 ========================================================= */
 async function openPyqReview(pyqId) {
   haptic(10);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  historyFolder = null;
+  historySubjectId = null;
+  historyInspectUserId = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
   const needLoad =
     !currentUser ||
     pyqIndexCache.uid !== currentUser.id ||
@@ -1536,7 +1555,7 @@ function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = 
   const attDoc = pyqIndexCache.attempts[pyqReviewId];
   const questions = getOrderedPyqQuestions(meta, pyqBankCache[pyqReviewId] || []);
   if (!meta || !attDoc || !attDoc.lastAttempt || !questions.length) {
-    showToast("Questions load nahi hue.", "warn");
+    showToast("Could not load questions.", "warn");
     return;
   }
 
@@ -1588,7 +1607,7 @@ function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = 
   });
 
   if (!items.length) {
-    showToast("Is category me koi question nahi hai.", "warn");
+    showToast("No questions found in this category.", "warn");
     return;
   }
 
@@ -1618,6 +1637,7 @@ function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = 
 }
 
 function renderPyqReviewScreen() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const meta = pyqIndexCache.metas.find((m) => m.id === pyqReviewId);
   const attDoc = pyqIndexCache.attempts[pyqReviewId];
   const questions = getOrderedPyqQuestions(meta, pyqBankCache[pyqReviewId] || []);
@@ -1835,6 +1855,10 @@ function renderPyqReviewScreen() {
 ========================================================= */
 async function openPyqReadMode(pyqId) {
   haptic(10);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  historyFolder = null;
+  historySubjectId = null;
+  historyInspectUserId = null;
   const needLoad =
     !currentUser ||
     pyqIndexCache.uid !== currentUser.id ||
@@ -1845,7 +1869,7 @@ async function openPyqReadMode(pyqId) {
     const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
     const qs = await fetchPyqQuestions(pyqId);
     if (!meta || !qs.length) {
-      showToast("Questions load nahi hue.", "warn");
+      showToast("Could not load questions.", "warn");
       return;
     }
     pyqViewActive = true;
@@ -1859,6 +1883,7 @@ async function openPyqReadMode(pyqId) {
 
 function renderPyqReadMode() {
   if (!pyqReadState) return switchTab("history");
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const { meta, questions, showAnswers, secFilter } = pyqReadState;
   const backAction =
     meta.type === "full"
@@ -2008,13 +2033,14 @@ function splitQuestionsIntoParts(title, questions, enabled, isFull) {
 
 async function openPyqUploadStudio(type = "chapter", editId = null, presetSubject = null) {
   if (!currentUser || currentUser.role !== "admin") {
-    showToast("Sirf Admin PYQ upload kar sakta hai.", "warn");
+    showToast("Only Admin can upload PYQs.", "warn");
     return;
   }
 
   stopAllTimers();
   pyqStopTimer();
   setExamChrome(false);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(editId || presetSubject || activeTab === "history" ? "history" : "create");
   pyqViewActive = true;
   pyqStudioFiles = [];
   pyqBulkQueue = [];
@@ -2027,7 +2053,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       const meta = pyqIndexCache.metas.find((m) => m.id === editId);
       const qs = await fetchPyqQuestions(editId, true);
       if (!meta) {
-        showToast("PYQ nahi mila.", "warn");
+        showToast("PYQ not found.", "warn");
         return;
       }
       const isMixedEdit = Boolean(meta.isMixed || (meta.type === "full" && (!meta.sectionsMeta || meta.sectionsMeta.length === 0)));
@@ -2083,7 +2109,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       if (!pyqStudio.fullPattern) pyqStudio.fullPattern = "sectional";
       pyqBulkQueue = Array.isArray(draft.bulkQueue) ? draft.bulkQueue : [];
       if (pyqStudio.questions.length || pyqBulkQueue.length || pyqStudio.title) {
-        showToast("⚡ Tumhara Studio draft wapas restore ho gaya!", "success");
+        showToast("⚡ Your Studio draft has been restored!", "success");
       }
     } else {
       pyqStudio = {
@@ -2183,7 +2209,7 @@ function applyCustomPyqSections() {
     .map((x) => x.trim())
     .filter(Boolean);
   if (!list.length) {
-    showToast("Kam se kam 1 section naam likho.", "warn");
+    showToast("Enter at least 1 section name.", "warn");
     return;
   }
   pyqStudio.sections = Array.from(new Set(list));
@@ -2202,23 +2228,23 @@ function renderPyqUploadStudio() {
 
   const secSelectorHtml = isFull
     ? `<div class="card anim-in" style="padding:13px;">
-         <div style="font-size:12.5px;font-weight:800;margin-bottom:7px;">Full Mock Pattern Chuno</div>
+         <div style="font-size:12.5px;font-weight:800;margin-bottom:7px;">Select Full Mock Pattern</div>
          <div class="mode-toggle-grid" style="margin-bottom:${isMixedFull ? "8px" : "10px"};">
            <button type="button" class="mode-toggle-btn ${!isMixedFull ? "active" : ""}" onclick="setPyqFullPattern('sectional')">
              <div class="mode-toggle-title">📑 Section-Wise</div>
-             <div class="mode-toggle-sub">Maths, GK, Reasoning alag-alag</div>
+             <div class="mode-toggle-sub">Separate tabs for Maths, GK, Reasoning</div>
            </button>
            <button type="button" class="mode-toggle-btn ${isMixedFull ? "active" : ""}" onclick="setPyqFullPattern('mixed')">
              <div class="mode-toggle-title">🔀 Mixed Paper</div>
-             <div class="mode-toggle-sub">Ek hi me sab mix (NTPC Grad etc.)</div>
+             <div class="mode-toggle-sub">Single continuous set (NTPC Grad, etc.)</div>
            </button>
          </div>
          ${
            isMixedFull
              ? `<div class="muted" style="font-size:12px;background:var(--primary-soft);color:var(--primary);padding:8px 10px;border-radius:10px;font-weight:600;">
-                  🔀 Mixed Paper ON: Sabhi questions bina section baante ek hi continuous set (Q1 se aakhir tak) me upload honge.
+                  🔀 Mixed Paper ON: All questions will upload as one continuous set (Q1 to last) without section splits.
                 </div>`
-             : `<div style="font-size:12px;font-weight:800;margin-bottom:6px;">Active Section Chuno (Naye Qs isi section me judenge)</div>
+             : `<div style="font-size:12px;font-weight:800;margin-bottom:6px;">Select Active Section (New Qs will be added here)</div>
                 <div class="filter-bar" style="margin:0 0 8px;">
                   ${pyqStudio.sections
                     .map((s) => {
@@ -2275,14 +2301,14 @@ function renderPyqUploadStudio() {
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
                   <div>
                     <strong style="font-size:13.5px;color:#065f46;">🚀 Bulk Queue Ready (${pyqBulkQueue.length} Files → ${totalChaptersOut} Chapters • ${totalQsOut} Qs)</strong>
-                    <div class="muted" style="font-size:11px;color:#047857;">Folder: <b>${esc(pyqStudio.subject)}</b> • Order: 1 → ${totalChaptersOut} (neeche judega)</div>
+                    <div class="muted" style="font-size:11px;color:#047857;">Folder: <b>${esc(pyqStudio.subject)}</b> • Order: 1 → ${totalChaptersOut} (appended below)</div>
                   </div>
                   <button type="button" class="btn btn-sm btn-outline" style="padding:4px 8px;" onclick="clearPyqBulkQueue()">Clear</button>
                 </div>
                 <div style="max-height:210px;overflow-y:auto;margin-bottom:8px;">${rows}</div>
                 <div id="ps-bulk-pub-status" class="hidden" style="margin-bottom:8px;"></div>
                 <button type="button" id="btn-ps-bulk-publish" class="btn btn-success btn-full" onclick="publishPyqBulkQueue()">
-                  🚀 Sabhi ${totalChaptersOut} Chapters Ek Click Me Publish Karo
+                  🚀 Publish All ${totalChaptersOut} Chapters in 1 Click
                 </button>
               </div>`;
           })()
@@ -2292,15 +2318,15 @@ function renderPyqUploadStudio() {
       <p class="muted" style="font-size:12px;margin-bottom:8px;">
         ${
           isSectionalFull
-            ? `<b>.json</b> file select karo ya paste karo. (Agar JSON me <code>section</code> nahi likha, to sab <b>${esc(pyqStudio.activeSection)}</b> me add honge.)`
+            ? `Select or paste a <b>.json</b> file. (Questions without a <code>section</code> field will be added to <b>${esc(pyqStudio.activeSection)}</b>.)`
             : isMixedFull
-            ? `<b>.json</b> file select karo ya paste karo — sabhi questions seedha ek hi <b>Mixed Paper</b> me (Q1 se aakhir tak) jud jayenge.`
-            : `<b>1 ya ek saath 10–20 .json files</b> select karo (ya multi-chapter JSON paste karo). File ka naam khud Chapter Name ban jayega aur 60+ Qs hone par 50-50 me khud split ho jayega!`
+            ? `Select or paste a <b>.json</b> file — all questions will be added directly into one continuous <b>Mixed Paper</b>.`
+            : `Select <b>1 or up to 10–20 .json files</b> at once (or paste multi-chapter JSON). Filenames become Chapter Names, and 60+ Qs auto-split into 50-Q parts!`
         }
       </p>
       <div class="btn-row" style="margin:0 0 10px;">
         <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
-          📁 ${isFull ? "Select .json File" : "Select 1 ya Multi .json Files"}
+          📁 ${isFull ? "Select .json File" : "Select 1 or Multiple .json Files"}
           <input type="file" accept=".json,application/json,text/plain" ${isFull ? "" : "multiple"} class="hidden" onchange="handlePyqJsonFilePicked(this)" />
         </label>
         <button type="button" class="btn btn-outline btn-sm" onclick="copyPyqJsonTemplate()">📋 Copy Format</button>
@@ -2308,14 +2334,14 @@ function renderPyqUploadStudio() {
       ${bulkQueueHtml}
       <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
 Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]'></textarea>
-      <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ JSON Se Questions Add Karo</button>`;
+      <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ Add Questions from JSON</button>`;
   } else if (pyqStudio.inputTab === "bulk") {
     uploaderBody = `
       <p class="muted" style="font-size:12px;margin-bottom:8px;">
-        Numbered MCQs (1. Q... A) B) C) D) Ans: B) yahan paste karo — ${isSectionalFull ? `sab <b>${esc(pyqStudio.activeSection)}</b> me judenge.` : isMixedFull ? "sab ek hi <b>Mixed Paper</b> me judenge." : "seedha is chapter me jud jayenge."}
+        Paste numbered MCQs (1. Q... A) B) C) D) Ans: B) here — ${isSectionalFull ? `added directly to <b>${esc(pyqStudio.activeSection)}</b>.` : isMixedFull ? "added directly to this <b>Mixed Paper</b>." : "added directly to this chapter."}
       </p>
       <textarea id="ps-bulk-paste" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B"></textarea>
-      <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Bulk Paste Se Add Karo</button>`;
+      <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Add from Bulk Paste</button>`;
   } else if (pyqStudio.inputTab === "ai") {
     const isExt = pyqStudio.aiMode !== "generate";
     const cachedRawKey = (typeof aiCachedKeyRaw !== "undefined" && aiCachedKeyRaw) || "";
@@ -2332,7 +2358,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <div id="ps-ai-key-box" class="ai-key-box hidden">
         <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Keys (Multi-Key Supported)</div>
         <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-          2–3 doston ki free keys <b>comma (,)</b> laga kar save karo — fast rotation se zero limit lag aayega.
+          Separate 2–3 free keys with <b>commas (,)</b> — automatic key rotation avoids rate-limit delays.
         </p>
         <div style="display:flex;gap:6px;">
           <input type="password" id="ps-ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(cachedRawKey)}" />
@@ -2343,25 +2369,25 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <div class="ai-mode-grid">
         <button type="button" id="ps-mode-ext" class="ai-mode-btn ${isExt ? "active" : ""}" onclick="setPyqStudioAiMode('extract')">
           <div class="ai-mode-title">🎯 PYQ Extractor</div>
-          <div class="ai-mode-sub">Printed MCQs photo se copy karo</div>
+          <div class="ai-mode-sub">Extract printed MCQs from photos</div>
         </button>
         <button type="button" id="ps-mode-gen" class="ai-mode-btn ${!isExt ? "active" : ""}" onclick="setPyqStudioAiMode('generate')">
           <div class="ai-mode-title">📖 Book / Notes</div>
-          <div class="ai-mode-sub">Book/Notes se naye MCQs banao</div>
+          <div class="ai-mode-sub">Generate new MCQs from pages</div>
         </button>
       </div>
 
       <label class="ai-upload-zone" for="ps-ai-files">
         <div style="font-size:21px;margin-bottom:2px;">📷</div>
-        <div style="font-weight:800;font-size:13px;color:var(--navy);">PYQ Book / Notes ke 1–4 Pages ya PDF Chuno</div>
-        <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF file select karo</div>
+        <div style="font-weight:800;font-size:13px;color:var(--navy);">Select 1–4 PYQ Book/Note Pages or PDF</div>
+        <div class="muted" style="font-size:11.5px;margin-top:2px;">Choose from Camera, Gallery, or PDF file</div>
         <input type="file" id="ps-ai-files" accept="image/*,application/pdf" multiple class="hidden" onchange="handlePyqStudioAiFiles(this)" />
       </label>
       <div id="ps-ai-thumbs" class="ai-thumb-grid"></div>
 
       <div class="grid-2">
         <div class="form-group ${isExt ? "hidden" : ""}" id="ps-ai-count-wrap">
-          <label>Kitne Questions Banane Hain?</label>
+          <label>Number of Questions</label>
           <select id="ps-ai-count">
             <option value="10" ${pyqStudio.aiCount == 10 ? "selected" : ""}>10 Best Questions</option>
             <option value="15" ${pyqStudio.aiCount == 15 ? "selected" : ""}>15 Best Questions</option>
@@ -2393,7 +2419,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           <label>AI Quality Engine</label>
           <select id="ps-ai-model-pref">
             <option value="smart" ${pyqStudio.aiModelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen First (Backup ON)</option>
-            <option value="strict" ${pyqStudio.aiModelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen / Tier-1 (No Lite)</option>
+            <option value="strict" ${pyqStudio.aiModelPref === "strict" ? "selected" : ""}>Strict: 4 Hydrogen / Tier-1 Only (No Lite)</option>
           </select>
         </div>
       </div>
@@ -2401,24 +2427,24 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <div id="ps-ai-status" class="hidden" style="margin-bottom:10px;"></div>
 
       <button type="button" id="btn-ps-ai-run" class="btn btn-ai-magic btn-full" onclick="runPyqStudioAiImport()">
-        ${isExt ? "🎯 Photo Se Saare MCQs Extract Karo" : "✨ Photo Se Questions Banao"}
+        ${isExt ? "🎯 Extract All MCQs from Photo" : "✨ Generate Questions from Photo"}
       </button>
 
       <div style="margin-top:9px;">
         <button type="button" class="btn btn-sm btn-outline btn-full" onclick="document.getElementById('ps-pro-fallback').classList.toggle('hidden')">
-          ⚡ Free API Busy Ho? Gemini App (Pro) Se 1-Click Import Karo
+          ⚡ API Busy? 1-Click Import from Gemini App
         </button>
       </div>
 
       <div id="ps-pro-fallback" class="ai-key-box hidden" style="margin-top:9px;margin-bottom:0;">
         <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">⚡ Zero-Fail Pro Plan B (Gemini App → Studio Import)</div>
         <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-          1) Prompt Copy karo → 2) Gemini App me photo + prompt bhejo → 3) Answer copy karke neeche paste karo.
+          1) Copy prompt → 2) Send photo + prompt in Gemini App → 3) Paste the JSON reply below.
         </p>
         <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" onclick="copyPyqStudioProPrompt()">
           📋 Copy Super Prompt (Selected Mode & Language)
         </button>
-        <textarea id="ps-pro-paste-in" style="min-height:90px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON ya MCQs yahan paste karo..."></textarea>
+        <textarea id="ps-pro-paste-in" style="min-height:90px;font-size:12px;line-height:1.4;" placeholder="Paste JSON or MCQs from Gemini App here..."></textarea>
         <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importPyqStudioFromProApp()">
           ✓ Import Questions To Studio
         </button>
@@ -2427,7 +2453,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     uploaderBody = `
       <div class="form-group">
         <label>Question Text</label>
-        <textarea id="ps-m-text" style="min-height:70px;" placeholder="Question likho..."></textarea>
+        <textarea id="ps-m-text" style="min-height:70px;" placeholder="Enter question text..."></textarea>
       </div>
       <div class="grid-2">
         <div class="form-group"><label>Option A</label><input type="text" id="ps-m-a" /></div>
@@ -2442,7 +2468,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         </div>
         <div class="form-group">
           <label>Exam Year Tag (Optional)</label>
-          <input type="text" id="ps-m-tag" placeholder="Jaise: NTPC 2022" />
+          <input type="text" id="ps-m-tag" placeholder="e.g., NTPC 2022" />
         </div>
       </div>
       <div class="form-group">
@@ -2466,15 +2492,15 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   const mismatchPanelHtml = mismatchItems.length
     ? `<div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Double-Verified Issues Mile!</strong>
+           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Double-Verified Issues Found!</strong>
            <div style="display:flex;gap:6px;flex-wrap:wrap;">
              <button type="button" class="btn btn-sm btn-primary" onclick="reverifyStudioFlaggedOnly()">⚖️ 2nd-Pass Re-Check (${mismatchItems.length})</button>
-             ${answerFixableCount > 0 ? `<button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ ${answerFixableCount} Answers Sahi Karo</button>` : ""}
+             ${answerFixableCount > 0 ? `<button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ Fix ${answerFixableCount} Answers</button>` : ""}
              <button type="button" class="btn btn-sm btn-outline" onclick="dismissAllStudioAiMismatches()">Ignore All</button>
            </div>
          </div>
          <div class="muted" style="font-size:11.5px;color:#9f1239;margin-bottom:10px;">
-           2-Stage Strict Judge ne false alarms hata diye hain. Neeche sirf pakke gadbad wale sawal/options hain:
+           The 2-Stage Strict Judge filtered out false alarms. Only confirmed issues are shown below:
          </div>
          ${mismatchItems
            .map(({ q, idx }) => {
@@ -2482,11 +2508,11 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
              const isFault = mm.issueType && mm.issueType !== "wrong_answer";
              const faultTitle =
                mm.issueType === "bad_question"
-                 ? "⚠️ Sawal Galat / Adhura Hai"
+                 ? "⚠️ Faulty / Incomplete Question"
                  : mm.issueType === "bad_options"
-                 ? "⚠️ Options Galat Hain"
+                 ? "⚠️ Faulty Options"
                  : mm.issueType === "outdated"
-                 ? "⏳ Outdated Sawal"
+                 ? "⏳ Outdated Question"
                  : "";
              const optsPreview = ["A", "B", "C", "D"]
                .map((k) => {
@@ -2494,7 +2520,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                  const isAi = !isFault && k === mm.aiCorrect;
                  const bg = isAi ? "#ecfdf5" : isOld ? "#ffe4e6" : "#fff";
                  const bd = isAi ? "#6ee7b7" : isOld ? "#fda4af" : "var(--border)";
-                 const tag = isAi ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
+                 const tag = isAi ? ` <b style="color:var(--success);">(AI Verified ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
                  return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(q.options[k])}${tag}</div>`;
                })
                .join("");
@@ -2506,7 +2532,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                      ${
                        isFault
                          ? `<span class="badge badge-draft">${faultTitle}</span>`
-                         : `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Purana: ${q.correct}</span>
+                         : `<span class="badge" style="background:var(--danger-bg);color:var(--danger);">Old: ${q.correct}</span>
                             <span class="badge badge-live">🤖 AI: ${mm.aiCorrect}</span>`
                      }
                    </div>
@@ -2520,11 +2546,11 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                    <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleStudioQWithGoogle(${idx})">🌐 Google Verify</button>
                    ${
                      !isFault && mm.aiCorrect
-                       ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ AI Wala (${mm.aiCorrect}) Sahi Karo</button>`
+                       ? `<button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="applyStudioAiFix(${idx}, '${mm.aiCorrect}')">✓ Apply AI Answer (${mm.aiCorrect})</button>`
                        : ""
                    }
                    <button type="button" class="btn btn-sm btn-outline" onclick="openStudioEditQModal(${idx})">✏️ Edit Q</button>
-                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx}, true)">Purana (${q.correct}) + Exp</button>
+                   <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx}, true)">Keep (${q.correct}) + Note</button>
                    <button type="button" class="btn btn-sm btn-outline" onclick="keepStudioOldAnswer(${idx}, false)">Ignore</button>
                    ${isFault ? `<button type="button" class="btn btn-sm btn-danger-outline" onclick="removePyqStudioQ(${idx})">🗑️ Del</button>` : ""}
                  </div>
@@ -2545,10 +2571,10 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   const loadMoreQsHtml = remainingQsCount > 0
     ? `<div class="btn-row" style="margin-top:4px;margin-bottom:10px;">
          <button type="button" class="btn btn-outline btn-sm" style="flex:1;" onclick="pyqStudioVisibleLimit += 30; renderPyqUploadStudio();">
-           👇 Aur 30 Questions Dekho (${remainingQsCount} aur hain)
+           👇 Show 30 More Questions (${remainingQsCount} remaining)
          </button>
          <button type="button" class="btn btn-sm btn-outline" onclick="pyqStudioVisibleLimit = ${visibleQs.length}; renderPyqUploadStudio();">
-           Sabhi (${visibleQs.length})
+           Show All (${visibleQs.length})
          </button>
        </div>`
     : "";
@@ -2569,20 +2595,20 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
               <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
-                <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" title="Live Google Search se verify karo" onclick="verifySingleStudioQWithGoogle(${idx})">🌐</button>
+                <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" title="Verify with Live Google Search" onclick="verifySingleStudioQWithGoogle(${idx})">🌐</button>
                 <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" onclick="openStudioEditQModal(${idx})">✏️</button>
                 <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="removePyqStudioQ(${idx})">Del</button>
               </div>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">
               A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
-              ${hasFault ? ` <span class="badge badge-draft" style="margin-left:4px;">⚠️ Q/Opt Galti</span>` : hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${mmObj.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
+              ${hasFault ? ` <span class="badge badge-draft" style="margin-left:4px;">⚠️ Q/Opt Issue</span>` : hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${mmObj.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
             </div>
             ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
           </div>`;
         })
         .join("") + loadMoreQsHtml
-    : `<div class="card muted" style="font-size:12.5px;">Abhi ${isSectionalFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : isMixedFull ? "is mixed paper" : "is chapter"} me koi question add nahi hua hai.</div>`;
+    : `<div class="card muted" style="font-size:12.5px;">No questions added to ${isSectionalFull ? `<b>${esc(pyqStudio.activeSection)}</b> section` : isMixedFull ? "this mixed paper" : "this chapter"} yet.</div>`;
 
   const splitPartsPreview = getAutoSplitPartCount(pyqStudio.questions.length, pyqStudio.autoSplit, isFull);
   const splitPillText = !isFull && !pyqStudio.isEdit && splitPartsPreview > 1 ? ` → ${splitPartsPreview} Parts` : "";
@@ -2608,11 +2634,11 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           ? `<div class="mode-toggle-grid">
                <button type="button" class="mode-toggle-btn ${!isFull ? "active" : ""}" onclick="switchPyqStudioType('chapter')">
                  <div class="mode-toggle-title">📚 Chapter-Wise PYQ</div>
-                 <div class="mode-toggle-sub">Subject Folder me chapter save hoga</div>
+                 <div class="mode-toggle-sub">Saved inside its Subject Folder</div>
                </button>
                <button type="button" class="mode-toggle-btn ${isFull ? "active" : ""}" onclick="switchPyqStudioType('full')">
                  <div class="mode-toggle-title">🎯 Full PYQ Mock</div>
-                 <div class="mode-toggle-sub">Section-Wise ya Mixed Paper Set</div>
+                 <div class="mode-toggle-sub">Section-Wise or Mixed Paper Set</div>
                </button>
              </div>`
           : ""
@@ -2623,7 +2649,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           isFull
             ? `<div class="form-group">
                  <label>Exam Name / Category</label>
-                 <input type="text" id="ps-exam-type" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.examType)}" placeholder="Jaise: NTPC UG, NTPC Graduate, SSC CGL, Group D" />
+                 <input type="text" id="ps-exam-type" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.examType)}" placeholder="e.g., NTPC UG, NTPC Graduate, SSC CGL, Group D" />
                </div>`
             : `<div class="form-group">
                  <label>Subject Folder</label>
@@ -2634,14 +2660,14 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         }
         <div class="form-group">
           <label>${isFull ? "Set Name" : "Chapter Name"}</label>
-          <input type="text" id="ps-title" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.title)}" placeholder="${isFull ? "Jaise: Group D - Set 1 (2022)" : "Jaise: Samvidhan Sabha (PYQ)"}" />
+          <input type="text" id="ps-title" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.title)}" placeholder="${isFull ? "e.g., Group D - Set 1 (2022)" : "e.g., Constituent Assembly (PYQ)"}" />
         </div>
       </div>
 
       <div class="grid-2">
         <div class="form-group">
           <label>Exam Tag / Source</label>
-          <input type="text" id="ps-exam-tag" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.examTag)}" placeholder="${isFull ? "Jaise: 17 Aug Shift-1" : "Jaise: NTPC / SSC / Group D"}" />
+          <input type="text" id="ps-exam-tag" oninput="syncPyqStudioFormFields()" value="${esc(pyqStudio.examTag)}" placeholder="${isFull ? "e.g., 17 Aug Shift-1" : "e.g., NTPC / SSC / Group D"}" />
         </div>
         <div class="form-group">
           <label>Time (Minutes)</label>
@@ -2670,7 +2696,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         !isFull && !pyqStudio.isEdit
           ? `<label class="single-opt-check" style="margin-bottom:0;margin-top:4px;">
                <input type="checkbox" id="ps-auto-split" ${pyqStudio.autoSplit ? "checked" : ""} onchange="syncPyqStudioFormFields(); renderPyqUploadStudio();" />
-               <span><b>Auto-Split ON:</b> 60+ Qs hone par khud <b>50-50 ke Parts</b> banayega (59 ya kam hone par 1 hi chapter)</span>
+               <span><b>Auto-Split ON:</b> 60+ Qs automatically split into <b>50-Q parts</b> (59 or fewer stay in 1 chapter)</span>
              </label>`
           : ""
       }
@@ -2700,7 +2726,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen + Neon</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
-               <b>Pass 1 + Pass 2 Strict Judge:</b> Galat sawal/options/answer pakad kar <b>2nd time sirf galat par deep re-analysis</b> karta hai${missingExpCount > 0 ? ` + <b>${missingExpCount} missing short lines</b>.` : "."}
+               <b>Pass 1 + Pass 2 Strict Judge:</b> Flags suspect questions/options/answers, then runs a <b>2nd-pass deep check only on flagged items</b>${missingExpCount > 0 ? ` + <b>${missingExpCount} missing exam notes</b>.` : "."}
              </div>
              <div class="form-group" style="margin-bottom:8px;">
                <select id="ps-exp-mode" style="padding:7px 10px;font-size:12.5px;" onchange="syncPyqStudioFormFields(); renderPyqUploadStudio();">
@@ -2717,7 +2743,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                </select>
                <select id="ps-exp-model-pref" style="padding:7px 10px;font-size:12.5px;" onchange="syncPyqStudioFormFields();">
                  <option value="smart" ${pyqStudio.expModelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen (Backup ON)</option>
-                 <option value="strict" ${pyqStudio.expModelPref === "strict" ? "selected" : ""}>Strict: Sirf 4 Hydrogen / Neon</option>
+                 <option value="strict" ${pyqStudio.expModelPref === "strict" ? "selected" : ""}>Strict: 4 Hydrogen / Neon Only</option>
                </select>
              </div>
              <div id="ps-exp-status" class="hidden" style="margin-bottom:9px;"></div>
@@ -2734,13 +2760,13 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
              <div id="ps-studio-pro-audit" class="ai-key-box hidden" style="margin-top:8px;margin-bottom:0;background:#fff;">
                <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;color:var(--navy);">⚡ Unlimited-Size Pro App Audit (Zero Text Cutoff!)</div>
                <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-                 100+ Qs ke liye <b>.txt File Download</b> karke Gemini App me attach karo, ya neeche ke <b>Safe Parts</b> ek-ek karke copy karo (paste karne par sab auto-merge hoga).
+                 For 100+ Qs, <b>download the .txt file</b> and attach it in Gemini App, or copy the <b>Safe Parts</b> below one by one (pasted replies auto-merge).
                </p>
                <button type="button" class="btn btn-sm btn-success btn-full" style="margin-bottom:7px;" onclick="downloadStudioProAuditTxt()">
                  📁 Download Full Prompt .txt (All ${pyqStudio.questions.length} Qs • ${stProPack ? Math.round(stProPack.totalChars / 1000) : 0}K chars)
                </button>
                <div class="btn-row" style="margin:0 0 8px;">${stChunkBtns}</div>
-               <textarea id="ps-studio-pro-audit-in" style="min-height:80px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON reply yahan paste karo (Part 1, Part 2 sab ek-ek karke merge kar sakte ho)..."></textarea>
+               <textarea id="ps-studio-pro-audit-in" style="min-height:80px;font-size:12px;line-height:1.4;" placeholder="Paste JSON reply from Gemini App here (merge Part 1, Part 2, etc. one by one)..."></textarea>
                <div class="btn-row" style="margin-top:6px;">
                  <button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="importStudioProAuditResult(true)">
                    ✓ Merge / Load Audit JSON
@@ -2778,7 +2804,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
 
 function exitPyqUploadStudio() {
   if (pyqStudio && !pyqStudio.isEdit && (pyqStudio.questions.length > 0 || pyqBulkQueue.length > 0)) {
-    if (!confirm("Abhi kuch questions publish nahi hue hain. Kya Studio band karna hai? (Draft clear ho jayega)")) {
+    if (!confirm("You have unpublished questions. Exit Studio? (Your draft will be cleared)")) {
       return;
     }
   }
@@ -2948,7 +2974,7 @@ async function handlePyqJsonFilePicked(inputEl) {
       if (!isFull && !pyqStudio.isEdit && parsed.mode === "multi" && parsed.chapters.length > 0) {
         pyqBulkQueue.push(...parsed.chapters);
         haptic(20);
-        showToast(`🚀 ${parsed.chapters.length} chapters Bulk Queue me add ho gaye! Ab 1 click me Publish dabao.`, "success");
+        showToast(`🚀 ${parsed.chapters.length} chapters added to Bulk Queue! Tap Publish to upload.`, "success");
         renderPyqUploadStudio();
         return;
       }
@@ -2958,7 +2984,7 @@ async function handlePyqJsonFilePicked(inputEl) {
         : parsed.questions;
 
       if (!qs.length) {
-        showToast("JSON file me valid questions nahi mile! Format check karo.", "warn");
+        showToast("No valid questions found in JSON file! Please check the format.", "warn");
         return;
       }
 
@@ -2968,10 +2994,10 @@ async function handlePyqJsonFilePicked(inputEl) {
       }
       pyqStudio.questions.push(...qs);
       haptic(18);
-      showToast(`🔥 ${qs.length} questions "${pyqStudio.title || fallbackTitle}" me add ho gaye!`, "success");
+      showToast(`🔥 ${qs.length} questions added to "${pyqStudio.title || fallbackTitle}"!`, "success");
       renderPyqUploadStudio();
     } catch (err) {
-      showToast("File read karne me dikkat aayi.", "warn");
+      showToast("Could not read file.", "warn");
     }
     return;
   }
@@ -3010,7 +3036,7 @@ async function handlePyqJsonFilePicked(inputEl) {
   }
 
   if (!addedChapters) {
-    showToast("Selected files me koi valid JSON questions nahi mile.", "warn");
+    showToast("No valid JSON questions found in selected files.", "warn");
     return;
   }
 
@@ -3093,22 +3119,22 @@ async function publishPyqBulkQueue() {
     pyqStudio = null;
     clearPyqStudioDraft();
     haptic(28);
-    showToast(`🔥 ${publishedCount} Chapters (${totalQsPublished} Qs) ${targetSub} me live ho gaye!`, "success");
+    showToast(`🔥 ${publishedCount} Chapters (${totalQsPublished} Qs) published to ${targetSub}!`, "success");
     openPyqSubjectView(targetSub);
   } catch (err) {
     console.error(err);
     if (statusEl) {
-      statusEl.innerHTML = `<div class="bulk-error-box">Upload ${publishedCount}/${finalUploadList.length} par ruk gaya. Internet check karke retry karo.</div>`;
+      statusEl.innerHTML = `<div class="bulk-error-box">Upload paused at ${publishedCount}/${finalUploadList.length}. Check your internet and retry.</div>`;
     }
     if (btn) btn.disabled = false;
-    showToast("Bulk publish me network issue aaya.", "warn");
+    showToast("Network error during bulk publish.", "warn");
   }
 }
 
 function importPyqFromJsonText() {
   syncPyqStudioFormFields();
   const raw = (document.getElementById("ps-json-paste").value || "").trim();
-  if (!raw) return showToast("Pehle JSON text paste karo!", "warn");
+  if (!raw) return showToast("Please paste JSON text first!", "warn");
 
   const isFull = pyqStudio.type === "full";
   const parsed = parseMultiChapterJsonPayload(raw, "");
@@ -3116,7 +3142,7 @@ function importPyqFromJsonText() {
   if (!isFull && !pyqStudio.isEdit && parsed.mode === "multi" && parsed.chapters.length > 0) {
     pyqBulkQueue.push(...parsed.chapters);
     haptic(20);
-    showToast(`🚀 ${parsed.chapters.length} chapters Bulk Queue me add ho gaye!`, "success");
+    showToast(`🚀 ${parsed.chapters.length} chapters added to Bulk Queue!`, "success");
     renderPyqUploadStudio();
     return;
   }
@@ -3125,14 +3151,14 @@ function importPyqFromJsonText() {
     ? parsed.chapters.reduce((a, c) => a.concat(c.questions), [])
     : parsed.questions;
 
-  if (!list.length) return showToast("Valid JSON questions nahi mile.", "warn");
+  if (!list.length) return showToast("No valid JSON questions found.", "warn");
   if (!pyqStudio.title && parsed.title) pyqStudio.title = parsed.title;
   if (parsed.examTag && (!pyqStudio.examTag || pyqStudio.examTag === "NTPC / SSC PYQ")) {
     pyqStudio.examTag = parsed.examTag;
   }
   pyqStudio.questions.push(...list);
   haptic(16);
-  showToast(`✓ ${list.length} questions add ho gaye!`, "success");
+  showToast(`✓ ${list.length} questions added!`, "success");
   renderPyqUploadStudio();
 }
 
@@ -3140,12 +3166,12 @@ async function copyPyqJsonTemplate() {
   const sample = JSON.stringify(
     [
       {
-        text: "Bharat ke samvidhan ka kaun sa anuchhed Rashtrapati se sambandhit hai?",
+        text: "Which Article of the Indian Constitution deals with the President of India?",
         options: { A: "Article 52", B: "Article 61", C: "Article 72", D: "Article 123" },
         correct: "A",
         section: pyqStudio && pyqStudio.type === "full" && pyqStudio.fullPattern !== "mixed" ? pyqStudio.activeSection : undefined,
         examTag: "RRB NTPC 2022",
-        explanation: "Article 52: Bharat ka ek Rashtrapati hoga."
+        explanation: "• Article 52 states that there shall be a President of India.\n• Article 61 covers impeachment; Article 72 covers pardoning powers."
       }
     ],
     null,
@@ -3153,7 +3179,7 @@ async function copyPyqJsonTemplate() {
   );
   try {
     await navigator.clipboard.writeText(sample);
-    showToast("Sample JSON format copy ho gaya!", "success");
+    showToast("Sample JSON format copied!", "success");
   } catch (_) {
     const box = document.getElementById("ps-json-paste");
     if (box) box.value = sample;
@@ -3163,13 +3189,13 @@ async function copyPyqJsonTemplate() {
 function importPyqFromBulkText() {
   syncPyqStudioFormFields();
   const raw = (document.getElementById("ps-bulk-paste").value || "").trim();
-  if (!raw) return showToast("Pehle questions paste karo!", "warn");
+  if (!raw) return showToast("Please paste questions first!", "warn");
   const parsed = parseBulkText(raw, "");
-  if (!parsed.valid.length) return showToast("Format check karo (A-D + Ans: X).", "warn");
+  if (!parsed.valid.length) return showToast("Invalid format — use options A–D + Ans: X.", "warn");
   const normalized = normalizeImportedPyqList(parsed.valid);
   pyqStudio.questions.push(...normalized);
   haptic(16);
-  showToast(`✓ ${normalized.length} questions add ho gaye!`, "success");
+  showToast(`✓ ${normalized.length} questions added!`, "success");
   renderPyqUploadStudio();
 }
 
@@ -3218,7 +3244,7 @@ function hydratePyqStudioAiKeyBadges() {
       pill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
       pill.textContent = cnt
         ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
-        : "⚠️ AI Key Set Nahi Hai";
+        : "⚠️ AI Key Not Set";
     }
     const keyBox = document.getElementById("ps-ai-key-box");
     const keyInp = document.getElementById("ps-ai-key-input");
@@ -3267,13 +3293,13 @@ async function copyPyqStudioProPrompt() {
   try {
     await navigator.clipboard.writeText(promptText);
     haptic(15);
-    showToast("Super Prompt copy ho gaya! Ab Gemini App me photo ke saath paste karo.", "success");
+    showToast("Super Prompt copied! Paste it with your photo in Gemini App.", "success");
   } catch (_) {
     const box = document.getElementById("ps-pro-paste-in");
     if (box) {
       box.value = promptText;
       box.select();
-      showToast("Text box se copy kar lo.");
+      showToast("Copy the prompt from the text box.");
     }
   }
 }
@@ -3281,7 +3307,7 @@ async function copyPyqStudioProPrompt() {
 function importPyqStudioFromProApp() {
   syncPyqStudioFormFields();
   const raw = ((document.getElementById("ps-pro-paste-in") && document.getElementById("ps-pro-paste-in").value) || "").trim();
-  if (!raw) return showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
+  if (!raw) return showToast("Paste the Gemini App output here first!", "warn");
 
   let list = parseFlexibleJsonPayload(raw);
   if (!list.length && typeof parseBulkText === "function") {
@@ -3289,12 +3315,12 @@ function importPyqStudioFromProApp() {
     list = normalizeImportedPyqList(bulk.valid);
   }
   if (!list.length) {
-    return showToast("Format samajh nahi aaya — Gemini App ka JSON ya MCQ output paste karo.", "warn");
+    return showToast("Invalid format — paste the JSON or MCQ output from Gemini App.", "warn");
   }
 
   pyqStudio.questions.push(...list);
   haptic(20);
-  showToast(`🔥 ${list.length} Pro Questions Studio me add ho gaye!`, "success");
+  showToast(`🔥 ${list.length} Pro Questions added to Studio!`, "success");
   renderPyqUploadStudio();
 }
 
@@ -3305,9 +3331,9 @@ async function runPyqStudioAiImport() {
   if (!apiKeys.length) {
     const kb = document.getElementById("ps-ai-key-box");
     if (kb) kb.classList.remove("hidden");
-    return showToast("Pehle apni free Gemini API Key save karo!", "warn");
+    return showToast("Please save your Gemini API key first!", "warn");
   }
-  if (!pyqStudioFiles.length) return showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
+  if (!pyqStudioFiles.length) return showToast("Select at least 1 photo or PDF first!", "warn");
 
   const isExt = pyqStudio.aiMode !== "generate";
   const targetCount = pyqStudio.aiCount || 25;
@@ -3321,7 +3347,7 @@ async function runPyqStudioAiImport() {
   noteEl.classList.remove("hidden");
 
   const startedMs = Date.now();
-  let statusText = "⏳ Photo ready ho rahi hai...";
+  let statusText = "⏳ Preparing images...";
   let lastUsedModel = "";
 
   noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ps-ai-live-msg"></span> (<span id="ps-ai-live-sec">0</span>s)</div>`;
@@ -3351,7 +3377,7 @@ ${lang === "English" ? "Translate all Hindi questions and options into 100% pure
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
-        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        statusText = `🎯 ${model} (${tag}) extracting MCQs...`;
         updateLiveBanner();
       });
       lastUsedModel = resObj.usedModel;
@@ -3370,7 +3396,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         try {
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
-            statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
+            statusText = `🧠 ${model} (${tag})${batchTag} generating ${batchSize} Qs...`;
             updateLiveBanner();
           });
           lastUsedModel = resObj.usedModel;
@@ -3389,7 +3415,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     let normalized = normalizeImportedPyqList(collected);
-    if (!normalized.length) throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
+    if (!normalized.length) throw new Error("Could not read the page clearly. Upload a sharper photo and try again.");
     if (!isExt && typeof cbtRandomizeGeneratedQuiz === "function") {
       normalized = cbtRandomizeGeneratedQuiz(normalized, { shuffleOrder: true, balanceOptions: true });
     }
@@ -3402,10 +3428,10 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     renderPyqUploadStudio();
   } catch (err) {
     console.error(err);
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation failed.")}</div>`;
     const fb = document.getElementById("ps-pro-fallback");
     if (fb) fb.classList.remove("hidden");
-    showToast(err.message || "AI fail ho gaya.", "warn");
+    showToast(err.message || "AI request failed.", "warn");
   } finally {
     clearInterval(liveClock);
     if (btn) btn.disabled = false;
@@ -3424,7 +3450,7 @@ function addPyqManualQuestion() {
   const explanation = (document.getElementById("ps-m-exp").value || "").trim();
 
   if (!text || !A || !B || !C || !D) {
-    return showToast("Question aur chaaro options (A-D) bharo!", "warn");
+    return showToast("Enter the question and all 4 options (A–D)!", "warn");
   }
   const normalized = normalizeImportedPyqList([{ text, options: { A, B, C, D }, correct, examTag, explanation }]);
   pyqStudio.questions.push(...normalized);
@@ -3446,10 +3472,10 @@ async function publishPyqStudio(stayForNext = false) {
   const isSectionalFull = isFull && !isMixedFull;
 
   if (isFull && !pyqStudio.examType) {
-    return showToast("Exam Name / Category likho! (Jaise: NTPC UG, NTPC Graduate, Group D)", "warn");
+    return showToast("Enter an Exam Name / Category! (e.g., NTPC UG, SSC CGL, Group D)", "warn");
   }
-  if (!pyqStudio.title) return showToast("Chapter ya Set ka naam likho!", "warn");
-  if (!pyqStudio.questions.length) return showToast("Kam se kam 1 question add karo!", "warn");
+  if (!pyqStudio.title) return showToast("Enter a Chapter or Set name!", "warn");
+  if (!pyqStudio.questions.length) return showToast("Add at least 1 question!", "warn");
 
   const parts = !pyqStudio.isEdit
     ? splitQuestionsIntoParts(pyqStudio.title, pyqStudio.questions, pyqStudio.autoSplit, isFull)
@@ -3542,8 +3568,8 @@ async function publishPyqStudio(stayForNext = false) {
       savePyqStudioDraft(true);
       showToast(
         parts.length > 1
-          ? `🚀 "${savedTitle}" ${parts.length} Parts (${savedTotal} Qs) me save! Ab agla chapter daalo.`
-          : `🚀 "${savedTitle}" (${savedTotal} Qs) save! Ab agla chapter daalo.`,
+          ? `🚀 "${savedTitle}" saved in ${parts.length} parts (${savedTotal} Qs)! Ready for next chapter.`
+          : `🚀 "${savedTitle}" (${savedTotal} Qs) saved! Ready for next chapter.`,
         "success"
       );
       window.scrollTo(0, 0);
@@ -3555,15 +3581,15 @@ async function publishPyqStudio(stayForNext = false) {
     pyqBulkQueue = [];
     showToast(
       parts.length > 1
-        ? `🚀 "${savedTitle}" ${parts.length} Parts (${savedTotal} Qs) me live ho gaya!`
-        : `🚀 "${savedTitle}" (${savedTotal} Qs) live ho gaya!`,
+        ? `🚀 "${savedTitle}" published in ${parts.length} parts (${savedTotal} Qs)!`
+        : `🚀 "${savedTitle}" (${savedTotal} Qs) published!`,
       "success"
     );
     if (savedType === "full") openPyqFullMocksView(savedExam || "all");
     else openPyqSubjectView(savedSub || "Polity");
   } catch (err) {
     console.error(err);
-    showToast("Publish fail ho gaya! Firestore Rules check karo.", "warn");
+    showToast("Publish failed! Check your Firestore rules.", "warn");
   } finally {
     setLoading(false);
   }
@@ -3607,7 +3633,7 @@ function renderPyqStatsWidget(containerId) {
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
           <div>
             <strong style="font-size:14px;color:#92400e;">🔥 Daily PYQ & Practice Goal</strong>
-            <div class="muted" style="font-size:12px;">Aaj Solved: <b>${daily.todaySolved} / 50 Qs</b> • Streak: <b>${daily.streak} ${daily.streak === 1 ? "Day" : "Days"}</b></div>
+            <div class="muted" style="font-size:12px;">Solved Today: <b>${daily.todaySolved} / 50 Qs</b> • Streak: <b>${daily.streak} ${daily.streak === 1 ? "Day" : "Days"}</b></div>
           </div>
           <button class="btn btn-sm btn-warn" onclick="openPyqFullMocksView('all')">Practice &rarr;</button>
         </div>
@@ -3785,7 +3811,7 @@ ${payloadText}`;
 async function generateSingleQuestionExplanation(qObj, targetCorrect, lang, modelPref) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
-  if (!apiKeys.length) throw new Error("API Key set nahi hai.");
+  if (!apiKeys.length) throw new Error("API key is not set.");
 
   const langRule =
     lang === "English"
@@ -3855,7 +3881,7 @@ function saveStudioEditQModal(qIdx) {
   const explanation = (document.getElementById("st-ed-exp").value || "").trim();
 
   if (!text || !A || !B || !C || !D) {
-    showToast("Question aur chaaro options bharo!", "warn");
+    showToast("Enter the question and all 4 options!", "warn");
     return;
   }
   const q = pyqStudio.questions[qIdx];
@@ -3870,7 +3896,7 @@ function saveStudioEditQModal(qIdx) {
   closeModal();
   haptic(14);
   savePyqStudioDraft(true);
-  showToast(`Question #${qIdx + 1} update ho gaya!`, "success");
+  showToast(`Question #${qIdx + 1} updated!`, "success");
   renderPyqUploadStudio();
 }
 
@@ -3892,13 +3918,13 @@ async function keepStudioOldAnswer(qIdx, regenerateExp = false) {
   const q = pyqStudio.questions[qIdx];
 
   if (regenerateExp) {
-    setLoading(true, `Option ${q.correct} ke liye short line ban rahi hai...`);
+    setLoading(true, `Generating exam notes for Option ${q.correct}...`);
     try {
       const freshExp = await generateSingleQuestionExplanation(q, q.correct, pyqStudio.expLang || "Hindi", pyqStudio.expModelPref || "smart");
       if (freshExp) q.explanation = freshExp;
-      showToast(`✓ Purana Option (${q.correct}) rakha + nayi short line update ho gayi!`, "success");
+      showToast(`✓ Kept Option ${q.correct} + updated exam notes!`, "success");
     } catch (_) {
-      showToast("Purana answer safe rakha (Exp abhi nahi ban payi).", "warn");
+      showToast("Kept original answer (could not generate notes right now).", "warn");
     } finally {
       setLoading(false);
     }
@@ -3926,7 +3952,7 @@ function applyAllStudioAiFixes() {
   });
   haptic(20);
   savePyqStudioDraft(true);
-  showToast(`✅ ${fixed} Galat answers AI ke hisaab se sahi ho gaye! Ab Publish dabao.`, "success");
+  showToast(`✅ Fixed ${fixed} answers using AI suggestions! Tap Publish to save.`, "success");
   renderPyqUploadStudio();
 }
 
@@ -3934,7 +3960,7 @@ function dismissAllStudioAiMismatches() {
   if (!pyqStudio) return;
   pyqStudio.questions.forEach((q) => { delete q._aiMismatch; });
   savePyqStudioDraft();
-  showToast("Saare alerts hata diye gaye.");
+  showToast("All alerts dismissed.");
   renderPyqUploadStudio();
 }
 
@@ -3945,7 +3971,7 @@ async function reverifyStudioFlaggedOnly() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
@@ -3966,7 +3992,7 @@ async function reverifyStudioFlaggedOnly() {
   });
 
   if (!suspects.length) {
-    showToast("Re-verify karne ke liye koi flagged question nahi hai.", "success");
+    showToast("No flagged questions left to re-verify.", "success");
     return;
   }
 
@@ -4023,10 +4049,10 @@ async function reverifyStudioFlaggedOnly() {
 
     haptic(20);
     savePyqStudioDraft(true);
-    showToast(`⚖️ 2nd-Pass Complete: ${confirmed} Pakke Issues • ${cleared} False Alarms Auto-Clear!`, confirmed ? "warn" : "success");
+    showToast(`⚖️ 2nd-Pass Complete: ${confirmed} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmed ? "warn" : "success");
     renderPyqUploadStudio();
   } catch (err) {
-    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+    showToast(err.message || "2nd-pass re-verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -4042,7 +4068,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
@@ -4056,7 +4082,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
   });
 
   if (!targetIndices.length) {
-    showToast("Sabhi questions me short line / explanation pehle se hai!", "success");
+    showToast("All questions already have exam notes!", "success");
     return;
   }
 
@@ -4069,8 +4095,8 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 
   const startedMs = Date.now();
   let statusText = mode === "exp_only"
-    ? "✨ Short lines / tricks generate ho rahi hain..."
-    : "⏳ Pass 1/2: Parallel Deep Audit shuru ho raha hai...";
+    ? "✨ Generating exam notes..."
+    : "⏳ Pass 1/2: Starting parallel deep audit...";
   let lastUsedModel = "";
 
   if (statusEl) {
@@ -4140,7 +4166,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
       const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
       haptic(22);
       if (expBatchRes.failedItems && expBatchRes.failedItems.length > 0) {
-        showToast(`⚠️ ${expAddedTotal} Short Lines bani, par ${expBatchRes.failedItems.length} Qs limit par ruk gaye — dubara button dabao (sirf bache hue banenge).`, "warn");
+        showToast(`⚠️ Generated ${expAddedTotal} exam notes, ${expBatchRes.failedItems.length} paused by rate limit — tap again to finish remaining.`, "warn");
       } else {
         showToast(`✨ ${expAddedTotal} Short Lines ready (${totalSec}s via ${lastUsedModel || "Gemini"})!`, "success");
       }
@@ -4220,7 +4246,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
     let studioPass2Skipped = 0;
 
     if (suspects.length > 0 && pyqStudio) {
-      statusText = `⏳ Pass 1 done (${suspects.length} doubtful) • 4s me Pass 2 (Google Judge) shuru...`;
+      statusText = `⏳ Pass 1 done (${suspects.length} flagged) • Starting Pass 2 Judge in 4s...`;
       updateLiveBanner();
       await new Promise((r) => setTimeout(r, 4000));
 
@@ -4297,7 +4323,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
           } catch (jErr) {
             console.warn("Studio Pass-2 Judge skipped batch due to API limit:", jErr);
             studioPass2Skipped += jChunk.length;
-            showToast(`⚠️ Pass 2 limit par ruk gaya (${jChunk.length} Qs pending) — 20s baad retry karo.`, "warn");
+            showToast(`⚠️ Pass 2 paused by rate limit (${jChunk.length} Qs pending) — retry in 20s.`, "warn");
           }
         }
       });
@@ -4307,15 +4333,15 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
     const stSkippedCount = (p1BatchRes && p1BatchRes.failedItems ? p1BatchRes.failedItems.length : 0) + studioPass2Skipped;
     haptic(22);
     if (stSkippedCount > 0) {
-      showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs check hue (${stSkippedCount} Qs limit par baki hain).`, "warn");
+      showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs verified (${stSkippedCount} remaining due to rate limit).`, "warn");
     } else if (confirmedIssues > 0) {
       showToast(
-        `🚨 2-Stage Confirmed: ${confirmedIssues} Pakke Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms auto-clear)` : ""} • ${totalSec}s`,
+        `🚨 2-Stage Confirmed: ${confirmedIssues} Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ Sabhi ${checkedTotal} Qs 100% Sahi Hain!${clearedFalseAlarms ? ` (${clearedFalseAlarms} doubtful auto-verified)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Short Lines)` : ""} • ${totalSec}s`,
+        `✅ All ${checkedTotal} Qs Verified 100% Correct!${clearedFalseAlarms ? ` (${clearedFalseAlarms} flagged cleared)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Exam Notes)` : ""} • ${totalSec}s`,
         "success"
       );
     }
@@ -4323,12 +4349,12 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
   } catch (err) {
     console.error(err);
     if (checkedTotal > 0) {
-      showToast(`✓ ${checkedTotal} Qs check ho gaye! Bache hue par retry karo.`, "warn");
+      showToast(`✓ Checked ${checkedTotal} Qs! Tap retry for the remaining items.`, "warn");
       renderPyqUploadStudio();
     } else {
-      if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI fail ho gaya.")}</div>`;
+      if (statusEl) statusEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI request failed.")}</div>`;
       if (btnAll) btnAll.disabled = false;
-      showToast(err.message || "Verification fail ho gaya.", "warn");
+      showToast(err.message || "Verification failed.", "warn");
     }
   } finally {
     clearInterval(liveClock);
@@ -4344,13 +4370,14 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 ========================================================= */
 async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
   if (!currentUser || currentUser.role !== "admin") {
-    showToast("Sirf Admin AI Audit chala sakta hai.", "warn");
+    showToast("Only Admin can run AI Audit.", "warn");
     return;
   }
 
   stopAllTimers();
   pyqStopTimer();
   setExamChrome(false);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   pyqViewActive = true;
 
   setLoading(true, "Loading chapters for AI Audit...");
@@ -4366,7 +4393,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
         : pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === scopeKey);
 
     if (!items.length) {
-      showToast("Audit karne ke liye koi uploaded chapter/set nahi mila.", "warn");
+      showToast("No uploaded chapters or sets found to audit.", "warn");
       return;
     }
 
@@ -4414,7 +4441,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
 
 function exitPyqBulkAudit() {
   if (pyqAuditState && pyqAuditState.running) {
-    if (!confirm("AI Audit abhi chal raha hai. Kya ise rok kar bahar nikalna hai?")) return;
+    if (!confirm("AI Audit is still running. Stop and exit?")) return;
     pyqAuditState.abortRequested = true;
   }
   const st = pyqAuditState;
@@ -4492,23 +4519,23 @@ async function rewriteAuditExpForChosenOption(uidVal) {
 
   const targetOpt = mm.chosenAction === "keep" ? mm.oldCorrect : mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
   if (!["A", "B", "C", "D"].includes(targetOpt)) {
-    showToast("Pehle koi valid option (A-D) select karo.", "warn");
+    showToast("Please select a valid option (A–D) first.", "warn");
     return;
   }
 
-  setLoading(true, `Option ${targetOpt} ke liye nayi short line ban rahi hai...`);
+  setLoading(true, `Generating exam notes for Option ${targetOpt}...`);
   try {
     const freshExp = await generateSingleQuestionExplanation(qObj, targetOpt, st.lang || "Hindi", st.modelPref || "strict");
-    if (!freshExp) throw new Error("Explanation generate nahi ho payi.");
+    if (!freshExp) throw new Error("Could not generate explanation.");
     mm.customExp = freshExp;
     mm.customExpForOpt = targetOpt;
     qObj.explanation = freshExp;
     st.dirtyEditedChapters[mm.pyqId] = true;
     haptic(16);
-    showToast(`✓ Option ${targetOpt} ke hisaab se nayi short line ready! Save dabao.`, "success");
+    showToast(`✓ New exam notes ready for Option ${targetOpt}! Tap Save.`, "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
-    showToast(err.message || "Explanation rewrite fail ho gaya.", "warn");
+    showToast(err.message || "Explanation rewrite failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -4525,7 +4552,7 @@ function openAuditEditQuestionModal(uidVal) {
 
   const o = qObj.options || {};
   openModal(
-    `✏️ Edit Sawal • ${esc(mm.chapterTitle)} (Q${mm.qIndex + 1})`,
+    `✏️ Edit Question • ${esc(mm.chapterTitle)} (Q${mm.qIndex + 1})`,
     `${mm.issueNote ? `<div class="bulk-error-box" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Note:</b> ${esc(mm.issueNote)}</div>` : ""}
      <div class="form-group">
        <label>Question Text</label>
@@ -4572,7 +4599,7 @@ function saveAuditEditQuestionModal(uidVal) {
   const explanation = (document.getElementById("au-ed-exp").value || "").trim();
 
   if (!text || !A || !B || !C || !D) {
-    showToast("Question aur chaaro options bharo!", "warn");
+    showToast("Enter the question and all 4 options!", "warn");
     return;
   }
 
@@ -4590,7 +4617,7 @@ function saveAuditEditQuestionModal(uidVal) {
 
   closeModal();
   haptic(16);
-  showToast("Sawal edit ho gaya! Neeche Cloud Save button dabao.", "success");
+  showToast("Question edited! Tap Cloud Save below to apply.", "success");
   renderPyqBulkAuditScreen();
 }
 
@@ -4612,7 +4639,7 @@ async function reverifyBulkAuditFlaggedOnly() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili! Neeche '📋 Copy 2nd-Pass Prompt' se Gemini App me re-check kar lo.", "warn");
+    showToast("No API key found! Use '📋 2nd-Pass Prompt' below to re-check in Gemini App.", "warn");
     return;
   }
 
@@ -4713,10 +4740,10 @@ async function reverifyBulkAuditFlaggedOnly() {
     st.mismatches = nextMismatches;
     st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
     haptic(22);
-    showToast(`⚖️ 2nd-Pass Final Result: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, nextMismatches.length ? "warn" : "success");
+    showToast(`⚖️ 2nd-Pass Final Result: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, nextMismatches.length ? "warn" : "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
-    showToast(err.message || "2nd-pass re-verify fail ho gaya.", "warn");
+    showToast(err.message || "2nd-pass re-verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -4731,10 +4758,10 @@ async function copyBulkPass2ReverifyPrompt() {
   try {
     await navigator.clipboard.writeText(promptText);
     haptic(16);
-    showToast(`📋 ${st.mismatches.length} Flagged Qs ka 2nd-Pass Prompt copy ho gaya! Gemini App me bhej kar neeche paste karo.`, "success");
+    showToast(`📋 Copied 2nd-Pass Prompt for ${st.mismatches.length} flagged Qs! Run in Gemini App and paste below.`, "success");
   } catch (_) {
     cbtDownloadTextFile(`2nd_pass_reverify_${st.mismatches.length}Qs.txt`, promptText);
-    showToast("📁 2nd-Pass Prompt .txt file download ho gayi!", "success");
+    showToast("📁 2nd-Pass Prompt .txt file downloaded!", "success");
   }
   renderPyqBulkAuditScreen();
 }
@@ -4769,9 +4796,9 @@ function renderPyqBulkAuditScreen() {
               ✅ Ready: ${pk.totalQs} Qs (${Math.round(pk.totalChars / 1000)}K chars) • Zero Limit!
             </div>
             <button type="button" class="btn btn-sm btn-success btn-full" style="margin-bottom:7px;" onclick="downloadBulkProAuditTxt()">
-              📁 Download Full Prompt .txt (All ${pk.totalQs} Qs — Gemini App me Attach Karo)
+              📁 Download Full Prompt .txt (All ${pk.totalQs} Qs — Attach in Gemini App)
             </button>
-            <div class="muted" style="font-size:11px;margin-bottom:5px;">Ya Copy-Paste ke liye Safe Parts (${pk.parts.length} ${pk.parts.length === 1 ? "Part" : "Parts"} — text kabhi nahi katega):</div>
+            <div class="muted" style="font-size:11px;margin-bottom:5px;">Or copy Safe Parts below (${pk.parts.length} ${pk.parts.length === 1 ? "Part" : "Parts"} — zero text truncation):</div>
             <div class="btn-row" style="margin:0;">${partBtns}</div>
           </div>`;
       })()
@@ -4781,7 +4808,7 @@ function renderPyqBulkAuditScreen() {
     ? `<div class="card anim-in" style="padding:13px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
            <div>
-             <strong style="font-size:13.5px;">1. Chapters Chuno (No Limit — 100, 200, 500+ Qs)</strong>
+             <strong style="font-size:13.5px;">1. Select Chapters (No Limit — 100, 200, 500+ Qs)</strong>
              <div id="audit-sel-summary" class="muted" style="font-size:11.5px;">${pickedChapters.length}/${st.chapters.length} Selected (${pickedQs} Qs)</div>
            </div>
            <div style="display:flex;gap:5px;">
@@ -4822,7 +4849,7 @@ function renderPyqBulkAuditScreen() {
            </select>
            <select id="audit-model" style="padding:7px 10px;font-size:12.5px;" onchange="if(pyqAuditState) pyqAuditState.modelPref=this.value;">
              <option value="smart" ${st.modelPref !== "strict" ? "selected" : ""}>Auto: 4 Hydrogen + 4 Neon + 2.5 Flash (Backup ON)</option>
-             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Sirf Tier-1 / Judge (No Lite)</option>
+             <option value="strict" ${st.modelPref === "strict" ? "selected" : ""}>Strict: Tier-1 / Judge Only (No Lite)</option>
            </select>
          </div>
 
@@ -4837,15 +4864,15 @@ function renderPyqBulkAuditScreen() {
            <div id="audit-pro-box" class="ai-key-box ${st.lastError || st.proBoxOpen || st.proPack ? "" : "hidden"}" style="margin-top:9px;margin-bottom:0;background:#f8fafc;">
              <div style="font-size:12.5px;font-weight:800;color:var(--navy);margin-bottom:4px;">⚡ 100% Zero-Cutoff Pro App Audit (Unlimited Qs)</div>
              <p class="muted" style="font-size:11.5px;margin-bottom:8px;line-height:1.45;">
-               1) <b>Prepare Prompt</b> dabao → <b>.txt Download</b> karke Gemini App me attach karo, ya <b>Safe Parts</b> ek-ek karke copy karo<br/>
-               2) Gemini App ka JSON reply neeche paste karke <b>Merge / Load</b> dabao (multiple parts sab auto-merge honge!)<br/>
-               3) Flagged questions par 1-click <b>2nd-Pass Re-Verify</b> chala kar Cloud Save kar lo.
+               1) Tap <b>Prepare Prompt</b> → <b>Download .txt</b> and attach in Gemini App, or copy <b>Safe Parts</b> one by one<br/>
+               2) Paste the JSON reply below and tap <b>Merge / Load</b> (multiple parts merge automatically!)<br/>
+               3) Run 1-click <b>2nd-Pass Re-Verify</b> on flagged questions, then Cloud Save.
              </p>
              <button type="button" id="btn-audit-pro-prep" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" ${pickedChapters.length === 0 ? "disabled" : ""} onclick="prepareBulkAuditProPack()">
                ⚡ Prepare Unlimited Prompt (${pickedChapters.length} Ch • ${pickedQs} Qs)
              </button>
              ${proPackHtml}
-             <textarea id="audit-pro-paste-in" style="min-height:88px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON reply yahan paste karo (Part 1, Part 2, ya 2nd-Pass reply)..."></textarea>
+             <textarea id="audit-pro-paste-in" style="min-height:88px;font-size:12px;line-height:1.4;" placeholder="Paste JSON reply from Gemini App here (Part 1, Part 2, or 2nd-Pass reply)..."></textarea>
              <div class="btn-row" style="margin-top:6px;">
                <button type="button" class="btn btn-sm btn-success" style="flex:1;" onclick="importBulkAuditProResult(true)">
                  ✓ Merge / Load JSON${st.proMergedBatches > 0 ? ` (${st.proMergedBatches} Loaded)` : ""}
@@ -4862,13 +4889,13 @@ function renderPyqBulkAuditScreen() {
   const runningHtml = st.running
     ? `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#a5b4fc;padding:14px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-           <strong style="font-size:14px;color:#312e81;">🛡️ 2-Stage Parallel AI Engine Chal Raha Hai...</strong>
+           <strong style="font-size:14px;color:#312e81;">🛡️ 2-Stage Parallel AI Engine Running...</strong>
            <button type="button" class="btn btn-sm btn-danger-outline" onclick="stopPyqBulkAuditEarly()">⏹ Stop & Review</button>
          </div>
          <div class="mastery-bar-track" style="height:8px;margin-bottom:8px;">
            <div id="audit-prog-bar" class="mastery-bar-fill" style="width:4%;background:linear-gradient(90deg,#4f46e5,#06b6d4);"></div>
          </div>
-         <div id="audit-live-banner" class="chip" style="width:100%;text-align:center;">⏳ Shuru ho raha hai...</div>
+         <div id="audit-live-banner" class="chip" style="width:100%;text-align:center;">⏳ Starting...</div>
        </div>`
     : "";
 
@@ -4881,15 +4908,15 @@ function renderPyqBulkAuditScreen() {
       ...Object.entries(st.expFilledByChapter || {}).filter(([, c]) => c > 0).map(([k]) => k)
     ]);
     const saveBtnLabel = hasAnythingToSave
-      ? `☁️ Sabhi Changes (${affectedChapSet.size || 1} Ch${activeFixesCount ? ` • ${activeFixesCount} Fixes` : ""}${totalExpFilled ? ` • +${totalExpFilled} Short Lines` : ""}) Cloud Par Save Karo`
+      ? `☁️ Save All Changes to Cloud (${affectedChapSet.size || 1} Ch${activeFixesCount ? ` • ${activeFixesCount} Fixes` : ""}${totalExpFilled ? ` • +${totalExpFilled} Notes` : ""})`
       : "";
 
     const pendingP1Count = Array.isArray(st.pendingPass1Work) ? st.pendingPass1Work.length : 0;
     const pendingP1CardHtml = pendingP1Count > 0
       ? `<div class="card anim-in" style="border:1.5px solid #f59e0b;background:#fffbeb;padding:14px;">
-           <h3 style="color:#92400e;font-size:15px;">⏸️ Partial Scan: ${st.scannedQsCount}/${st.totalTargetQs} Qs Checked (${pendingP1Count} Qs Baki Hain)</h3>
+           <h3 style="color:#92400e;font-size:15px;">⏸️ Partial Scan: ${st.scannedQsCount}/${st.totalTargetQs} Qs Checked (${pendingP1Count} Remaining)</h3>
            <div class="muted" style="font-size:12px;color:#b45309;margin-top:4px;">
-             API limit ki wajah se ${pendingP1Count} questions check hone se reh gaye the. 20s ruk kar neeche button dabao — wahi baki ${pendingP1Count} questions wahin se check honge!
+             ${pendingP1Count} questions were paused due to API rate limits. Wait ~20s and tap below to resume only the remaining ${pendingP1Count} questions!
            </div>
            <div class="btn-row" style="margin-top:10px;">
              <button type="button" class="btn btn-warn btn-sm" style="flex:1;" onclick="resumePendingBulkPass1()">🔄 Resume Remaining (${pendingP1Count} Qs)</button>
@@ -4899,9 +4926,9 @@ function renderPyqBulkAuditScreen() {
     const pendingP2Count = Array.isArray(st.pendingPass2Suspects) ? st.pendingPass2Suspects.length : 0;
     const pendingP2CardHtml = pendingP2Count > 0
       ? `<div class="card anim-in" style="border:1.5px solid #f59e0b;background:#fffbeb;padding:14px;">
-           <h3 style="color:#92400e;font-size:15px;">⏸️ Pass 2 Pending (${pendingP2Count} Doubtful Qs Baki Hain)</h3>
+           <h3 style="color:#92400e;font-size:15px;">⏸️ Pass 2 Pending (${pendingP2Count} Flagged Qs Remaining)</h3>
            <div class="muted" style="font-size:12px;color:#b45309;margin-top:4px;">
-             Pass 1 (${st.scannedQsCount} Qs) complete ho gaya tha, par API 1-min limit ki wajah se in <b>${pendingP2Count} sawalon</b> ka Google Judge check baki hai. 20s ruk kar neeche button dabao — Pass 1 dubara nahi chalega!
+             Pass 1 (${st.scannedQsCount} Qs) completed, but <b>${pendingP2Count} flagged questions</b> still need the Pass 2 Judge check due to rate limits. Wait ~20s and tap below — Pass 1 will not re-run!
            </div>
            <div class="btn-row" style="margin-top:10px;">
              <button type="button" class="btn btn-warn btn-sm" style="flex:1;" onclick="retryPendingBulkPass2()">🔄 Retry Pass 2 Only (${pendingP2Count} Qs)</button>
@@ -4920,11 +4947,11 @@ function renderPyqBulkAuditScreen() {
     } else if (!st.mismatches.length && !st.lastError) {
       resultsHtml = `
         <div class="card anim-in" style="border-color:#6ee7b7;background:#ecfdf5;padding:15px;">
-          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! Koi Galat Answer Ya Sawal Nahi Mila</h3>
+          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! No Wrong Answers or Issues Found</h3>
           <div class="muted" style="font-size:12.5px;color:#047857;margin-top:4px;">
-            Total <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters) verify hue${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
-            ${st.clearedFalseAlarms > 0 ? `<br/>⚖️ 2nd-Pass Judge ne <b>${st.clearedFalseAlarms}</b> false alarms khud clear kar diye.` : ""}
-            ${totalExpFilled > 0 ? `<br/>✨ <b>${totalExpFilled}</b> short lines / explanations ready hain save karne ke liye.` : ""}
+            Verified <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters)${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
+            ${st.clearedFalseAlarms > 0 ? `<br/>⚖️ 2nd-Pass Judge automatically cleared <b>${st.clearedFalseAlarms}</b> false alarms.` : ""}
+            ${totalExpFilled > 0 ? `<br/>✨ <b>${totalExpFilled}</b> new exam notes are ready to save.` : ""}
           </div>
           ${
             saveBtnLabel
@@ -4944,11 +4971,11 @@ function renderPyqBulkAuditScreen() {
 
           const faultLabel =
             mm.issueType === "bad_question"
-              ? "⚠️ Sawal Galat / Adhura Hai"
+              ? "⚠️ Faulty / Incomplete Question"
               : mm.issueType === "bad_options"
-              ? "⚠️ Options Galat Hain"
+              ? "⚠️ Faulty Options"
               : mm.issueType === "outdated"
-              ? "⏳ Outdated Sawal"
+              ? "⏳ Outdated Question"
               : "";
 
           const optsHtml = ["A", "B", "C", "D"]
@@ -4959,9 +4986,9 @@ function renderPyqBulkAuditScreen() {
               const bg = isAi ? "#ecfdf5" : isManualSel ? "#eef2ff" : isOld ? "#ffe4e6" : "#fff";
               const bd = isAi ? "#6ee7b7" : isManualSel ? "#818cf8" : isOld ? "#fda4af" : "var(--border)";
               const lbl = isAi
-                ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>`
+                ? ` <b style="color:var(--success);">(AI Verified ✓)</b>`
                 : isOld
-                ? ` <b style="color:var(--danger);">(Purana${isEdited ? " Updated" : ""})</b>`
+                ? ` <b style="color:var(--danger);">(Old${isEdited ? " Updated" : ""})</b>`
                 : "";
               return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(mm.options[k])}${lbl}</div>`;
             })
@@ -4992,7 +5019,7 @@ function renderPyqBulkAuditScreen() {
               </div>
               <div style="font-size:13.5px;font-weight:700;line-height:1.45;margin-bottom:8px;white-space:pre-wrap;">${esc(mm.text)}</div>
               ${optsHtml}
-              ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Kyun Galat Hai:</b> ${esc(mm.issueNote)}</div>` : ""}
+              ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Why Flagged:</b> ${esc(mm.issueNote)}</div>` : ""}
               ${mm.aiExp && !mm.customExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 Real Solution / Short Line (${mm.aiCorrect || "Note"}):</b> ${esc(mm.aiExp)}</div>` : ""}
               ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Short Line (Option ${mm.customExpForOpt}):</b> ${esc(mm.customExp)}</div>` : ""}
               ${renderAdminGoogleSourcesHtml(mm.sources)}
@@ -5001,12 +5028,12 @@ function renderPyqBulkAuditScreen() {
                 ${
                   !isFault && mm.aiCorrect
                     ? `<button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
-                         ${mm.chosenAction === "ai" ? "✓ " : ""}AI Wala (${mm.aiCorrect})
+                         ${mm.chosenAction === "ai" ? "✓ " : ""}Use AI (${mm.aiCorrect})
                        </button>`
                     : ""
                 }
                 <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${mm.uid}', 'keep')">
-                  ${isKeep ? "✓ " : ""}Purana (${mm.oldCorrect}) Rakho
+                  ${isKeep ? "✓ " : ""}Keep (${mm.oldCorrect})
                 </button>
                 <button type="button" class="btn btn-sm btn-outline" onclick="openAuditEditQuestionModal('${mm.uid}')">✏️ Edit Q</button>
                 ${
@@ -5035,7 +5062,7 @@ function renderPyqBulkAuditScreen() {
         <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <div>
-              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Verified Issues Mile!</strong>
+              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Verified Issues Found!</strong>
               <div class="muted" style="font-size:11.5px;color:#9f1239;">
                 Scanned: ${st.scannedQsCount} Qs (${st.scannedChaptersCount} Ch)${st.clearedFalseAlarms ? ` • ⚖️ ${st.clearedFalseAlarms} false alarms auto-removed` : ""}${totalExpFilled ? ` • ✨ +${totalExpFilled} Short Lines` : ""}${st.usedModel ? ` • ${esc(st.usedModel)}` : ""}
               </div>
@@ -5047,7 +5074,7 @@ function renderPyqBulkAuditScreen() {
           </div>
           <div class="btn-row" style="margin:6px 0 8px;">
             <button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="reverifyBulkAuditFlaggedOnly()">
-              ⚖️ 2nd-Pass Re-Verify Sirf In ${st.mismatches.length} Par (API)
+              ⚖️ 2nd-Pass Re-Verify These ${st.mismatches.length} Only (API)
             </button>
             <button type="button" class="btn btn-sm btn-outline" onclick="copyBulkPass2ReverifyPrompt()">
               📋 2nd-Pass Prompt (App)
@@ -5057,7 +5084,7 @@ function renderPyqBulkAuditScreen() {
           ${
             saveBtnLabel
               ? `<button type="button" id="btn-audit-save" class="btn btn-success btn-full" onclick="savePyqBulkAuditFixes()">${saveBtnLabel}</button>`
-              : `<div class="muted" style="font-size:12px;">Koi fix, edit ya explanation select karo save karne ke liye.</div>`
+              : `<div class="muted" style="font-size:12px;">Select at least one fix, edit, or note to save.</div>`
           }
         </div>
         ${cards}
@@ -5092,7 +5119,7 @@ function renderPyqBulkAuditScreen() {
 function stopPyqBulkAuditEarly() {
   if (!pyqAuditState || !pyqAuditState.running) return;
   pyqAuditState.abortRequested = true;
-  showToast("Current batch complete hote hi ruk jayega aur ab tak ke results dikhenge.");
+  showToast("Will pause after the current batch finishes and show all results so far.");
 }
 
 async function runPyqBulkAuditScan() {
@@ -5102,13 +5129,13 @@ async function runPyqBulkAuditScan() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle PYQ Studio → Photo / PDF AI me ⚙️ Gemini API Key save karo!", "warn");
+    showToast("Save your ⚙️ Gemini API Key in PYQ Studio → Photo / PDF AI first!", "warn");
     return;
   }
 
   const picked = st.chapters.filter((m) => st.selectedIds[m.id]);
   if (!picked.length) {
-    showToast("Kam se kam 1 chapter select karo!", "warn");
+    showToast("Select at least 1 chapter!", "warn");
     return;
   }
 
@@ -5131,7 +5158,7 @@ async function runPyqBulkAuditScan() {
   renderPyqBulkAuditScreen();
 
   const startedMs = Date.now();
-  let statusText = "⏳ Chapters cloud se load ho rahe hain...";
+  let statusText = "⏳ Loading chapters from cloud...";
   let progressPct = 4;
 
   const updateBanner = () => {
@@ -5172,7 +5199,7 @@ async function runPyqBulkAuditScan() {
     st.totalTargetQs = flatWork.length;
     if (!flatWork.length) {
       st.scannedDone = true;
-      showToast("Sabhi selected questions me short lines pehle se hain!", "success");
+      showToast("All selected questions already have exam notes!", "success");
       return;
     }
 
@@ -5226,10 +5253,10 @@ async function runPyqBulkAuditScan() {
       const totalExp = Object.values(st.expFilledByChapter).reduce((a, b) => a + b, 0);
       if (blkExpRes.failedItems && blkExpRes.failedItems.length > 0) {
         st.pendingPass1Work = blkExpRes.failedItems;
-        st.lastError = `Sirf ${st.scannedQsCount}/${st.totalTargetQs} Qs ki short line ban payi (${blkExpRes.failedItems.length} Qs API limit par ruk gaye).`;
-        showToast(`⚠️ ${totalExp} Short Lines bani, ${blkExpRes.failedItems.length} baki hain!`, "warn");
+        st.lastError = `Generated notes for ${st.scannedQsCount}/${st.totalTargetQs} Qs (${blkExpRes.failedItems.length} paused by API rate limit).`;
+        showToast(`⚠️ Generated ${totalExp} exam notes; ${blkExpRes.failedItems.length} remaining!`, "warn");
       } else {
-        showToast(`✨ ${totalExp} Short Lines ready! Neeche Cloud Save button dabao.`, "success");
+        showToast(`✨ ${totalExp} exam notes ready! Tap Cloud Save below.`, "success");
       }
       return;
     }
@@ -5314,12 +5341,12 @@ async function runPyqBulkAuditScan() {
       st.pendingPass1Work.push(...blkP1Res.failedItems);
     }
     if (st.pendingPass1Work.length > 0) {
-      st.lastError = `Pass 1 me ${st.scannedQsCount}/${st.totalTargetQs} Qs check hue (${st.pendingPass1Work.length} Qs baki hain). Neeche 'Resume Remaining' dabao.`;
+      st.lastError = `Pass 1 checked ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining). Tap 'Resume Remaining' below.`;
     }
 
     // PASS 2: 2ND-TIME DEEP RE-ANALYSIS ONLY ON FLAGGED QUESTIONS!
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
-      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} doubtful) • 4s cool-down ke baad Pass 2 (Google Judge)...`;
+      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} flagged) • Starting Pass 2 Judge after 4s cooldown...`;
       updateBanner();
       await new Promise((r) => setTimeout(r, 4000));
 
@@ -5406,7 +5433,7 @@ async function runPyqBulkAuditScan() {
           } catch (jErr) {
             console.warn("Bulk Pass-2 Judge skipped batch due to API limit:", jErr);
             st.pendingPass2Suspects.push(...jChunk);
-            st.lastError = "Pass 2 (Google Judge) API limit par ruk gaya: " + ((jErr && jErr.message) || "429") + " — neeche 1-Click 'Retry Pass 2 Only' se sirf bache hue sawal verify kar lo.";
+            st.lastError = "Pass 2 Judge paused by API rate limit: " + ((jErr && jErr.message) || "429") + " — tap 'Retry Pass 2 Only' below to verify remaining items.";
           }
 
           progressPct = Math.min(99, 75 + Math.round((judgedSoFar / Math.max(1, pass1Suspects.length)) * 24));
@@ -5421,27 +5448,27 @@ async function runPyqBulkAuditScan() {
     haptic(25);
     if (st.pendingPass2Suspects && st.pendingPass2Suspects.length > 0) {
       showToast(
-        `⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs baki hain (20s baad 'Retry Pass 2 Only' dabao).`,
+        `⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs remaining (tap 'Retry Pass 2 Only' in 20s).`,
         "warn"
       );
     } else if (st.mismatches.length > 0) {
       showToast(
-        `🚨 2-Stage Final: ${st.mismatches.length} Pakke Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
+        `🚨 2-Stage Final: ${st.mismatches.length} Confirmed Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ Sabhi ${st.scannedQsCount} Qs 100% Sahi Hain!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms clear)` : ""} • ${totalSec}s`,
+        `✅ All ${st.scannedQsCount} Qs Verified 100% Correct!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "success"
       );
     }
   } catch (err) {
     console.error(err);
-    st.lastError = (err && err.message) || "AI Audit me network/limit issue aaya.";
+    st.lastError = (err && err.message) || "Network or rate-limit issue during AI Audit.";
     st.scannedDone = st.scannedQsCount > 0;
     showToast(
       st.mismatches.length > 0
-        ? `Audit ruk gaya par ab tak ${st.mismatches.length} verified issues safe hain.`
+        ? `Audit paused, but ${st.mismatches.length} verified issues are saved safely.`
         : st.lastError,
       "warn"
     );
@@ -5493,7 +5520,7 @@ async function savePyqBulkAuditFixes() {
 
   const idsToSave = Array.from(dirtyIds);
   if (!idsToSave.length) {
-    showToast("Save karne ke liye koi change select nahi hai.", "warn");
+    showToast("No changes selected to save.", "warn");
     return;
   }
 
@@ -5532,15 +5559,15 @@ async function savePyqBulkAuditFixes() {
     });
 
     haptic(28);
-    showToast(`🔥 Changes (${savedChapters} Chapters) Cloud Par Save Ho Gaye!`, "success");
+    showToast(`🔥 Saved changes across ${savedChapters} chapters to cloud!`, "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
     console.error(err);
     if (statusEl) {
-      statusEl.innerHTML = `<div class="bulk-error-box">Save ${savedChapters}/${idsToSave.length} par ruk gaya. Internet check karke dobara dabao.</div>`;
+      statusEl.innerHTML = `<div class="bulk-error-box">Save paused at ${savedChapters}/${idsToSave.length}. Check your internet and tap again.</div>`;
     }
     if (btn) btn.disabled = false;
-    showToast("Cloud save me error aaya!", "warn");
+    showToast("Error saving to cloud!", "warn");
   }
 }
 
@@ -5564,11 +5591,11 @@ async function prepareBulkAuditProPack() {
   if (!st || st.running) return;
   const picked = st.chapters.filter((m) => st.selectedIds[m.id]);
   if (!picked.length) {
-    showToast("Kam se kam 1 chapter select karo!", "warn");
+    showToast("Select at least 1 chapter!", "warn");
     return;
   }
 
-  setLoading(true, "Unlimited Prompt taiyaar ho raha hai...");
+  setLoading(true, "Preparing Unlimited Prompt...");
   try {
     const blocks = [];
     st.proPickedIds = [];
@@ -5590,7 +5617,7 @@ async function prepareBulkAuditProPack() {
     });
 
     if (!blocks.length) {
-      showToast("Selected chapters me koi questions nahi mile.", "warn");
+      showToast("No questions found in selected chapters.", "warn");
       return;
     }
 
@@ -5610,7 +5637,7 @@ async function prepareBulkAuditProPack() {
     renderPyqBulkAuditScreen();
   } catch (err) {
     console.error(err);
-    showToast("Chapters load karne me dikkat aayi.", "warn");
+    showToast("Could not load chapters.", "warn");
   } finally {
     setLoading(false);
   }
@@ -5624,15 +5651,15 @@ async function downloadBulkProAuditTxt() {
   let copiedNote = "";
   if (ok && navigator.clipboard && navigator.clipboard.writeText) {
     try {
-      await navigator.clipboard.writeText("Attached .txt file me diye gaye sabhi MCQs ko file ke rules ke hisaab se deeply audit karo aur sirf valid JSON array return karo.");
-      copiedNote = " + short prompt copy ho gaya!";
+      await navigator.clipboard.writeText("Deeply audit all MCQs in the attached .txt file following every rule inside the file, and return ONLY a valid JSON array.");
+      copiedNote = " + short prompt copied!";
     } catch (_) {}
   }
   haptic(16);
   showToast(
     ok
-      ? `📁 ${fname} download ho gayi${copiedNote} Gemini App me file attach karke paste & send karo.`
-      : "Download fail hua — neeche ke Safe Parts copy kar lo.",
+      ? `📁 ${fname} downloaded${copiedNote} Attach the file in Gemini App, paste & send.`
+      : "Download failed — copy the Safe Parts below instead.",
     ok ? "success" : "warn"
   );
 }
@@ -5645,11 +5672,11 @@ async function copyBulkProChunk(partIdx) {
     await navigator.clipboard.writeText(part.promptText);
     st.proCopiedParts[partIdx] = true;
     haptic(16);
-    showToast(`📋 ${part.label} (${Math.round(part.charCount / 1000)}K chars) copy ho gaya!`, "success");
+    showToast(`📋 Copied ${part.label} (${Math.round(part.charCount / 1000)}K chars)!`, "success");
     renderPyqBulkAuditScreen();
   } catch (_) {
     cbtDownloadTextFile(`GapShap_Part${part.partNum}_${part.qCount}Qs.txt`, part.promptText);
-    showToast("Clipboard block hua — Part .txt file download kar di hai!", "warn");
+    showToast("Clipboard blocked — downloaded Part .txt file instead!", "warn");
   }
 }
 
@@ -5659,13 +5686,13 @@ async function importBulkAuditProResult(mergeMode = true) {
   const box = document.getElementById("audit-pro-paste-in");
   const raw = ((box && box.value) || "").trim();
   if (!raw) {
-    showToast("Pehle Gemini App ka JSON reply yahan paste karo!", "warn");
+    showToast("Paste the JSON reply from Gemini App here first!", "warn");
     return;
   }
 
   const arr = parseProAuditJsonArray(raw);
   if (arr === null) {
-    showToast("Valid JSON nahi mila — Gemini App ka [...] wala reply poora copy karke paste karo.", "warn");
+    showToast("No valid JSON found — copy and paste the full [...] reply from Gemini App.", "warn");
     return;
   }
 
@@ -5728,7 +5755,7 @@ async function importBulkAuditProResult(mergeMode = true) {
       st.proPass2Source = "";
       if (box) box.value = "";
       haptic(22);
-      showToast(`⚖️ Pending Pass-2 Applied: ${confirmedNew} Pakke Issues • ${cleared} False Alarms Clear!`, confirmedNew ? "warn" : "success");
+      showToast(`⚖️ Pending Pass-2 Applied: ${confirmedNew} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmedNew ? "warn" : "success");
       renderPyqBulkAuditScreen();
       return;
     }
@@ -5771,12 +5798,12 @@ async function importBulkAuditProResult(mergeMode = true) {
       st.proPass2Source = "";
       if (box) box.value = "";
       haptic(22);
-      showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Pakke Issues • ${cleared} False Alarms Clear!`, "success");
+      showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, "success");
       renderPyqBulkAuditScreen();
       return;
     }
 
-    showToast("⚠️ Is JSON me sirf 'idx' hai ('c'/'q' nahi) aur koi pending Pass-2 list nahi mili — galat overwrite rok diya gaya.", "warn");
+    showToast("⚠️ This JSON only has 'idx' (missing 'c'/'q') and no pending Pass-2 list exists — prevented accidental overwrite.", "warn");
     return;
   }
 
@@ -5794,14 +5821,14 @@ async function importBulkAuditProResult(mergeMode = true) {
   }
 
   if (!pickedIds.length) {
-    showToast("Pehle chapters select karke 'Prepare Unlimited Prompt' dabao!", "warn");
+    showToast("Select chapters and tap 'Prepare Unlimited Prompt' first!", "warn");
     return;
   }
 
   // Ensure banks are loaded (even after reload)
   const missingIds = pickedIds.filter((pid) => !st.loadedBanks[pid]);
   if (missingIds.length) {
-    setLoading(true, "Chapters sync ho rahe hain...");
+    setLoading(true, "Syncing chapters...");
     try {
       await Promise.all(
         missingIds.map(async (pid) => {
@@ -5899,7 +5926,7 @@ async function importBulkAuditProResult(mergeMode = true) {
   if (st.mismatches.length > 0 || newExps > 0) {
     showToast(`🚀 Merged! ${st.mismatches.length} Issues${newExps ? ` • +${newExps} Short Lines` : ""} ready!`, "success");
   } else {
-    showToast(`✅ Is part me sabhi Questions 100% Sahi Hain!`, "success");
+    showToast(`✅ All questions in this part are 100% correct!`, "success");
   }
   renderPyqBulkAuditScreen();
 }
@@ -5924,13 +5951,13 @@ async function downloadStudioProAuditTxt() {
   let copiedNote = "";
   if (ok && navigator.clipboard && navigator.clipboard.writeText) {
     try {
-      await navigator.clipboard.writeText("Attached .txt file me diye gaye sabhi MCQs ko file ke rules ke hisaab se deeply audit karo aur sirf valid JSON array return karo.");
-      copiedNote = " + short prompt copy ho gaya!";
+      await navigator.clipboard.writeText("Deeply audit all MCQs in the attached .txt file following every rule inside the file, and return ONLY a valid JSON array.");
+      copiedNote = " + short prompt copied!";
     } catch (_) {}
   }
   haptic(16);
   showToast(
-    ok ? `📁 ${fname} download ho gayi${copiedNote} Gemini App me attach karke paste & send karo.` : "Download fail hua.",
+    ok ? `📁 ${fname} downloaded${copiedNote} Attach in Gemini App, paste & send.` : "Download failed.",
     ok ? "success" : "warn"
   );
 }
@@ -5948,10 +5975,10 @@ async function copyStudioProChunk(partIdx = 0) {
       btn.textContent = `✓ ${part.label}`;
     }
     haptic(16);
-    showToast(`📋 ${part.label} copy ho gaya!`, "success");
+    showToast(`📋 Copied ${part.label}!`, "success");
   } catch (_) {
     cbtDownloadTextFile(`Studio_Part${part.partNum}_${part.qCount}Qs.txt`, part.promptText);
-    showToast("Clipboard block hua — Part .txt file download ho gayi!", "warn");
+    showToast("Clipboard blocked — downloaded Part .txt file instead!", "warn");
   }
 }
 
@@ -5960,13 +5987,13 @@ function importStudioProAuditResult(mergeMode = true) {
   const box = document.getElementById("ps-studio-pro-audit-in");
   const raw = ((box && box.value) || "").trim();
   if (!raw) {
-    showToast("Pehle Gemini App ka JSON reply yahan paste karo!", "warn");
+    showToast("Paste the JSON reply from Gemini App here first!", "warn");
     return;
   }
 
   const arr = parseProAuditJsonArray(raw);
   if (arr === null) {
-    showToast("Valid JSON nahi mila — Gemini App ka [...] reply paste karo.", "warn");
+    showToast("No valid JSON found — paste the [...] reply from Gemini App.", "warn");
     return;
   }
 
@@ -6013,9 +6040,9 @@ function importStudioProAuditResult(mergeMode = true) {
   haptic(20);
   savePyqStudioDraft(true);
   if (flagged > 0 || expAdded > 0) {
-    showToast(`🚨 ${flagged} Issues highlight hue${expAdded ? ` • +${expAdded} Short Lines add hui` : ""}!`, flagged ? "warn" : "success");
+    showToast(`🚨 Highlighted ${flagged} issues${expAdded ? ` • +${expAdded} exam notes added` : ""}!`, flagged ? "warn" : "success");
   } else {
-    showToast(`✅ Sabhi answers 100% sahi hain!`, "success");
+    showToast(`✅ All answers are 100% correct!`, "success");
   }
   renderPyqUploadStudio();
 }
@@ -6029,12 +6056,12 @@ async function verifySingleStudioQWithGoogle(qIdx) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle Photo / PDF → AI tab me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
     return;
   }
 
   const q = pyqStudio.questions[qIdx];
-  setLoading(true, `🌐 Q#${qIdx + 1} Live Google Search par verify ho raha hai...`);
+  setLoading(true, `🌐 Verifying Q#${qIdx + 1} with Live Google Search...`);
   try {
     const sup = {
       qIdx,
@@ -6056,7 +6083,7 @@ async function verifySingleStudioQWithGoogle(qIdx) {
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
-    if (!jItem) throw new Error("Google Verify response khaali mila.");
+    if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
     const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
@@ -6070,22 +6097,22 @@ async function verifySingleStudioQWithGoogle(qIdx) {
       q._aiVerified = true;
       if (jExp) q.explanation = jExp;
       haptic(18);
-      showToast(`🌐 Google Verified (${jRes.usedModel || "AI"}): Q#${qIdx + 1} ka Saved Answer (${q.correct}) 100% SAHI hai!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
+      showToast(`🌐 Verified (${jRes.usedModel || "AI"}): Q#${qIdx + 1} Saved Answer (${q.correct}) is 100% CORRECT!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp, sources };
       q._aiVerified = false;
       haptic(20);
-      showToast(`🌐 Google Check: Q#${qIdx + 1} me issue mila (${verdict})!`, "warn");
+      showToast(`🌐 Verify Check: Issue found in Q#${qIdx + 1} (${verdict})!`, "warn");
     } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== q.correct) {
       q._aiMismatch = { issueType: "wrong_answer", aiCorrect: jAns, aiExp: jExp, issueNote: jNote, sources };
       q._aiVerified = false;
       haptic(20);
-      showToast(`🌐 Google Check: Q#${qIdx + 1} ka sahi answer Option ${jAns} hai!`, "warn");
+      showToast(`🌐 Verify Check: Correct answer for Q#${qIdx + 1} is Option ${jAns}!`, "warn");
     }
     savePyqStudioDraft(true);
     renderPyqUploadStudio();
   } catch (err) {
-    showToast(err.message || "Google Verify fail ho gaya.", "warn");
+    showToast(err.message || "Verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -6101,11 +6128,11 @@ async function verifySingleAuditQWithGoogle(uidVal) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Pehle PYQ Studio → Photo / PDF AI me ⚙️ API Key setup karo!", "warn");
+    showToast("Set up your ⚙️ API Key in PYQ Studio → Photo / PDF AI first!", "warn");
     return;
   }
 
-  setLoading(true, `🌐 Q${mm.qIndex + 1} Live Google Search par verify ho raha hai...`);
+  setLoading(true, `🌐 Verifying Q${mm.qIndex + 1} with Live Google Search...`);
   try {
     const sup = {
       text: mm.text,
@@ -6126,7 +6153,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
-    if (!jItem) throw new Error("Google Verify response khaali mila.");
+    if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
     const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
@@ -6145,7 +6172,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
       st.mismatches.splice(mmIdx, 1);
       st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
       haptic(18);
-      showToast(`🌐 Google Verified (${jRes.usedModel || "AI"}): Q${mm.qIndex + 1} ka Purana Answer (${mm.oldCorrect}) SAHI tha — list se hata diya!`, "success");
+      showToast(`🌐 Verified (${jRes.usedModel || "AI"}): Q${mm.qIndex + 1} Saved Answer (${mm.oldCorrect}) is CORRECT — cleared from list!`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       st.mismatches[mmIdx] = { ...mm, issueType: verdict, issueNote: jNote || jExp, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, sources, chosenAction: "keep" };
       haptic(18);
@@ -6153,11 +6180,11 @@ async function verifySingleAuditQWithGoogle(uidVal) {
     } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== mm.oldCorrect) {
       st.mismatches[mmIdx] = { ...mm, issueType: "wrong_answer", issueNote: jNote, aiCorrect: jAns, aiExp: jExp || mm.aiExp, sources, chosenAction: "ai" };
       haptic(18);
-      showToast(`🌐 Google Confirmed: Option ${jAns} sahi hai${sources.length ? ` (${sources.length} proof links)` : ""}!`, "success");
+      showToast(`🌐 Confirmed: Option ${jAns} is correct${sources.length ? ` (${sources.length} proof links)` : ""}!`, "success");
     }
     renderPyqBulkAuditScreen();
   } catch (err) {
-    showToast(err.message || "Google Verify fail ho gaya.", "warn");
+    showToast(err.message || "Verification failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -6174,7 +6201,7 @@ async function retryPendingBulkPass2() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili!", "warn");
+    showToast("No API key found!", "warn");
     return;
   }
 
@@ -6252,18 +6279,18 @@ async function retryPendingBulkPass2() {
           });
         } catch (jErr) {
           st.pendingPass2Suspects.push(...jChunk);
-          st.lastError = "Pass 2 retry limit par ruk gaya: " + ((jErr && jErr.message) || "429");
+          st.lastError = "Pass 2 retry paused by rate limit: " + ((jErr && jErr.message) || "429");
         }
       }
     });
 
     haptic(22);
     if (st.pendingPass2Suspects.length > 0) {
-      showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs abhi bhi pending hain — 20s baad retry karo.`, "warn");
+      showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs still pending — retry in 20s.`, "warn");
     } else if (st.mismatches.length > 0) {
-      showToast(`⚖️ Pass 2 Complete (${st.usedModel || "AI"}): ${st.mismatches.length} Pakke Issues!`, "warn");
+      showToast(`⚖️ Pass 2 Complete (${st.usedModel || "AI"}): ${st.mismatches.length} Confirmed Issues!`, "warn");
     } else {
-      showToast(`✅ Pass 2 Complete (${st.usedModel || "AI"}): Sabhi Questions 100% Sahi Hain!`, "success");
+      showToast(`✅ Pass 2 Complete (${st.usedModel || "AI"}): All Questions 100% Correct!`, "success");
     }
     renderPyqBulkAuditScreen();
   } finally {
@@ -6288,10 +6315,10 @@ async function copyPendingPass2Prompt() {
   try {
     await navigator.clipboard.writeText(txt);
     haptic(16);
-    showToast(`📋 ${formatted.length} Pending Qs ka Pass-2 Prompt copy ho gaya! Gemini App ka reply neeche Pro Box me paste karo.`, "success");
+    showToast(`📋 Copied Pass-2 Prompt for ${formatted.length} pending Qs! Paste the Gemini App reply in the Pro Box below.`, "success");
   } catch (_) {
     cbtDownloadTextFile(`Pending_Pass2_${formatted.length}Qs.txt`, txt);
-    showToast("📁 Pending Qs ki .txt file download ho gayi! Gemini App ka reply neeche paste karo.", "success");
+    showToast("📁 Downloaded .txt file for pending Qs! Paste the Gemini App reply below.", "success");
   }
   renderPyqBulkAuditScreen();
   const pasteBox = document.getElementById("audit-pro-paste-in");
@@ -6306,7 +6333,7 @@ async function resumePendingBulkPass1() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("API Key nahi mili!", "warn");
+    showToast("No API key found!", "warn");
     return;
   }
 
@@ -6352,7 +6379,7 @@ async function resumePendingBulkPass1() {
       });
       if (res.failedItems && res.failedItems.length) {
         st.pendingPass1Work = res.failedItems;
-        st.lastError = `${res.failedItems.length} Qs abhi bhi baki hain.`;
+        st.lastError = `${res.failedItems.length} Qs are still remaining.`;
       }
       renderPyqBulkAuditScreen();
       return;
@@ -6401,7 +6428,7 @@ async function resumePendingBulkPass1() {
 
     if (p1Res.failedItems && p1Res.failedItems.length) {
       st.pendingPass1Work = p1Res.failedItems;
-      st.lastError = `${p1Res.failedItems.length} Qs abhi bhi limit se baki hain.`;
+      st.lastError = `${p1Res.failedItems.length} Qs are still pending due to rate limits.`;
     }
     if (pass1Suspects.length > 0) {
       st.pendingPass2Suspects.push(...pass1Suspects);
@@ -6411,7 +6438,7 @@ async function resumePendingBulkPass1() {
     renderPyqBulkAuditScreen();
   } catch (err) {
     st.pendingPass1Work = workQueue;
-    st.lastError = (err && err.message) || "Resume fail hua.";
+    st.lastError = (err && err.message) || "Resume failed.";
     showToast(st.lastError, "warn");
     renderPyqBulkAuditScreen();
   } finally {
