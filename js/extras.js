@@ -1230,7 +1230,7 @@ function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
         </div>
         <button type="button" ${isPreview ? "" : `id="cbt-blitz-star-${qIdx}"`} data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star Lagao"}</button>
       </div>
-      <div class="q-text">${esc(q.text)}</div>
+      <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
       ${optsHtml}
     </div>`;
 }
@@ -1263,10 +1263,10 @@ function cbtRenderBlitzScreen() {
                 ${badge}
               </div>
             </div>
-            <div class="q-text" style="font-size:14.5px;margin-bottom:8px;">${esc(q.text)}</div>
+            <div class="q-text" data-cbt-fmt="1" style="font-size:14.5px;margin-bottom:8px;">${cbtFormatQuestionHtml(q.text)}</div>
             <div class="vault-ans-box">
               <div><b>✓ Sahi Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
-              ${q.explanation ? `<div style="margin-top:4px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
+              ${q.explanation ? `<div class="cbt-vault-exp-wrap">${cbtFormatExpHtml(q.explanation)}</div>` : ""}
             </div>
           </div>`;
       })
@@ -1477,16 +1477,29 @@ function cbtExBindHooks() {
     window.stopAllTimers.__cbtExWrapped = true;
   }
 
-  // Rename "Palette" -> "▦ All Qs" cleanly on active exam screens (NO horizontal strip in exams!)
+  // Rename "Palette" -> "▦ All Qs" + Format statements/match tables across all exam & review screens
   ["renderExamScreen", "renderPyqExamScreen", "renderPersonalExamScreen"].forEach((fnName) => {
     if (typeof window[fnName] === "function" && !window[fnName].__cbtPalRenamed) {
       const orig = window[fnName];
       window[fnName] = function (...args) {
         const res = orig.apply(this, args);
         cbtExRenamePaletteButtons();
+        cbtEnhanceQuestionNodes(document.getElementById("main-view"));
         return res;
       };
       window[fnName].__cbtPalRenamed = true;
+    }
+  });
+
+  ["renderPyqReadMode", "renderRevisionQuiz", "renderVaultFlashcardScreen"].forEach((fnName) => {
+    if (typeof window[fnName] === "function" && !window[fnName].__cbtQFmtWrapped) {
+      const orig = window[fnName];
+      window[fnName] = function (...args) {
+        const res = orig.apply(this, args);
+        cbtEnhanceQuestionNodes(document.getElementById("main-view"));
+        return res;
+      };
+      window[fnName].__cbtQFmtWrapped = true;
     }
   });
 
@@ -1858,7 +1871,7 @@ function cbtTbPickOption(qId, opt) {
     const navRow = card.querySelector(".cbt-tb-nav-row");
     const expDiv = document.createElement("div");
     expDiv.className = "exp-box cbt-tb-exp";
-    expDiv.innerHTML = `<b>💡 Short Line:</b> ${esc(expText)}`;
+    expDiv.innerHTML = cbtFormatExpHtml(expText);
     if (navRow && navRow.parentNode) navRow.parentNode.insertBefore(expDiv, navRow);
     else card.appendChild(expDiv);
   }
@@ -1890,7 +1903,7 @@ function cbtTbBuildCardHtml(idx) {
     .join("");
   const expText = q.explanation ? String(q.explanation).trim() : "";
   const feedbackHtml = picked && expText
-    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    ? `<div class="exp-box cbt-tb-exp">${cbtFormatExpHtml(expText)}</div>`
     : "";
   const isSt = item.starKey && typeof cbtIsQuestionStarred === "function"
     ? cbtIsQuestionStarred(item.starKey, Boolean(item.examMarked))
@@ -1909,7 +1922,7 @@ function cbtTbBuildCardHtml(idx) {
         </div>
       </div>
 
-      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
+      <div class="q-text cbt-tb-qtext" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
       ${optsHtml}
       ${feedbackHtml}
     </div>`;
@@ -2056,7 +2069,7 @@ function cbtBuildExamCardPreviewHtml(opts) {
         </button>
       </div>
       ${examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(examTag)}</span></div>` : ""}
-      <div class="q-text">${esc(q.text)}</div>
+      <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
       ${optsHtml}
       ${hintText ? `<div class="tap-hint">${esc(hintText)}</div>` : ""}
     </div>`;
@@ -2277,7 +2290,7 @@ function cbtGetActiveSliderTarget() {
             <div class="q-topbar">
               <span class="q-num-badge">⚡ ${ni + 1}/${revQuizItems.length}</span>
             </div>
-            <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;">${esc(it.q.text)}</div>
+            <div class="q-text" data-cbt-fmt="1" style="font-size:16px;line-height:1.55;margin-bottom:6px;">${cbtFormatQuestionHtml(it.q.text)}</div>
             <div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;">
               <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">🧠 Bina options ke mann me sahi answer socho...</div>
               <span class="btn btn-purple btn-sm">👁 Tap To Flip (Answer Dekho)</span>
@@ -2298,7 +2311,7 @@ function cbtGetActiveSliderTarget() {
         return `<div class="card">
           <div class="q-topbar"><span class="q-num-badge">Q ${ni + 1} / ${revQuizItems.length}</span></div>
           <div class="muted" style="font-size:12px;margin-bottom:8px;"><b>${esc(it.subTitle || "")}</b></div>
-          <div class="q-text">${esc(it.q.text)}</div>
+          <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(it.q.text)}</div>
           ${optsHtml}
         </div>`;
       }
@@ -2925,7 +2938,7 @@ function cbtUvPickOption(uidKey, opt) {
     const navRow = card.querySelector(".cbt-tb-nav-row");
     const expDiv = document.createElement("div");
     expDiv.className = "exp-box cbt-tb-exp";
-    expDiv.innerHTML = `<b>💡 Short Line:</b> ${esc(expText)}`;
+    expDiv.innerHTML = cbtFormatExpHtml(expText);
     if (navRow && navRow.parentNode) navRow.parentNode.insertBefore(expDiv, navRow);
     else card.appendChild(expDiv);
   }
@@ -3048,7 +3061,7 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
   const expText = q.explanation ? String(q.explanation).trim() : "";
   const showExp = (!isPractice || Boolean(picked)) && Boolean(expText);
   const expHtml = showExp
-    ? `<div class="exp-box cbt-tb-exp"><b>💡 Short Line:</b> ${esc(expText)}</div>`
+    ? `<div class="exp-box cbt-tb-exp">${cbtFormatExpHtml(expText)}</div>`
     : "";
 
   const skipNoteHtml =
@@ -3079,7 +3092,7 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
 
       ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
       ${item.metaHtml || ""}
-      <div class="q-text cbt-tb-qtext">${esc(q.text)}</div>
+      <div class="q-text cbt-tb-qtext" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
       ${optsHtml}
       ${skipNoteHtml}
       ${expHtml}
@@ -3259,6 +3272,322 @@ window.addEventListener(
   },
   true
 );
+
+
+/* =========================================================
+   10. REAL CBT EXAM QUESTION FORMATTER (ALL SCREENS)
+   - Automatically formats messy single-paragraph questions into
+     real SSC/RRB/BPSC/UPSC CBT exam layout (works on OLD saved
+     questions AND NEW questions without re-uploading!)
+   - Statement / Assertion-Reason / Chronological -> Clean separate lines
+   - Match-the-Pairs (1. X (क. Y) OR सूची-I / सूची-II) -> 2-Column Table
+========================================================= */
+function cbtFmtEscRaw(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function cbtFmtHasHindi(str) {
+  return /[\u0900-\u097F]/.test(str || "");
+}
+
+function cbtFmtTrimTailPrompt(str) {
+  const s = String(str || "").trim();
+  if (!s) return { body: "", tail: "" };
+  const rx = /(?:^|[\s।.?])((?:नीचे दिए गए कूट|नीचे दिए गए विकल्पों में से|उपर्युक्त में से कौन|उपरोक्त में से कौन|ऊपर दिए गए|इनमें से कौन|सही कूट|सही उत्तर चुनिए|कूट का प्रयोग|Select the correct|Choose the correct|Using the codes? given below|Which of the (?:above|following|given)|How many of the above)[\s\S]*)$/i;
+  const m = s.match(rx);
+  if (!m) return { body: s, tail: "" };
+  const idx = s.lastIndexOf(m[1]);
+  if (idx <= 0) return { body: s, tail: "" };
+  return {
+    body: s.slice(0, idx).trim(),
+    tail: m[1].trim()
+  };
+}
+
+function cbtFmtSplitSeqItems(block) {
+  const s = String(block || "").trim();
+  if (!s) return [];
+
+  const rawLines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (rawLines.length >= 2) {
+    return rawLines.map((l) => {
+      const m = l.match(/^(?:\(([^)\s]{1,4})\)|([^.\s):]{1,4})[.)])\s*(.+)$/);
+      return m ? [m[1] || m[2], m[3].trim()] : ["", l];
+    });
+  }
+
+  const seqs = [
+    ["1", "2", "3", "4", "5", "6"],
+    ["A", "B", "C", "D", "E", "F"],
+    ["a", "b", "c", "d", "e", "f"],
+    ["क", "ख", "ग", "घ", "ङ"],
+    ["I", "II", "III", "IV", "V"],
+    ["i", "ii", "iii", "iv", "v"]
+  ];
+
+  for (let si = 0; si < seqs.length; si++) {
+    const seq = seqs[si];
+    const hits = [];
+    let searchFrom = 0;
+    for (let ki = 0; ki < seq.length; ki++) {
+      const k = seq[ki];
+      const rx = new RegExp(`(?:^|[\\s:।,;])(?:\\(${k}\\)|${k}[.)])\\s+`);
+      const sub = s.slice(searchFrom);
+      const m = rx.exec(sub);
+      if (!m) break;
+      const lead = /^[\s:।,;]/.test(m[0]) ? 1 : 0;
+      const absStart = searchFrom + m.index + lead;
+      const absValStart = searchFrom + m.index + m[0].length;
+      hits.push({ key: k, start: absStart, valStart: absValStart });
+      searchFrom = absValStart;
+    }
+    if (hits.length >= 2) {
+      return hits.map((h, i) => {
+        const end = i + 1 < hits.length ? hits[i + 1].start : s.length;
+        return [h.key, s.slice(h.valStart, end).trim().replace(/[,;]+$/, "").trim()];
+      });
+    }
+  }
+  return [];
+}
+
+function cbtFmtParseInlineParenMatch(text) {
+  // Matches: 1. जोजिला (क. लद्दाख श्रेणी) 2. बनिहाल (ख. जास्कर श्रेणी) ...
+  const rx = /(?:^|[\s:।?,;])(?:\((\d+|[A-D]|[कखगघ])\)|(\d+|[A-D]|[कखगघ])[.)])\s*([^(\n]{1,120}?)\s*\(\s*([कखगघ]|[a-dA-D]|i{1,3}|iv|v|I{1,3}|IV|V|\d+)[.):-]\s*([^)\n]{1,120}?)\s*\)/g;
+  const matches = [];
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    const lead = /^[\s:।?,;]/.test(m[0]) ? 1 : 0;
+    matches.push({
+      start: m.index + lead,
+      end: m.index + m[0].length,
+      lk: m[1] || m[2],
+      lv: m[3].trim().replace(/[,;:-–]+$/, "").trim(),
+      rk: m[4],
+      rv: m[5].trim().replace(/[,;]+$/, "").trim()
+    });
+  }
+  if (matches.length < 3) return null;
+
+  for (let i = 0; i < matches.length - 1; i++) {
+    const gap = text.slice(matches[i].end, matches[i + 1].start).trim();
+    if (gap && !/^[,;/|।]+$/.test(gap)) return null;
+  }
+
+  const head = text.slice(0, matches[0].start).trim();
+  const tail = text.slice(matches[matches.length - 1].end).trim();
+  const hi = cbtFmtHasHindi(text);
+  return {
+    head,
+    tail,
+    h1: hi ? "सूची-I" : "List-I",
+    h2: hi ? "सूची-II" : "List-II",
+    rows: matches.map((x) => [x.lk, x.lv, x.rk, x.rv])
+  };
+}
+
+function cbtFmtParseExplicitTwoLists(text) {
+  const rx1 = /(?:^|[\s\n:])(सूची\s*[-–]?\s*(?:I|1)(?:\s*\([^)\n]{1,35}\))?|List\s*[-–]?\s*(?:I|1)(?:\s*\([^)\n]{1,35}\))?)\s*[:\-–]?\s*/i;
+  const m1 = rx1.exec(text);
+  if (!m1) return null;
+  const lead1 = /^[\s\n:]/.test(m1[0]) ? 1 : 0;
+  const start1 = m1.index + lead1;
+  const after1 = text.slice(m1.index + m1[0].length);
+
+  const rx2 = /(?:^|[\s\n])(सूची\s*[-–]?\s*(?:II|2)(?:\s*\([^)\n]{1,35}\))?|List\s*[-–]?\s*(?:II|2)(?:\s*\([^)\n]{1,35}\))?)\s*[:\-–]?\s*/i;
+  const m2 = rx2.exec(after1);
+  if (!m2) return null;
+
+  const head = text.slice(0, start1).trim();
+  const h1 = m1[1].trim();
+  const h2 = m2[1].trim();
+  const b1 = after1.slice(0, m2.index).trim();
+  const b2Raw = after1.slice(m2.index + m2[0].length).trim();
+  const { body: b2, tail } = cbtFmtTrimTailPrompt(b2Raw);
+
+  const items1 = cbtFmtSplitSeqItems(b1);
+  const items2 = cbtFmtSplitSeqItems(b2);
+  if (items1.length < 2 || items2.length < 2 || Math.max(items1.length, items2.length) > 6) {
+    return null;
+  }
+
+  const maxLen = Math.max(items1.length, items2.length);
+  const rows = [];
+  for (let i = 0; i < maxLen; i++) {
+    const l = items1[i] || ["", ""];
+    const r = items2[i] || ["", ""];
+    rows.push([l[0], l[1], r[0], r[1]]);
+  }
+  return { head, tail, h1, h2, rows };
+}
+
+function cbtFmtBuildMatchTableHtml(parsed) {
+  const rowsHtml = parsed.rows
+    .map(([lk, lv, rk, rv]) => `<tr><td>${lk ? `<span class="cbt-match-key">${cbtFmtEscRaw(lk)}.</span> ` : ""}${cbtFmtEscRaw(lv)}</td><td>${rk ? `<span class="cbt-match-key">${cbtFmtEscRaw(rk)}.</span> ` : ""}${cbtFmtEscRaw(rv)}</td></tr>`)
+    .join("");
+
+  return `${parsed.head ? `<div class="cbt-q-head">${cbtFmtEscRaw(parsed.head)}</div>` : ""}<table class="cbt-match-table"><thead><tr><th>${cbtFmtEscRaw(parsed.h1)}</th><th>${cbtFmtEscRaw(parsed.h2)}</th></tr></thead><tbody>${rowsHtml}</tbody></table>${parsed.tail ? `<div class="cbt-q-tail">${cbtFmtEscRaw(parsed.tail)}</div>` : ""}`;
+}
+
+function cbtFormatQuestionHtml(rawText) {
+  const cleaned0 = typeof cbtCleanMathText === "function" ? cbtCleanMathText(rawText) : String(rawText == null ? "" : rawText);
+  const text = String(cleaned0 || "").replace(/\r\n/g, "\n").trim();
+  if (!text) return "";
+
+  // 1. Inline Match-the-Pairs: 1. X (क. Y) 2. ...
+  const parenMatch = cbtFmtParseInlineParenMatch(text);
+  if (parenMatch) return cbtFmtBuildMatchTableHtml(parenMatch);
+
+  // 2. Explicit List-I / List-II or सूची-I / सूची-II
+  const twoListMatch = cbtFmtParseExplicitTwoLists(text);
+  if (twoListMatch) return cbtFmtBuildMatchTableHtml(twoListMatch);
+
+  // 3. Statement / Assertion-Reason / Conclusion / Numbered-List Auto Line-Breaker
+  let s = text;
+  let hasStructuredBreaks = false;
+
+  const namedRx = /([^\n])[ \t]+((?:(?:कथन|अभिकथन|कारण|तर्क|निष्कर्ष|पूर्वधारणा|कार्यवाही)\s*(?:\(\s*[A-Za-z0-9क-घI]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?|(?:Statement|Assertion|Reason|Conclusion|Assumption)\s*(?:\(\s*[A-Za-z0-9I]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?)\s*[:\-–])/gi;
+  const sNamed = s.replace(namedRx, "$1\n$2");
+  if (sNamed !== s) {
+    s = sNamed;
+    hasStructuredBreaks = true;
+  }
+
+  // Sequential numbered markers (1. ... 2. ..., (1) ... (2) ..., I. ... II. ..., (i) ... (ii) ...)
+  const seqDefs = [
+    { keys: ["1", "2", "3", "4", "5", "6"], kind: "dot" },
+    { keys: ["1", "2", "3", "4", "5", "6"], kind: "paren" },
+    { keys: ["I", "II", "III", "IV", "V"], kind: "dot" },
+    { keys: ["i", "ii", "iii", "iv", "v"], kind: "paren" }
+  ];
+
+  for (let di = 0; di < seqDefs.length; di++) {
+    const def = seqDefs[di];
+    const hits = [];
+    let pos = 0;
+    for (let ki = 0; ki < def.keys.length; ki++) {
+      const k = def.keys[ki];
+      const rx =
+        def.kind === "dot"
+          ? new RegExp(`(?:^|[\\s:।?])${k}[.)]\\s+(?=\\S)`)
+          : new RegExp(`(?:^|[\\s:।?])\\(${k}\\)\\s+(?=\\S)`);
+      const m = rx.exec(s.slice(pos));
+      if (!m) break;
+      const lead = /^[\s:।?,;]/.test(m[0]) ? 1 : 0;
+      hits.push(pos + m.index + lead);
+      pos = pos + m.index + m[0].length;
+    }
+    if (hits.length >= 2) {
+      let out = "";
+      let last = 0;
+      let didInsert = false;
+      for (let hi = 0; hi < hits.length; hi++) {
+        const h = hits[hi];
+        if (h > 0 && s[h - 1] !== "\n") {
+          out += s.slice(last, h).replace(/[ \t]+$/, "") + "\n";
+          last = h;
+          didInsert = true;
+        }
+      }
+      if (didInsert) {
+        out += s.slice(last);
+        s = out;
+        hasStructuredBreaks = true;
+      }
+      break;
+    }
+  }
+
+  // Put closing question prompt on its own line when statements/lists are present
+  if (hasStructuredBreaks || s.includes("\n")) {
+    const tailRx = /([^\n])[ \t]+((?:नीचे दिए गए कूट|नीचे दिए गए विकल्पों में से|उपर्युक्त में से कौन|उपरोक्त में से कौन|ऊपर दिए गए|इनमें से कौन|सही कूट|सही उत्तर चुनिए|कूट का प्रयोग|Which of the (?:above|following|given)|Select the correct|Choose the correct|Using the codes? given below|Arrange the (?:above|following)|How many of the above))/i;
+    const firstNl = s.indexOf("\n");
+    if (firstNl !== -1) {
+      const beforeFirst = s.slice(0, firstNl + 1);
+      const afterFirst = s.slice(firstNl + 1).replace(tailRx, "$1\n$2");
+      s = beforeFirst + afterFirst;
+    }
+  }
+
+  // Plain single-line question -> return fast raw escaped string (zero extra DOM!)
+  if (!s.includes("\n")) {
+    return cbtFmtEscRaw(s);
+  }
+
+  const lines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.length <= 1) {
+    return cbtFmtEscRaw(lines[0] || s);
+  }
+
+  const labelRx = /^((?:कथन|अभिकथन|कारण|तर्क|निष्कर्ष|पूर्वधारणा|कार्यवाही|Statement|Assertion|Reason|Conclusion|Assumption)\s*(?:\(\s*[A-Za-z0-9क-घI]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?\s*[:\-–]|(?:\([1-9iIvVxX]{1,4}\)|(?:[1-9]|I{1,3}|IV|V)[.)]))\s*(.*)$/i;
+  const tailLineRx = /^(?:नीचे दिए गए|उपर्युक्त में से|उपरोक्त में से|ऊपर दिए गए|इनमें से कौन|सही कूट|सही उत्तर|कूट का प्रयोग|Which of the|Select the correct|Choose the correct|Using the codes?|Arrange the|How many of the)/i;
+
+  return lines
+    .map((line, idx) => {
+      const lm = line.match(labelRx);
+      if (lm) {
+        return `<div class="cbt-q-line cbt-q-stmt"><span class="cbt-q-lbl">${cbtFmtEscRaw(lm[1])}</span> ${cbtFmtEscRaw(lm[2])}</div>`;
+      }
+      const isTail = idx === lines.length - 1 && tailLineRx.test(line);
+      const cls = idx === 0 ? "cbt-q-line cbt-q-head" : isTail ? "cbt-q-line cbt-q-tail" : "cbt-q-line";
+      return `<div class="${cls}">${cbtFmtEscRaw(line)}</div>`;
+    })
+    .join("");
+}
+
+function cbtEnhanceQuestionNodes(rootEl) {
+  const root = rootEl || document.getElementById("main-view");
+  if (!root) return;
+  const nodes = root.querySelectorAll(".q-text:not([data-cbt-fmt='1'])");
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    el.dataset.cbtFmt = "1";
+    const raw = el.textContent || "";
+    if (!raw) continue;
+    const formatted = cbtFormatQuestionHtml(raw);
+    if (formatted && formatted.includes("<")) {
+      el.innerHTML = formatted;
+    }
+  }
+}
+
+window.cbtFormatQuestionHtml = cbtFormatQuestionHtml;
+window.cbtEnhanceQuestionNodes = cbtEnhanceQuestionNodes;
+
+function cbtFormatExpHtml(rawExp, label = "Exam Notes") {
+  const cleaned0 = typeof cbtCleanMathText === "function" ? cbtCleanMathText(rawExp) : String(rawExp == null ? "" : rawExp);
+  const text = String(cleaned0 || "").replace(/\r\n/g, "\n").trim();
+  if (!text) return "";
+
+  let rawLines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+
+  // If AI put multiple inline bullets on one line ("• Point 1 • Point 2 • Point 3"), split cleanly
+  if (rawLines.length === 1 && (text.match(/•/g) || []).length >= 2) {
+    rawLines = text.split(/\s*•\s*/).map((l) => l.trim()).filter(Boolean);
+  }
+
+  // Strip leading bullet markers (•, -, *, ▪) cleanly
+  const cleanLines = rawLines
+    .map((l) => l.replace(/^(?:[•▪▸►\-*]\s*)+/, "").trim())
+    .filter(Boolean);
+
+  if (cleanLines.length <= 1) {
+    const single = cleanLines[0] || text;
+    return `<b>💡 ${cbtFmtEscRaw(label)}:</b> ${cbtFmtEscRaw(single)}`;
+  }
+
+  const itemsHtml = cleanLines
+    .map((line) => `<li>${cbtFmtEscRaw(line)}</li>`)
+    .join("");
+  return `<div class="cbt-exp-title">💡 ${cbtFmtEscRaw(label)}</div><ul class="cbt-exp-list">${itemsHtml}</ul>`;
+}
+
+window.cbtFormatExpHtml = cbtFormatExpHtml;
+
 
 cbtExLoadPrefs();
 if (document.readyState === "loading") {
