@@ -5,8 +5,8 @@ let appFirebase, auth, fs, helperApp, helperAuth;
 
 function initFirebase() {
   if (typeof firebaseConfig === "undefined" || !firebaseConfig.apiKey || firebaseConfig.apiKey.includes("YAHAN_")) {
-    showToast("Pehle firebase-config.js me apna Firebase config paste karo!", "warn");
-    document.getElementById("login-error").textContent = "firebase-config.js me apna Firebase project config daalo.";
+    showToast("Please paste your Firebase config in firebase-config.js first!", "warn");
+    document.getElementById("login-error").textContent = "Add your Firebase project config in firebase-config.js.";
     return false;
   }
   appFirebase = firebase.initializeApp(firebaseConfig);
@@ -570,7 +570,7 @@ async function bootApp() {
     } catch (err) {
       console.error(err);
       document.getElementById("login-screen").classList.add("active");
-      showToast("Firebase connect nahi ho paya. Config aur Rules check karo.", "warn");
+      showToast("Could not connect to Firebase. Check your config and rules.", "warn");
     } finally {
       setLoading(false);
     }
@@ -592,11 +592,11 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
   const errEl = document.getElementById("setup-error");
 
   if (!/^\d{4}$/.test(pin)) {
-    errEl.textContent = "PIN exact 4 digits ka number hona chahiye.";
+    errEl.textContent = "PIN must be an exact 4-digit number.";
     return;
   }
 
-  setLoading(true, "Admin account ban raha hai...");
+  setLoading(true, "Creating Admin account...");
   errEl.textContent = "";
   isAuthBusy = true;
 
@@ -617,11 +617,11 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
     document.getElementById("login-card").classList.remove("hidden");
 
     currentUser = { id: adminUid, name, email, role: "admin" };
-    showToast("Admin account ban gaya! Ab Friends se baaki Member ko add karo.", "success");
+    showToast("Admin account created! Add other members from Friends.", "success");
     await enterAppScreen(false);
   } catch (err) {
     console.error(err);
-    errEl.textContent = err.message || "Setup fail ho gaya.";
+    errEl.textContent = err.message || "Setup failed.";
   } finally {
     isAuthBusy = false;
     setLoading(false);
@@ -637,7 +637,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   const user = db.users.find((u) => u.id === userId);
 
   if (!user) {
-    errEl.textContent = "User select karo.";
+    errEl.textContent = "Please select a user.";
     return;
   }
 
@@ -654,7 +654,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
     await enterAppScreen(false);
   } catch (err) {
     haptic(35);
-    errEl.textContent = "Galat PIN! Sahi 4-digit PIN daalo.";
+    errEl.textContent = "Wrong PIN! Enter the correct 4-digit PIN.";
   } finally {
     isAuthBusy = false;
     setLoading(false);
@@ -710,7 +710,7 @@ async function enterAppScreen(fromCache = false) {
     }
   } catch (err) {
     console.error(err);
-    showToast("Data load karne me dikkat aayi.", "warn");
+    showToast("Failed to load data. Please try again.", "warn");
   } finally {
     setLoading(false);
   }
@@ -827,6 +827,9 @@ async function switchTab(tab) {
   historySubjectId = null;
   historyInspectUserId = null;
   if (typeof revQuizActive !== "undefined") revQuizActive = false;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
+  if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
 
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -879,17 +882,17 @@ document.getElementById("modal-close").addEventListener("click", closeModal);
 
 document.getElementById("btn-change-pin").addEventListener("click", () => {
   openModal(
-    "Apna 4-Digit Secret PIN Badlo",
-    `<p class="muted" style="margin-bottom:12px;">Apna purana PIN aur naya 4-digit PIN daalo.</p>
+    "Change 4-Digit Secret PIN",
+    `<p class="muted" style="margin-bottom:12px;">Enter your current PIN and new 4-digit PIN.</p>
      <div class="form-group">
-       <label>Purana PIN</label>
+       <label>Current PIN</label>
        <input type="password" id="old-pin-in" maxlength="4" inputmode="numeric" placeholder="••••" />
      </div>
      <div class="form-group">
-       <label>Naya 4-Digit PIN</label>
+       <label>New 4-Digit PIN</label>
        <input type="password" id="new-pin-in" maxlength="4" inputmode="numeric" placeholder="••••" />
      </div>
-     <button class="btn btn-primary btn-full" onclick="updateMyPin()">PIN Update Karo</button>`
+     <button class="btn btn-primary btn-full" onclick="updateMyPin()">Update PIN</button>`
   );
 });
 
@@ -897,7 +900,7 @@ async function updateMyPin() {
   const oldPin = document.getElementById("old-pin-in").value.trim();
   const newPin = document.getElementById("new-pin-in").value.trim();
   if (!/^\d{4}$/.test(oldPin) || !/^\d{4}$/.test(newPin)) {
-    showToast("Dono PIN 4-digit number hone chahiye", "warn");
+    showToast("Both PINs must be 4-digit numbers.", "warn");
     return;
   }
 
@@ -908,9 +911,9 @@ async function updateMyPin() {
     await user.reauthenticateWithCredential(cred);
     await user.updatePassword(pinToPassword(newPin));
     closeModal();
-    showToast("Tumhara secret PIN update ho gaya!", "success");
+    showToast("Your secret PIN has been updated!", "success");
   } catch (err) {
-    showToast("Purana PIN galat hai!", "warn");
+    showToast("Current PIN is incorrect!", "warn");
   } finally {
     setLoading(false);
   }
@@ -923,7 +926,7 @@ function openFriendsModal() {
     .map(
       (u, idx) => `
       <div class="friend-edit-row" style="grid-template-columns: 1fr auto;">
-        <input type="text" id="uname_${idx}" value="${esc(u.name)}" placeholder="Naam" />
+        <input type="text" id="uname_${idx}" value="${esc(u.name)}" placeholder="Name" />
         ${
           u.role === "admin"
             ? `<span class="badge badge-locked" style="text-align:center;">Admin</span>`
@@ -935,17 +938,17 @@ function openFriendsModal() {
 
   openModal(
     `Friends Setup (${db.users.length} Members)`,
-    `<p class="muted" style="margin-bottom:10px;">Naya member add karo ya naam update karo. Har member topbar ke <b>PIN</b> button se apna PIN khud badal sakta hai.</p>
+    `<p class="muted" style="margin-bottom:10px;">Add new members or update names. Every member can change their own PIN from the <b>PIN</b> button in the top bar.</p>
      ${rows}
-     <button class="btn btn-primary btn-full" style="margin-top:6px;" onclick="saveFriendNames()">Naam Save Karo</button>
+     <button class="btn btn-primary btn-full" style="margin-top:6px;" onclick="saveFriendNames()">Save Names</button>
 
      <div class="add-friend-box">
-       <div style="font-size:13.5px;font-weight:800;margin-bottom:8px;">+ Naya Member Add Karo</div>
+       <div style="font-size:13.5px;font-weight:800;margin-bottom:8px;">+ Add New Member</div>
        <div class="grid-2" style="margin-bottom:8px;">
-         <input type="text" id="new-friend-name" placeholder="Member ka naam" />
+         <input type="text" id="new-friend-name" placeholder="Member name" />
          <input type="text" id="new-friend-pin" maxlength="4" inputmode="numeric" placeholder="4-digit PIN" value="1234" />
        </div>
-       <button type="button" class="btn btn-success btn-sm btn-full" onclick="addNewFriend()">+ Group Me Add Karo</button>
+       <button type="button" class="btn btn-success btn-sm btn-full" onclick="addNewFriend()">+ Add to Group</button>
      </div>`
   );
 }
@@ -967,10 +970,10 @@ async function saveFriendNames() {
     currentUser = getUser(currentUser.id);
     document.getElementById("user-badge").textContent = `${currentUser.name} • Admin`;
     closeModal();
-    showToast("Names update ho gaye!", "success");
+    showToast("Names updated!", "success");
     switchTab(activeTab);
   } catch (err) {
-    showToast("Save fail ho gaya.", "warn");
+    showToast("Failed to save.", "warn");
   } finally {
     setLoading(false);
   }
@@ -979,8 +982,8 @@ async function saveFriendNames() {
 async function addNewFriend() {
   const name = document.getElementById("new-friend-name").value.trim();
   const pin = document.getElementById("new-friend-pin").value.trim();
-  if (!name) { showToast("Naye Member ka naam likho", "warn"); return; }
-  if (!/^\d{4}$/.test(pin)) { showToast("PIN exact 4 digits ka number rakho", "warn"); return; }
+  if (!name) { showToast("Enter the new member's name.", "warn"); return; }
+  if (!/^\d{4}$/.test(pin)) { showToast("PIN must be an exact 4-digit number.", "warn"); return; }
 
   setLoading(true, "Creating friend account...");
   try {
@@ -999,12 +1002,12 @@ async function addNewFriend() {
 
     await loadCoreData();
     haptic(15);
-    showToast(`${name} add ho gaya! (PIN: ${pin})`, "success");
+    showToast(`${name} added! (PIN: ${pin})`, "success");
     openFriendsModal();
     if (activeTab === "create") renderCreateTab();
   } catch (err) {
     console.error(err);
-    showToast("Friend add nahi ho paya.", "warn");
+    showToast("Could not add member.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1012,17 +1015,17 @@ async function addNewFriend() {
 
 async function removeFriend(userId) {
   const target = getUser(userId);
-  if (!confirm(`Kya "${target.name}" ko group se hatana hai? Hatate hi uska access band ho jayega.`)) return;
+  if (!confirm(`Remove "${target.name}" from the group? Their access will be revoked immediately.`)) return;
 
   setLoading(true, "Removing member...");
   try {
     await fs.collection("members").doc(userId).delete();
     await loadCoreData();
-    showToast(`${target.name} group se hat gaya`);
+    showToast(`${target.name} removed from group`);
     openFriendsModal();
     if (activeTab === "create") renderCreateTab();
   } catch (err) {
-    showToast("Remove fail ho gaya.", "warn");
+    showToast("Failed to remove member.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1038,6 +1041,7 @@ function setCreateFormMode(mode) {
 }
 
 function renderCreateTab() {
+  cbtSetNavActiveTab("create");
   const view = document.getElementById("main-view");
   const isAdmin = currentUser.role === "admin";
   updateLiveNavDot();
@@ -1048,7 +1052,7 @@ function renderCreateTab() {
 
   const liveNotice = liveCount > 0
     ? `<div class="live-notice-bar anim-in" onclick="switchTab('live')">
-         <span>⚡ ${liveCount} Test abhi Live chal raha hai</span>
+         <span>⚡ ${liveCount} ${liveCount === 1 ? "Test is" : "Tests are"} Live right now</span>
          <span>Open Live &rarr;</span>
        </div>`
     : "";
@@ -1074,11 +1078,11 @@ function renderCreateTab() {
         <div class="mode-toggle-grid">
           <button type="button" class="mode-toggle-btn ${!isSingle ? "active" : ""}" onclick="setCreateFormMode('group')">
             <div class="mode-toggle-title">👥 Group Test</div>
-            <div class="mode-toggle-sub">Sabhi dost apne sets banayenge → Group Folder</div>
+            <div class="mode-toggle-sub">All members add their own sets → Group Folder</div>
           </button>
           <button type="button" class="mode-toggle-btn ${isSingle ? "active" : ""}" onclick="setCreateFormMode('single')">
             <div class="mode-toggle-title">👤 Single Test</div>
-            <div class="mode-toggle-sub">Sirf Admin banayega → Group Test me (👑 Badge)</div>
+            <div class="mode-toggle-sub">Created by Admin only → Group Tests (👑 Badge)</div>
           </button>
         </div>
 
@@ -1087,17 +1091,17 @@ function renderCreateTab() {
             isSingle
               ? `<div class="grid-2">
                    <div class="form-group">
-                     <label>Subject Chuno (Topic Badge)</label>
+                     <label>Select Subject (Topic Badge)</label>
                      <select id="sub-category" required>${subjectSelectOptions}</select>
                    </div>
                    <div class="form-group">
                      <label>Chapter / Test Name</label>
-                     <input type="text" id="sub-title" placeholder="Jaise: Samvidhan Sabha" required />
+                     <input type="text" id="sub-title" placeholder="e.g., Indian Constitution" required />
                    </div>
                  </div>`
               : `<div class="form-group">
                    <label>Group Test Heading</label>
-                   <input type="text" id="sub-title" placeholder="Jaise: Full GK Mix - Test 1" required />
+                   <input type="text" id="sub-title" placeholder="e.g., Full GK Mix - Test 1" required />
                  </div>`
           }
 
@@ -1113,7 +1117,7 @@ function renderCreateTab() {
           </div>
           <div class="grid-2">
             <div class="form-group">
-              <label>Marks per Sahi Answer</label>
+              <label>Marks per Correct Answer</label>
               <input type="number" id="sub-marks" value="1" step="0.5" min="0.5" required />
             </div>
             <div class="form-group">
@@ -1142,7 +1146,7 @@ function renderCreateTab() {
             isSingle
               ? `<label class="single-opt-check">
                    <input type="checkbox" id="sub-admin-attempt" checked />
-                   <span>Admin bhi ye test attempt karega (AI test me khud bhi ranking me aao)</span>
+                   <span>Allow Admin to attempt this test (join the leaderboard)</span>
                  </label>`
               : ""
           }
@@ -1182,12 +1186,12 @@ function renderCreateTab() {
             const actionRow = isAdmin
               ? `<div class="btn-row">
                    <button class="btn btn-sm btn-primary" onclick="openBuilder('${sub.id}')">
-                     ${isOwnerReady ? "Questions Dekho" : "Questions / AI Se Banao"} (${ownerSt.count}/${sub.targetQ})
+                     ${isOwnerReady ? "View Questions" : "Add Questions / AI"} (${ownerSt.count}/${sub.targetQ})
                    </button>
-                   <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Live Test Me Bhejo</button>
+                   <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Publish Live</button>
                    <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>
                  </div>`
-              : `<div class="muted" style="font-size:12.5px;margin-top:8px;">⏳ Admin (${esc(ownerUser.name.split(" ")[0])}) is chapter ke questions taiyaar kar rahe hain — Live hote hi <b>Live Test</b> tab me milega.</div>`;
+              : `<div class="muted" style="font-size:12.5px;margin-top:8px;">⏳ Admin (${esc(ownerUser.name.split(" ")[0])}) is preparing this test — once live, it will appear in the <b>Live Test</b> tab.</div>`;
 
             return `
               <div class="card anim-in">
@@ -1228,7 +1232,7 @@ function renderCreateTab() {
             .join("");
 
           const adminControls = isAdmin
-            ? `<button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Live Test Me Bhejo</button>
+            ? `<button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Publish Live</button>
                <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>`
             : "";
 
@@ -1254,14 +1258,14 @@ function renderCreateTab() {
 
               <div class="btn-row">
                 <button class="btn btn-sm btn-primary" onclick="openBuilder('${sub.id}')">
-                  ${mySt.status === "submitted" ? "Apna Set Dekho" : "Apne Questions Banao"} (${mySt.count}/${sub.targetQ})
+                  ${mySt.status === "submitted" ? "View My Set" : "Build My Set"} (${mySt.count}/${sub.targetQ})
                 </button>
                 ${adminControls}
               </div>
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">Abhi koi Draft test nahi hai. Live tests <b>Live Test</b> tab me aur complete tests <b>All Tests</b> tab me milenge.</div>`;
+    : `<div class="card muted anim-in">No draft tests right now. Find active exams in <b>Live Test</b> and completed tests in <b>All Test</b>.</div>`;
 
   const personalCard = typeof renderPersonalLauncherCardHtml === "function" ? renderPersonalLauncherCardHtml() : "";
   const pyqAdminCard = isAdmin && typeof renderPyqAdminLauncherHtml === "function" ? renderPyqAdminLauncherHtml() : "";
@@ -1301,12 +1305,12 @@ function renderCreateTab() {
         await loadCoreData();
         haptic(15);
         showToast(
-          isSingle ? `${subObj.category} Single Test ready! Ab questions / AI se add karo.` : "Naya Group Test create ho gaya!",
+          isSingle ? `${subObj.category} Single Test created! Add questions manually or via AI.` : "New Group Test created!",
           "success"
         );
         renderCreateTab();
       } catch (err) {
-        showToast("Test create nahi ho paya.", "warn");
+        showToast("Could not create test.", "warn");
       } finally {
         setLoading(false);
       }
@@ -1324,11 +1328,11 @@ async function changeSubjectStatus(subId, newStatus) {
     });
     if (isSingleTest(sub)) {
       if (readyUsers.length < 1) {
-        showToast("Pehle apna question set 'Final Ready' lock karo!", "warn");
+        showToast("Lock your question set as 'Final Ready' first!", "warn");
         return;
       }
     } else if (readyUsers.length < 2) {
-      showToast("Kam se kam 2 members ka set 'Final Ready' hona chahiye", "warn");
+      showToast("At least 2 members must lock their sets as 'Final Ready'.", "warn");
       return;
     }
   }
@@ -1340,25 +1344,25 @@ async function changeSubjectStatus(subId, newStatus) {
     saveCoreCache();
     haptic(18);
     if (newStatus === "live") {
-      showToast("Test Live ho gaya!", "success");
+      showToast("Test is now Live!", "success");
       switchTab("live");
     } else if (newStatus === "completed") {
-      showToast("Test Complete! Ab ye All Tests → Group & Admin Tests me save rahega.", "success");
+      showToast("Test completed! Saved in All Test → Group & Admin Tests.", "success");
       switchTab("history");
     } else {
-      showToast("Test wapas Draft me aa gaya");
+      showToast("Test moved back to Draft");
       switchTab("create");
     }
   } catch (err) {
     console.error(err);
-    showToast("Status update fail ho gaya.", "warn");
+    showToast("Failed to update status.", "warn");
   } finally {
     setLoading(false);
   }
 }
 
 async function deleteSubject(subId) {
-  if (!confirm("Ye test aur iske saare questions permanently delete karne hain?")) return;
+  if (!confirm("Permanently delete this test and all its questions?")) return;
 
   setLoading(true, "Deleting test...");
   try {
@@ -1382,11 +1386,11 @@ async function deleteSubject(subId) {
       delete db.attempts[k];
     });
     saveCoreCache();
-    showToast("Test delete ho gaya");
+    showToast("Test deleted");
     switchTab(activeTab);
   } catch (err) {
     console.error(err);
-    showToast("Delete fail ho gaya.", "warn");
+    showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1398,10 +1402,11 @@ async function deleteSubject(subId) {
 async function openBuilder(subId) {
   const sub = db.subjects.find((s) => s.id === subId);
   if (sub && isSingleTest(sub) && currentUser.role !== "admin") {
-    showToast("Single Test ke questions sirf Admin banata hai.", "warn");
+    showToast("Only the Admin can edit questions in a Single Test.", "warn");
     return switchTab("create");
   }
 
+  cbtSetNavActiveTab("create");
   builderSubjectId = subId;
   editingQuestionId = null;
   setLoading(true, "Loading your private draft...");
@@ -1410,7 +1415,7 @@ async function openBuilder(subId) {
     saveRoute({ view: "builder", tab: "create", subId });
     renderBuilderView();
   } catch (err) {
-    showToast("Draft load nahi ho paya.", "warn");
+    showToast("Could not load draft.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1419,6 +1424,7 @@ async function openBuilder(subId) {
 function renderBuilderView() {
   const sub = db.subjects.find((s) => s.id === builderSubjectId);
   if (!sub || sub.status !== "draft") return switchTab("create");
+  cbtSetNavActiveTab("create");
 
   const mySet = getSet(sub.id, currentUser.id);
   const editQ = editingQuestionId ? mySet.questions.find((q) => q.id === editingQuestionId) : null;
@@ -1456,7 +1462,7 @@ function renderBuilderView() {
           </div>`
         )
         .join("")
-    : `<div class="card muted">Abhi koi question add nahi kiya hai. Upar se pehla question banao, <b>📸 Photo → AI</b> use karo, ya Bulk Paste se ek saath daalo.</div>`;
+    : `<div class="card muted">No questions added yet. Add your first question above, use <b>📸 Photo → AI</b>, or import multiple via Bulk Paste.</div>`;
 
   const aiPhotoBtnHtml = !isLocked && typeof openAiPhotoQuizModal === "function"
     ? `<button type="button" class="btn btn-sm btn-ai-magic" onclick="openAiPhotoQuizModal()">📸 Photo → AI</button>`
@@ -1476,7 +1482,7 @@ function renderBuilderView() {
         <div>
           ${single ? `<span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};margin-bottom:5px;">${meta.icon} Single Test • ${esc(sub.category)}</span>` : ""}
           <h3>${esc(sub.title)}</h3>
-          <p class="muted">${single ? "Admin Single Test — Final Ready lock karke turant Live kar sakte ho." : "Sirf tumhe apna question dikh raha hai — baaki sab ke liye locked hai."}</p>
+          <p class="muted">${single ? "Admin Single Test — Lock as Final Ready to publish live anytime." : "Only you can see your questions — hidden from other members until exam starts."}</p>
         </div>
         <span class="badge ${isLocked ? "badge-live" : "badge-draft"}">
           ${isLocked ? "Final Ready" : "Draft"} (${mySet.questions.length}/${sub.targetQ})
@@ -1485,7 +1491,7 @@ function renderBuilderView() {
       <div class="btn-row">
         ${
           !isLocked
-            ? `<button class="btn btn-success btn-full" onclick="toggleMySetReady(true)">Final Ready / Live Ke Liye Lock Karo</button>`
+            ? `<button class="btn btn-success btn-full" onclick="toggleMySetReady(true)">Lock as Final Ready</button>`
             : `<button class="btn btn-warn btn-full" onclick="toggleMySetReady(false)">Back to Draft</button>`
         }
       </div>
@@ -1495,13 +1501,13 @@ function renderBuilderView() {
       !isLocked
         ? `<div class="card anim-in">
             <div class="section-title" style="margin-top:0;">
-              <span>${editQ ? "Question Edit Karo" : `Question #${mySet.questions.length + 1} Add Karo`}</span>
+              <span>${editQ ? "Edit Question" : `Add Question #${mySet.questions.length + 1}`}</span>
               ${bulkBtnHtml}
             </div>
             <form id="q-form">
               <div class="form-group">
-                <label>Question (Lamba sawal paste karne par box khud bada ho jayega)</label>
-                <textarea id="q-text" placeholder="Apna objective question yahan likho ya paste karo..." required>${editQ ? esc(editQ.text) : ""}</textarea>
+                <label>Question (Box auto-expands for long questions)</label>
+                <textarea id="q-text" placeholder="Type or paste your objective question here..." required>${editQ ? esc(editQ.text) : ""}</textarea>
               </div>
               <div class="grid-2">
                 <div class="form-group"><label>Option A</label><textarea id="opt-A" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.A) : ""}</textarea></div>
@@ -1511,22 +1517,22 @@ function renderBuilderView() {
               </div>
               <div class="grid-2">
                 <div class="form-group">
-                  <label>Sahi Answer</label>
+                  <label>Correct Answer</label>
                   <select id="q-correct" required>
                     ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${editQ && editQ.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
                   </select>
                 </div>
                 <div class="form-group">
                   <label>Topic Tag (Optional)</label>
-                  <input type="text" id="q-topic" placeholder="Jaise: Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : (single ? esc(sub.category) : "")}" />
+                  <input type="text" id="q-topic" placeholder="e.g., Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : (single ? esc(sub.category) : "")}" />
                 </div>
               </div>
               <div class="form-group">
-                <label>Solution / Short Trick (Optional — Result me dikhega)</label>
-                <textarea id="q-exp" class="opt-box" rows="1" placeholder="Yaad rakhne ki trick ya short explanation...">${editQ && editQ.explanation ? esc(editQ.explanation) : ""}</textarea>
+                <label>Exam Notes / Short Trick (Optional — Shown in Solutions)</label>
+                <textarea id="q-exp" class="opt-box" rows="1" placeholder="Short memory trick or explanation...">${editQ && editQ.explanation ? esc(editQ.explanation) : ""}</textarea>
               </div>
               <div class="btn-row">
-                <button type="submit" class="btn btn-primary" style="flex:1;">${editQ ? "Update Karo" : "Save Question"}</button>
+                <button type="submit" class="btn btn-primary" style="flex:1;">${editQ ? "Update Question" : "Save Question"}</button>
                 ${editQ ? `<button type="button" class="btn btn-outline" onclick="cancelEditQ()">Cancel</button>` : ""}
               </div>
             </form>
@@ -1583,10 +1589,10 @@ function renderBuilderView() {
       try {
         await saveMySetToCloud(sub.id);
         haptic(12);
-        showToast(isEdit ? "Question update ho gaya!" : `Question #${mySet.questions.length} saved!`, "success");
+        showToast(isEdit ? "Question updated!" : `Question #${mySet.questions.length} saved!`, "success");
         renderBuilderView();
       } catch (err) {
-        showToast("Save fail ho gaya! Kya test live ho chuka hai?", "warn");
+        showToast("Save failed! Check if the test is already live.", "warn");
       } finally {
         setLoading(false);
       }
@@ -1603,10 +1609,10 @@ async function deleteDraftQ(qId) {
   setLoading(true, "Deleting...");
   try {
     await saveMySetToCloud(builderSubjectId);
-    showToast("Question delete ho gaya");
+    showToast("Question deleted");
     renderBuilderView();
   } catch (err) {
-    showToast("Delete fail ho gaya.", "warn");
+    showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1616,9 +1622,9 @@ async function toggleMySetReady(makeReady) {
   const sub = db.subjects.find((s) => s.id === builderSubjectId);
   const mySet = getSet(builderSubjectId, currentUser.id);
   if (makeReady) {
-    if (mySet.questions.length === 0) { showToast("Kam se kam 1 question add karo", "warn"); return; }
+    if (mySet.questions.length === 0) { showToast("Add at least 1 question first.", "warn"); return; }
     if (mySet.questions.length < sub.targetQ) {
-      if (!confirm(`Abhi ${mySet.questions.length}/${sub.targetQ} questions bane hain. Phir bhi Final Ready karna hai?`)) return;
+      if (!confirm(`You have added ${mySet.questions.length}/${sub.targetQ} questions. Lock as Final Ready anyway?`)) return;
     }
     mySet.status = "submitted";
   } else {
@@ -1629,10 +1635,10 @@ async function toggleMySetReady(makeReady) {
   try {
     await saveMySetToCloud(sub.id);
     haptic(18);
-    showToast(makeReady ? "Set Final Ready lock ho gaya!" : "Draft edit ke liye khul gaya", makeReady ? "success" : "default");
+    showToast(makeReady ? "Set locked as Final Ready!" : "Set unlocked for editing", makeReady ? "success" : "default");
     renderBuilderView();
   } catch (err) {
-    showToast("Update fail ho gaya.", "warn");
+    showToast("Update failed.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1665,6 +1671,7 @@ function getExamCounts(subId, userId) {
 }
 
 function renderLiveTab() {
+  cbtSetNavActiveTab("live");
   stopAllTimers();
   setExamChrome(false);
   updateLiveNavDot();
@@ -1673,7 +1680,7 @@ function renderLiveTab() {
 
   if (!liveSubs.length) {
     document.getElementById("main-view").innerHTML = `
-      <div class="card muted anim-in">Abhi koi Live Test active nahi hai.</div>`;
+      <div class="card muted anim-in">No live exams active right now.</div>`;
     return;
   }
 
@@ -1707,14 +1714,14 @@ function renderLiveTab() {
 
         let actionHtml = "";
         if (isSubmitted) {
-          actionHtml = `<button class="btn btn-primary btn-full" onclick="jumpToMyResult('${sub.id}')">Apna Result & Ranking Dekho</button>`;
+          actionHtml = `<button class="btn btn-primary btn-full" onclick="jumpToMyResult('${sub.id}')">View Result & Ranking</button>`;
         } else if (isAdminHostOnly) {
-          actionHtml = `<div class="muted" style="font-size:12.5px;">Admin Host Mode ON — Students test de rahe hain (${submittedCount}/${totalExpectedTakers} submitted). Sab complete hone par neeche <b>Complete Test</b> dabao.</div>`;
+          actionHtml = `<div class="muted" style="font-size:12.5px;">Admin Host Mode ON — Students are taking this test (${submittedCount}/${totalExpectedTakers} submitted). Tap <b>Complete Test</b> below once everyone finishes.</div>`;
         } else if (timeLocked) {
           const left = Math.ceil((sub.startTimeMs - (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now())) / 1000);
           actionHtml = `<button class="btn btn-outline btn-full" disabled>Server Locked • Starts in <span data-unlock="${sub.id}">${formatClock(left)}</span></button>`;
         } else if (totalQs === 0) {
-          actionHtml = `<span class="muted">Abhi koi ready question set nahi hai.</span>`;
+          actionHtml = `<span class="muted">No ready question sets available yet.</span>`;
         } else {
           actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${sub.id}')">Enter Exam &rarr;</button>`;
         }
@@ -1722,7 +1729,7 @@ function renderLiveTab() {
         const adminControls = isAdmin
           ? `<div class="btn-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
                <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')"><b>Complete Test</b></button>
-               <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${sub.id}', 'draft')">Wapas Draft</button>
+               <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${sub.id}', 'draft')">Back to Draft</button>
              </div>`
           : "";
 
@@ -1771,7 +1778,7 @@ function renderLiveTab() {
 async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0) {
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub || isSubjectTimeLocked(sub)) {
-    showToast("Abhi test ka time shuru nahi hua hai!", "warn");
+    showToast("This test hasn't started yet!", "warn");
     return renderLiveTab();
   }
 
@@ -1780,7 +1787,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     await fetchLiveExamData(subId);
     const sets = getEligibleSetsForUser(subId, currentUser.id);
     if (!sets.length) {
-      showToast("Koi ready question set nahi mila.", "warn");
+      showToast("No ready question sets found.", "warn");
       setLoading(false);
       return;
     }
@@ -1839,7 +1846,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     startExamTimerLoop(sub);
   } catch (err) {
     console.error(err);
-    showToast("Server time lock active hai ya network issue hai.", "warn");
+    showToast("Server time lock is active or network error occurred.", "warn");
   } finally {
     setLoading(false);
   }
@@ -1982,7 +1989,7 @@ function renderExamScreen() {
   const topStrip =
     examScreenMode === "filtered"
       ? `<div class="review-banner ${filteredMode === "unattempted" ? "unatt-banner" : ""}">
-           <span>${filteredMode === "unattempted" ? "Sirf Chhoote Hue (Unattempted) Questions" : "Sirf ★ Starred Questions"}</span>
+           <span>${filteredMode === "unattempted" ? "Unattempted Questions Only" : "★ Starred Questions Only"}</span>
            <div style="display:flex;gap:6px;">
              <button class="btn btn-sm btn-glass" onclick="openQuickList('${filteredMode}')">List</button>
              <button class="btn btn-sm btn-glass" onclick="examScreenMode='runner'; renderExamScreen();">All Qs</button>
@@ -1995,7 +2002,7 @@ function renderExamScreen() {
                    .map(({ user, set }) => {
                      const done = set.questions.filter((q) => attempt.answers[q.id]).length;
                      const isAct = user.id === examAuthorId;
-                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap karke saare questions number-wise dekho" : "Switch set"}">
+                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap to open question map" : "Switch set"}">
                        <span>${esc(user.name.split(" ")[0])}</span>
                        <span class="cnt">${done}/${set.questions.length}</span>
                        ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
@@ -2039,13 +2046,13 @@ function renderExamScreen() {
               }
             </div>
             <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${activeQ.id}')">
-              ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+              ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
 
           <div class="q-text">${esc(activeQ.text)}</div>
           ${optsHtml}
-          <div class="tap-hint">${single ? "Tip: Upar Palette button par tap karke kisi bhi question number par seedha jaa sakte ho." : "Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho."}</div>
+          <div class="tap-hint">${single ? "Tip: Tap All Qs above to jump directly to any question number." : "Tip: Tap the active member pill again to open the full question map."}</div>
         </div>
       </div>
 
@@ -2101,7 +2108,7 @@ function selectAnswer(qId, opt) {
   haptic(12);
   if (attempt.answers[qId] === opt) {
     delete attempt.answers[qId];
-    showToast("Answer blank kar diya");
+    showToast("Answer cleared");
   } else {
     attempt.answers[qId] = opt;
   }
@@ -2117,7 +2124,7 @@ function clearAnswer(qId) {
     haptic(12);
     delete attempt.answers[qId];
     scheduleAttemptCloudSave(examSubjectId);
-    showToast("Answer clear ho gaya");
+    showToast("Answer cleared");
     renderExamScreen();
   }
 }
@@ -2128,10 +2135,10 @@ function toggleMarkReview(qId) {
   haptic(14);
   if (attempt.marked[qId]) {
     delete attempt.marked[qId];
-    showToast("Star hata diya");
+    showToast("☆ Star removed");
   } else {
     attempt.marked[qId] = true;
-    showToast("★ Star list me add ho gaya");
+    showToast("★ Added to Starred list");
   }
   scheduleAttemptCloudSave(examSubjectId);
   renderExamScreen();
@@ -2231,7 +2238,7 @@ function renderFilteredListView(sub, attempt) {
         })
         .join("")
     : `<div class="card muted anim-in" style="text-align:center;padding:26px;">
-         ${isUnatt ? "Shabash! Koi bhi unattempted question nahi bacha hai." : "Abhi tumne kisi question par ★ Star nahi lagaya hai."}
+         ${isUnatt ? "Great job! No unattempted questions left." : "You haven't starred any questions yet."}
        </div>`;
 
   document.getElementById("main-view").innerHTML = `
@@ -2246,13 +2253,13 @@ function renderFilteredListView(sub, attempt) {
         ${
           filteredQueue.length
             ? `<button class="btn ${isUnatt ? "btn-warn" : "btn-purple"} btn-full" style="margin-bottom:12px;" onclick="startFilteredReview('${filteredMode}', 0)">
-                 Sabhi ${filteredQueue.length} Questions Ek-ek Kar Solve Karo &rarr;
+                 Solve All ${filteredQueue.length} Questions 1-by-1 &rarr;
                </button>`
             : ""
         }
         ${listCards}
         <div class="btn-row">
-          <button class="btn btn-outline btn-full" onclick="openExamSummary()">Exam Summary Dekho</button>
+          <button class="btn btn-outline btn-full" onclick="openExamSummary()">View Exam Summary</button>
         </div>
       </div>
     </div>
@@ -2314,7 +2321,7 @@ function openPaletteDrawer(targetAuthorId = null) {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div>
         <h3>${single ? esc(sub.title) : esc(curObj.user.name)} — Question Map</h3>
-        <div class="muted" style="font-size:12px;">Kisi bhi number par tap karke seedha us question par jao</div>
+        <div class="muted" style="font-size:12px;">Tap any number to jump directly to that question</div>
       </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
     </div>
@@ -2336,7 +2343,7 @@ function openPaletteDrawer(targetAuthorId = null) {
     </div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); openExamSummary();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); switchTab('live');">Exit Screen (Timer Chalta Rahega)</button>
+      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); switchTab('live');">Exit Screen (Timer Keeps Running)</button>
     </div>
   `;
 
@@ -2369,7 +2376,7 @@ function renderExamSummaryView(sub, attempt) {
 
   const memberTableCard = !single
     ? `<div class="card anim-in">
-         <div class="section-title" style="margin-top:0;">Member-wise Status (Tap Karke Question Map Kholo)</div>
+         <div class="section-title" style="margin-top:0;">Member-wise Status (Tap to Open Question Map)</div>
          <table class="summary-table">
            <thead><tr><th>Name</th><th>Total</th><th>Done</th><th>Skip</th><th>★ Star</th></tr></thead>
            <tbody>
@@ -2399,8 +2406,8 @@ function renderExamSummaryView(sub, attempt) {
       ${renderExamHeader(sub, attempt)}
       <div class="exam-body">
         <div class="card anim-in">
-          <h3 style="margin-bottom:4px;">Exam Summary (Final Submit Se Pehle)</h3>
-          <p class="muted">Unattempted ya ★ Starred box par tap karke sirf wahi questions solve kar sakte ho.</p>
+          <h3 style="margin-bottom:4px;">Exam Summary (Before Final Submit)</h3>
+          <p class="muted">Tap the Skip/Left or ★ Starred box to review only those questions.</p>
 
           <div class="stat-grid">
             <div class="stat-box"><div class="stat-val">${c.total}</div><div class="stat-lbl">Total Qs</div></div>
@@ -2418,10 +2425,10 @@ function renderExamSummaryView(sub, attempt) {
           <div class="btn-row">
             ${
               c.unattempted > 0
-                ? `<button class="btn btn-warn btn-full" onclick="openQuickList('unattempted')">Sirf Chhoote Hue (Unattempted) Questions Dekho (${c.unattempted})</button>`
-                : `<div class="chip ready" style="width:100%;text-align:center;padding:9px;">Shabash! Tumne sabhi ${c.total} questions attempt kar liye hain.</div>`
+                ? `<button class="btn btn-warn btn-full" onclick="openQuickList('unattempted')">Review Unattempted Questions (${c.unattempted})</button>`
+                : `<div class="chip ready" style="width:100%;text-align:center;padding:9px;">Great job! You have attempted all ${c.total} questions.</div>`
             }
-            ${c.marked > 0 ? `<button class="btn btn-purple btn-full" onclick="openQuickList('marked')">★ Starred Questions List Dekho (${c.marked})</button>` : ""}
+            ${c.marked > 0 ? `<button class="btn btn-purple btn-full" onclick="openQuickList('marked')">Review ★ Starred Questions (${c.marked})</button>` : ""}
           </div>
         </div>
 
@@ -2441,8 +2448,8 @@ function renderExamSummaryView(sub, attempt) {
 function confirmFinalSubmit(subId) {
   const c = getExamCounts(subId, currentUser.id);
   openModal(
-    "Final Submit Confirm Karo",
-    `<p style="margin-bottom:10px;">Submit ke baad answers lock ho jayenge aur turant tumhara Result unlock ho jayega.</p>
+    "Confirm Final Submit",
+    `<p style="margin-bottom:10px;">After submitting, your answers will be locked and your result will unlock immediately.</p>
      <div class="stat-grid-3">
        <div class="stat-box"><div class="stat-val" style="color:var(--success)">${c.answered}</div><div class="stat-lbl">Attempted</div></div>
        <div class="stat-box"><div class="stat-val" style="color:var(--warn)">${c.unattempted}</div><div class="stat-lbl">Skipped</div></div>
@@ -2539,13 +2546,13 @@ async function finalizeSubjectExam(subId, isAuto) {
     if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
     setExamChrome(false);
     haptic(25);
-    showToast(isAuto ? "Time up! Paper auto-submit ho gaya." : "Test cloud par submit ho gaya!", "success");
+    showToast(isAuto ? "Time up! Exam auto-submitted." : "Exam submitted successfully!", "success");
     await jumpToMyResult(subId);
   } catch (err) {
     console.error(err);
     attempt.submittedAt = null;
     attempt._submitting = false;
-    showToast("Submit fail ho gaya, internet check karke dobara try karo!", "warn");
+    showToast("Submission failed! Check your internet and try again.", "warn");
   } finally {
     setLoading(false);
   }
@@ -2577,6 +2584,11 @@ async function jumpToMyResult(subId) {
 ========================================================= */
 function openHistoryFolder(folderKey) {
   haptic(10);
+  cbtSetNavActiveTab("history");
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
+  if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
   historyFolder = folderKey;
   historySubjectId = null;
   historyInspectUserId = null;
@@ -2587,6 +2599,11 @@ function openHistoryFolder(folderKey) {
 
 function closeHistoryFolder() {
   haptic(8);
+  cbtSetNavActiveTab("history");
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
+  if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
   historyFolder = null;
   historySubjectId = null;
   historyInspectUserId = null;
@@ -2596,6 +2613,8 @@ function closeHistoryFolder() {
 }
 
 function renderHistoryTab() {
+  cbtSetNavActiveTab("history");
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
 
   if (historyFolder) {
@@ -2679,7 +2698,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is filter me abhi koi test nahi hai.</div>`;
+    : `<div class="card muted anim-in" style="text-align:center;padding:24px;">No tests found for this filter.</div>`;
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -2689,7 +2708,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
 
     <div class="card anim-in" style="padding:14px;">
       <h3 style="font-size:16.5px;">🏆 Group & Admin Tests</h3>
-      <div class="muted" style="font-size:12px;">Sabhi Group Tests aur Admin Direct Tests ki ranking & full review</div>
+      <div class="muted" style="font-size:12px;">Leaderboards & full solutions for all Group and Admin Direct Tests</div>
     </div>
 
     <div class="filter-bar">
@@ -2704,6 +2723,11 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
 
 async function openHistorySubject(subId) {
   haptic(10);
+  cbtSetNavActiveTab("history");
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
+  if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
+  if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
   const sub = db.subjects.find((s) => s.id === subId);
   if (sub) historyFolder = getTestFolderKey(sub);
   historySubjectId = subId;
@@ -2727,7 +2751,7 @@ async function openHistorySubject(subId) {
     renderHistoryLeaderboard(unlocked);
   } catch (err) {
     console.error(err);
-    showToast("History load karne me dikkat aayi.", "warn");
+    showToast("Failed to load test history.", "warn");
   } finally {
     setLoading(false);
   }
@@ -2736,6 +2760,7 @@ async function openHistorySubject(subId) {
 function renderHistoryLeaderboard(canView = true) {
   const sub = db.subjects.find((s) => s.id === historySubjectId);
   if (!sub) return switchTab("history");
+  cbtSetNavActiveTab("history");
   const folderKey = getTestFolderKey(sub);
   const subjectKey = getTestSubjectKey(sub);
   const meta = getSubjectMeta(subjectKey);
@@ -2750,12 +2775,12 @@ function renderHistoryLeaderboard(canView = true) {
     document.getElementById("main-view").innerHTML = `
       <div style="margin-bottom:12px;">${backBtnHtml}</div>
       <div class="card anim-in">
-        <h3>${isAdminHostLive ? "Test Abhi Live Chal Raha Hai" : "Answer Key Server Locked Hai"}</h3>
+        <h3>${isAdminHostLive ? "Test is Currently Live" : "Answer Key is Server-Locked"}</h3>
         <p class="muted" style="margin-top:6px;">
           ${
             isAdminHostLive
-              ? "Students abhi ye test attempt kar rahe hain. Sabke submit hote hi neeche <b>Complete Test</b> dabao, phir sabhi ki ranking aur sheets unlock ho jayengi."
-              : "Security ke liye pehle <b>Live Test</b> me apna exam submit karo. Submit hote hi sabhi members ki ranking aur answer sheet unlock ho jayegi."
+              ? "Students are currently taking this test. Tap <b>Complete Test</b> below once everyone submits to unlock rankings and sheets."
+              : "For fairness, submit your exam in <b>Live Test</b> first. Rankings and answer sheets will unlock immediately after submission."
           }
         </p>
         ${
@@ -2805,7 +2830,7 @@ function renderHistoryLeaderboard(canView = true) {
             </div>`;
         })
         .join("")
-    : `<div class="card muted">Abhi kisi ne test submit nahi kiya hai.</div>`;
+    : `<div class="card muted">No one has submitted this test yet.</div>`;
 
   const practiceBtnHtml = typeof startTestReattemptPractice === "function"
     ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt</button>`
@@ -2822,7 +2847,7 @@ function renderHistoryLeaderboard(canView = true) {
       </div>
       <h3>${esc(sub.title)} — Performance Ranking</h3>
       ${dateStr ? `<div class="muted" style="font-size:12.5px;margin:3px 0 6px;">📅 Exam Date: <b>${esc(dateStr)}</b></div>` : ""}
-      <p class="muted">Kisi bhi Member par tap karo uska pura question-by-question sheet (Right, Wrong & Skip) dekhne ke liye.</p>
+      <p class="muted">Tap any member to view their complete question-by-question sheet (Right, Wrong & Skipped).</p>
     </div>
     ${rowsHtml}
     ${pending.length ? `<div class="card muted" style="font-size:13px;"><b>Pending:</b> ${pending.map((u) => esc(u.name)).join(", ")}</div>` : ""}
@@ -2831,6 +2856,7 @@ function renderHistoryLeaderboard(canView = true) {
 
 function openFriendReview(userId) {
   haptic(10);
+  cbtSetNavActiveTab("history");
   historyInspectUserId = userId;
   historyAuthorFilter = "all";
   historyStatusFilter = "all";
@@ -2951,7 +2977,7 @@ function openHistoryReviewViewer(mode = "solution", statusFilter = "all") {
   const targetUser = getUser(historyInspectUserId);
   const attempt = sub && getAttempt(sub.id, targetUser.id);
   if (!sub || !attempt || !attempt.result) {
-    showToast("Result data load nahi hua.", "warn");
+    showToast("Could not load result data.", "warn");
     return;
   }
 
@@ -2962,7 +2988,7 @@ function openHistoryReviewViewer(mode = "solution", statusFilter = "all") {
 
   const items = buildHistoryReviewViewerItems(sub, targetUser, attempt, finalMode, finalFilter);
   if (!items.length) {
-    showToast("Is category me koi question nahi hai.", "warn");
+    showToast("No questions found in this category.", "warn");
     return;
   }
 
@@ -3012,6 +3038,7 @@ function refreshHistoryReviewViewer() {
 }
 
 function renderHistoryReview() {
+  cbtSetNavActiveTab("history");
   const sub = db.subjects.find((s) => s.id === historySubjectId);
   const targetUser = getUser(historyInspectUserId);
   const attempt = getAttempt(sub.id, targetUser.id);
@@ -3026,7 +3053,7 @@ function renderHistoryReview() {
   saveRoute({ view: "historyReview", tab: "history", subId: historySubjectId, userId: historyInspectUserId, authorFilter: historyAuthorFilter, statusFilter: "all" });
 
   let activeStats = {
-    scopeLabel: single ? `👑 Admin Direct • ${subjectKey}` : "Overall (Sabhi Sets ka Data)",
+    scopeLabel: single ? `👑 Admin Direct • ${subjectKey}` : "Overall (All Sets Combined)",
     shortScope: single ? `👑 ${subjectKey}` : "👥 Overall All Sets",
     totalQ: r.totalQ,
     attempted: r.attempted,
@@ -3043,8 +3070,8 @@ function renderHistoryReview() {
     if (found) {
       const pct = found.maxMarks > 0 ? round2((found.marks / found.maxMarks) * 100) : 0;
       activeStats = {
-        scopeLabel: `${found.authorName} ke Set ka Data`,
-        shortScope: `✍️ ${found.authorName.split(" ")[0]} ka Set`,
+        scopeLabel: `${found.authorName}'s Question Set`,
+        shortScope: `✍️ ${found.authorName.split(" ")[0]}'s Set`,
         totalQ: found.total,
         attempted: found.attempted,
         correct: found.correct,
@@ -3106,7 +3133,7 @@ function renderHistoryReview() {
            return `
            <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
              <div>
-               <strong>${esc(b.authorName)} ke questions me ${isSelected ? "• Active" : ""}</strong>
+               <strong>${esc(b.authorName)}'s Set ${isSelected ? "• Active" : ""}</strong>
                <div class="muted" style="font-size:12px;">
                  Right: <b style="color:var(--success)">${b.correct}</b> •
                  Wrong: <b style="color:var(--danger)">${b.wrong}</b> •
@@ -3116,7 +3143,7 @@ function renderHistoryReview() {
              </div>
              <div style="text-align:right;flex-shrink:0;">
                <div style="font-weight:800;color:var(--primary);">${b.marks} / ${b.maxMarks}</div>
-               <div style="font-size:11px;color:var(--muted);font-weight:700;">${isSelected ? "Selected ✓" : "Data Dekho &rarr;"}</div>
+               <div style="font-size:11px;color:var(--muted);font-weight:700;">${isSelected ? "Selected ✓" : "View Stats &rarr;"}</div>
              </div>
            </div>`;
          })
@@ -3142,7 +3169,7 @@ function renderHistoryReview() {
          </button>
        </div>`
     : `<div class="sol-launch-footer">
-         <span class="sol-launch-sub">${esc(targetUser.name.split(" ")[0])} ka 1-by-1 Answer Sheet & Group Avg</span>
+         <span class="sol-launch-sub">${esc(targetUser.name.split(" ")[0])}'s 1-by-1 Answer Sheet & Group Avg</span>
          <span class="sol-launch-cta">👁 View Solutions &rarr;</span>
        </div>`;
 
@@ -3753,6 +3780,7 @@ function cbtSetNavActiveTab(tab) {
   });
   updateLiveNavDot();
 }
+window.cbtSetNavActiveTab = cbtSetNavActiveTab;
 
 function cbtRestoreRouteFast(route) {
   if (!route || !currentUser) return;
@@ -3973,10 +4001,10 @@ function cbtShowExamBackConfirmModal(msgHtml) {
   cbtExamBackConfirmOpen = true;
   if (!cbtOrigOpenModal) return;
   cbtOrigOpenModal(
-    "Exam Chal Raha Hai!",
+    "Exam in Progress",
     `<p class="muted" style="margin-bottom:14px;">${msgHtml}</p>
      <div class="btn-row">
-       <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtResumeExamFromBackConfirm()">Exam Jari Rakho</button>
+       <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtResumeExamFromBackConfirm()">Continue Exam</button>
        <button type="button" class="btn btn-danger-outline" onclick="cbtConfirmExitExamFromBack()">Exit Exam</button>
      </div>`
   );
@@ -4238,7 +4266,7 @@ function initRealBackHistoryRouter() {
         renderExamScreen();
         cbtScrollTopInstant();
       } else {
-        cbtShowExamBackConfirmModal("Kya tum exam screen se bahar nikalna chahte ho? (Timer server par chalta rahega, tum wapas aa sakte ho.)");
+        cbtShowExamBackConfirmModal("Exit the exam screen? (The timer will keep running on the server, and you can return anytime.)");
       }
       return;
     }
@@ -4250,7 +4278,7 @@ function initRealBackHistoryRouter() {
         renderPersonalExamScreen();
         cbtScrollTopInstant();
       } else {
-        cbtShowExamBackConfirmModal("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz <b>All Tests → My Self Quiz</b> me saved rahega.");
+        cbtShowExamBackConfirmModal("Exit exam without submitting? Your quiz will stay saved in <b>All Test → My Self Quiz</b>.");
       }
       return;
     }
@@ -4262,7 +4290,7 @@ function initRealBackHistoryRouter() {
         renderPyqExamScreen();
         cbtScrollTopInstant();
       } else {
-        cbtShowExamBackConfirmModal("Bina submit kiye is PYQ exam se bahar nikalna hai?");
+        cbtShowExamBackConfirmModal("Exit this PYQ exam without submitting?");
       }
       return;
     }
@@ -4361,7 +4389,7 @@ function startRealtimeCoreSync() {
         const newlyLive = db.subjects.find((s) => s.status === "live" && !prevLiveIds.has(s.id));
         if (newlyLive && activeTab !== "live" && !examSubjectId) {
           haptic(18);
-          showToast(`⚡ "${newlyLive.title}" abhi Live ho gaya!`, "success");
+          showToast(`⚡ "${newlyLive.title}" is now Live!`, "success");
         }
       }
 
@@ -4562,7 +4590,7 @@ function cbtDiscardShieldSnap(snap, showNotice = true) {
   if (snap.kind === "pyq" && snap.pyqId) cbtClearClockHighWater(`pyq_${snap.pyqId}`);
   else if (snap.kind === "pq" && snap.quizId) cbtClearClockHighWater(`pq_${snap.quizId}`);
   else if (snap.kind === "live" && snap.subId) cbtClearClockHighWater(`live_${snap.subId}`);
-  if (showNotice) showToast("Purana adhura exam hata diya gaya.");
+  if (showNotice) showToast("Previous unfinished exam discarded.");
 }
 
 function cbtReadExamShield(kind) {
@@ -4787,7 +4815,7 @@ function cbtCheckPendingExamShield() {
   const totalQ = snap.totalQ || 0;
   const pct = totalQ > 0 ? Math.min(100, Math.round((solvedCnt / totalQ) * 100)) : 0;
   const ansText = totalQ ? `${solvedCnt} / ${totalQ} Solved` : `${solvedCnt} Solved`;
-  const timeText = isExpired ? "Time Khatam" : `${formatClock(snap.leftSec)} Bache Hain`;
+  const timeText = isExpired ? "Time Over" : `${formatClock(snap.leftSec)} Left`;
 
   openModal(
     isExpired ? "Exam Time Over" : "Exam Resume Alert",
@@ -4795,12 +4823,12 @@ function cbtCheckPendingExamShield() {
        <div class="cbt-shield-hero">
          <div class="cbt-shield-icon ${isExpired ? "is-expired" : ""}">${isExpired ? "⏱" : "⚡"}</div>
          <div class="cbt-shield-safe-tag">🛡️ Data 100% Safe</div>
-         <h4 class="cbt-shield-heading">${isExpired ? "Exam Time Khatam Ho Gaya" : "Adhura Exam Mila!"}</h4>
+         <h4 class="cbt-shield-heading">${isExpired ? "Exam Time Ended" : "Unfinished Exam Found!"}</h4>
          <p class="cbt-shield-sub">
            ${
              isExpired
-               ? "Tumhare tick kiye hue saare answers safe hain — 1 tap me result save kar lo."
-               : "App switch hone par bhi koi answer delete nahi hua — wahin se continue karo."
+               ? "All your marked answers are safe — save and view your result in 1 tap."
+               : "No answers were lost when switching apps — continue right where you left off."
            }
          </p>
        </div>
@@ -4822,10 +4850,10 @@ function cbtCheckPendingExamShield() {
 
        <div class="cbt-shield-actions">
          <button type="button" class="btn btn-success btn-full cbt-shield-resume-btn" onclick="cbtResumeFromShieldModal('${snap.kind}')">
-           ${isExpired ? "✅ Saved Answers Submit & Result Dekho" : "▶ Wahin Se Resume Karo"}
+           ${isExpired ? "✅ Submit Saved Answers & View Result" : "▶ Resume Exam"}
          </button>
          <button type="button" class="btn btn-outline btn-full cbt-shield-discard-btn" onclick="cbtDiscardShieldModal('${snap.kind}')">
-           🗑️ Discard & Naya Shuru Karo
+           🗑️ Discard & Start Fresh
          </button>
        </div>
      </div>`
@@ -4887,7 +4915,7 @@ function cbtBindExamShieldWrappers() {
           return res;
         }
         if (typeof renderPyqExamScreen === "function") renderPyqExamScreen();
-        showToast(`⚡ ${snap.answeredCount || 0} saved answers wahin se restore ho gaye!`, "success");
+        showToast(`⚡ Restored ${snap.answeredCount || 0} saved answers!`, "success");
       }
       cbtSaveExamShieldNow(false);
       return res;
@@ -4929,7 +4957,7 @@ function cbtBindExamShieldWrappers() {
             return res;
           }
           if (typeof renderPersonalExamScreen === "function") renderPersonalExamScreen();
-          showToast(`⚡ ${snap.answeredCount || 0} saved answers restore ho gaye!`, "success");
+          showToast(`⚡ Restored ${snap.answeredCount || 0} saved answers!`, "success");
         } else {
           pqRun.startedAt = cbtNowMs();
           cbtAnchorExamClock(`pq_${pqActiveQuiz.id}`, pqRun, 0);
@@ -5008,7 +5036,7 @@ function cbtBindExamShieldWrappers() {
           if (mergedNew) {
             scheduleAttemptCloudSave(subId);
             renderExamScreen();
-            showToast("⚡ Local backup se saare answers sync ho gaye!", "success");
+            showToast("⚡ Synced all answers from local backup!", "success");
           }
         }
       }
