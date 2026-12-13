@@ -354,11 +354,11 @@ function readPdfAsBase64ForAi(file) {
   return new Promise((resolve, reject) => {
     const maxRawBytes = 25 * 1024 * 1024;
     if (file.size > maxRawBytes) {
-      reject(new Error(`PDF "${file.name}" 25 MB se badi hai. Chhoti PDF (<=25 MB) select karo.`));
+      reject(new Error(`PDF "${file.name}" exceeds 25 MB. Please select a smaller PDF (<= 25 MB).`));
       return;
     }
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`PDF "${file.name}" read nahi ho payi.`));
+    reader.onerror = () => reject(new Error(`Could not read PDF "${file.name}".`));
     reader.onload = (ev) => {
       const dataUrl = String(ev.target.result || "");
       const b64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
@@ -373,12 +373,12 @@ async function prepareMediaPartsForAi(files) {
   const pdfFiles = list.filter((f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || "")));
 
   if (pdfFiles.length > 1) {
-    throw new Error("Ek baar me sirf 1 PDF select karo (4 PDFs Base64 me 100 MB limit tod dete hain aur mobile hang kar sakte hain).");
+    throw new Error("Select only 1 PDF at a time (multiple PDFs exceed upload memory limits on mobile).");
   }
 
   const totalRawBytes = list.reduce((sum, f) => sum + ((f && f.size) || 0), 0);
   if (pdfFiles.length === 1 && totalRawBytes > 28 * 1024 * 1024) {
-    throw new Error("Total selected files 28 MB se badi hain. Chhoti PDF ya kam pages select karo.");
+    throw new Error("Total selected files exceed 28 MB. Please select a smaller PDF or fewer pages.");
   }
 
   return Promise.all(
@@ -461,7 +461,7 @@ async function cbtCallGeminiUnified({
     const secs = Math.max(2, Math.round(totalSec));
     for (let left = secs; left > 0; left--) {
       if (typeof onModelSwitch === "function") {
-        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s me retry`);
+        onModelSwitch(nextModel || "gemini", `${reasonLabel} • Retrying in ${left}s`);
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -772,12 +772,12 @@ async function cbtCallGeminiUnified({
   const diag = attemptLogs.length ? ` [${attemptLogs.slice(-3).join(" | ")}]` : "";
   const errObj = new Error(
     sawTimeout
-      ? `Timeout ho gaya${diag}`
+      ? `Request timed out${diag}`
       : sawMaxTokens
-      ? `Output MAX_TOKENS kat gaya${diag}`
+      ? `Output truncated at MAX_TOKENS${diag}`
       : saw429
-      ? `Free API limit full ho gayi${diag}. 20s baad retry karo ya Pro App Audit use karo.`
-      : `AI respond nahi kar paya${diag}`
+      ? `Free API rate limit reached${diag}. Retry in 20s or use Pro App Audit.`
+      : `AI did not respond${diag}`
   );
   errObj.isRetryableSplit = Boolean(sawTimeout || sawMaxTokens);
   throw errObj;
@@ -891,27 +891,27 @@ function cbtBuildProPromptHeader(lang, mode, totalQs, partLabel = "") {
     return `You are a senior Indian competitive exam teacher (SSC CGL, CHSL, RRB NTPC, Group D, BPSC).
 ${langRule}
 
-TASK: Write a crisp, 100% factually accurate 1–2 line "explanation" (short solution + 1 high-yield exam trick/fact, 20–38 words) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
+TASK: Write crisp, 100% verified 2–3 bullet Exam Notes in "explanation" ("• " separated by \n, 35–48 words total: direct answer proof + 1–2 high-yield related static exam facts) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
 RULES:
 1. Do NOT change the SavedAns — explain clearly WHY the SavedAns is right.
 2. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Always use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →).
 3. Keep exact "c" and "q" index numbers from [c:X,q:Y]. Do NOT skip any question.
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":0,"verdict":"ok","explanation":"crisp 1-2 line real solution + extra fact"}]
+[{"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
   }
 
   const includeOkRule =
     mode === "audit_and_exp"
-      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and a crisp 1–2 line "explanation" (short solution + extra exam fact).`
+      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \n, 35–48 words total).`
       : `3. SKIP CORRECT QUESTIONS: Do NOT include questions where SavedAns is already 100% correct. If ALL questions are correct, return [].`;
 
   return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
 ${langRule}
 
-TASK: Carefully think through and deeply audit ALL ${totalQs} MCQs below${partNote} using verified NCERT, Lucent GK, and official Indian exam answer-key standards.
+TASK: Carefully think through and deeply audit ALL ${totalQs} MCQs below${partNote} using verified NCERT, Standard GK, and official Indian exam answer-key standards.
 
 STRICT ZERO-MISTAKE RULES:
 1. Read EVERY word carefully — especially negative words like "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय", exact years, units, and qualifiers. Zero false alarms!
@@ -926,7 +926,7 @@ ${includeOkRule}
 6. Keep exact "c" and "q" numbers from [c:X,q:Y].
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"crisp 1-2 line real solution + 1 extra exam fact"}]
+[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
 }
@@ -1018,7 +1018,7 @@ function cbtBuildProPass2ReverifyPrompt(lang, flaggedItems) {
   return `You are the FINAL Chief-Examiner Judge doing a 2ND-TIME DEEP RE-ANALYSIS ONLY on ${flaggedItems.length} previously flagged questions.
 ${langRule}
 
-TASK: Re-verify EACH question from scratch with deep thinking (NCERT / Lucent / Official SSC-RRB answer keys). Eliminate ANY false alarm!
+TASK: Re-verify EACH question from scratch with deep thinking (NCERT / Standard GK / Official SSC-RRB answer keys). Eliminate ANY false alarm!
 Check carefully for "नहीं है / NOT / असत्य / गलत / EXCEPT / सिवाय".
 
 Choose ONE exact "verdict" for every [idx:N]:
@@ -1031,7 +1031,7 @@ Choose ONE exact "verdict" for every [idx:N]:
 NEVER use LaTeX ($...$, \\frac, \\text{}). Use clean plain Unicode only.
 
 Return ONLY a valid JSON array for ALL ${flaggedItems.length} items:
-[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"crisp 1-2 line real solution + extra fact"}]
+[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 FLAGGED QUESTIONS FOR 2ND-PASS FINAL CHECK:
 
