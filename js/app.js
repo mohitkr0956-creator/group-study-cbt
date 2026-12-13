@@ -3956,6 +3956,7 @@ function cbtHideOverlaysSilent() {
   const p = document.getElementById("palette-overlay");
   if (p) p.classList.add("hidden");
   cbtExamBackConfirmOpen = false;
+  cbtShieldActiveModalSnap = null;
   cbtSyncBodyModalLock();
 }
 
@@ -5620,6 +5621,14 @@ function initExamShieldEngine() {
   cbtBindExamShieldWrappers();
   if (cbtShieldInitDone) return;
   cbtShieldInitDone = true;
+
+  // Prevent accidental backdrop-click dismissal ONLY on the Unfinished Exam Resume Alert popup
+  document.addEventListener("click", (ev) => {
+    if (cbtShieldActiveModalSnap && ev.target && ev.target.id === "modal-overlay") {
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+    }
+  }, true);
 
   // Zero work outside active exams! Inside exam, debounce shield save cleanly.
   document.addEventListener("click", () => {
