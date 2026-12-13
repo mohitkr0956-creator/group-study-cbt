@@ -658,12 +658,93 @@ function cbtInjectShareScorecardBtn(source) {
    4. DAILY 10-Q BLITZ (FAST 6-MIN TIMED MINI-QUIZ)
 ========================================================= */
 function cbtStopBlitzMode() {
+  const wasActive = Boolean(cbtBlitzActive);
   if (cbtBlitzTimer) {
     clearInterval(cbtBlitzTimer);
     cbtBlitzTimer = null;
   }
   cbtBlitzActive = false;
   cbtBlitzRun = null;
+  if (wasActive) {
+    try { sessionStorage.removeItem("cbt_blitz_reload_v1"); } catch (_) {}
+  }
+}
+
+function cbtSaveBlitzReloadSnap() {
+  if (!currentUser || !cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.finished) {
+    try { sessionStorage.removeItem("cbt_blitz_reload_v1"); } catch (_) {}
+    return;
+  }
+  try {
+    sessionStorage.setItem(
+      "cbt_blitz_reload_v1",
+      JSON.stringify({
+        uid: currentUser.id,
+        savedAt: Date.now(),
+        questions: cbtBlitzRun.questions,
+        qIdx: cbtBlitzRun.qIdx || 0,
+        answers: cbtBlitzRun.answers || {},
+        startedAt: cbtBlitzRun.startedAt,
+        durationSec: cbtBlitzRun.durationSec || 360,
+        sourceLabel: cbtBlitzRun.sourceLabel || "Smart Mix"
+      })
+    );
+  } catch (_) {}
+}
+
+function cbtRestoreBlitzFromReload() {
+  if (!currentUser) return false;
+  try {
+    const raw = sessionStorage.getItem("cbt_blitz_reload_v1");
+    if (!raw) return false;
+    const snap = JSON.parse(raw);
+    if (!snap || snap.uid !== currentUser.id || !Array.isArray(snap.questions) || !snap.questions.length) {
+      sessionStorage.removeItem("cbt_blitz_reload_v1");
+      return false;
+    }
+    if (typeof stopAllTimers === "function") stopAllTimers();
+    if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
+    if (typeof stopPyqMode === "function") stopPyqMode();
+
+    cbtBlitzActive = true;
+    cbtBlitzRun = {
+      questions: snap.questions,
+      qIdx: Math.max(0, Math.min(Number(snap.qIdx) || 0, snap.questions.length - 1)),
+      answers: { ...(snap.answers || {}) },
+      startedAt: snap.startedAt || Date.now(),
+      durationSec: snap.durationSec || 360,
+      finished: false,
+      result: null,
+      sourceLabel: snap.sourceLabel || "Smart Mix"
+    };
+
+    const elapsed = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+    if (elapsed >= cbtBlitzRun.durationSec) {
+      cbtFinishDailyBlitz(true);
+      return true;
+    }
+
+    cbtSaveBlitzReloadSnap();
+    setExamChrome(true);
+    cbtRenderBlitzScreen();
+    cbtBlitzTimer = setInterval(() => {
+      if (!cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.finished) {
+        if (cbtBlitzTimer) { clearInterval(cbtBlitzTimer); cbtBlitzTimer = null; }
+        return;
+      }
+      const elp = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+      const left = Math.max(0, cbtBlitzRun.durationSec - elp);
+      const el = document.getElementById("blitz-live-timer");
+      if (el) {
+        el.textContent = formatClock(left);
+        el.classList.toggle("low", left <= 60);
+      }
+      if (left <= 0) cbtFinishDailyBlitz(true);
+    }, 1000);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function cbtRenderBlitzLauncherHtml() {
@@ -1044,8 +1125,9 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     sourceLabel: `Smart Mix (${newCnt} New + ${repCnt} Repeat)`
   };
 
+  cbtSaveBlitzReloadSnap();
   if (typeof cbtNavRecord === "function") {
-    cbtNavRecord({ type: "revQuiz" });
+    cbtNavRecord({ type: "blitz" });
   } else {
     try { window.history.pushState({ cbtBlitz: true }, "", "#blitz"); } catch (_) {}
   }
@@ -1163,6 +1245,7 @@ function cbtFinishDailyBlitz(isAuto = false) {
 
   cbtBlitzRun.finished = true;
   cbtBlitzRun.result = { totalQ, attempted, correct, wrong, skipped, percent, accuracy, timeSec };
+  try { sessionStorage.removeItem("cbt_blitz_reload_v1"); } catch (_) {}
 
   // Save Smart Blitz session history to Firebase Cloud Sync (1 single write)
   if (typeof cbtCloudSyncGet === "function" && typeof cbtCloudSyncSave === "function") {
@@ -1716,7 +1799,7 @@ function cbtTbBindAttemptedPyqCards() {
   });
 }
 
-async function cbtOpenPyqDirectPractice(pyqId) {
+async function cbtOpenPyqDirectPractice(pyqId, restoreOpts = null) {
   if (!currentUser || !pyqId) return;
   if (typeof haptic === "function") haptic(12);
 
@@ -1725,7 +1808,8 @@ async function cbtOpenPyqDirectPractice(pyqId) {
     !(typeof pyqBankCache !== "undefined" && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId));
   if (needNetwork) setLoading(true, "Loading questions...");
   try {
-    if (typeof loadPyqIndex === "function") await loadPyqIndex(false);
+    const forceFresh = Boolean(restoreOpts && restoreOpts.forceFresh);
+    if (typeof loadPyqIndex === "function") await loadPyqIndex(forceFresh);
     const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pyqId);
     const attDoc = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts[pyqId];
     if (!meta || !attDoc || !attDoc.lastAttempt) {
@@ -1733,7 +1817,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
       return;
     }
 
-    const rawQs = typeof fetchPyqQuestions === "function" ? await fetchPyqQuestions(pyqId, false) : [];
+    const rawQs = typeof fetchPyqQuestions === "function" ? await fetchPyqQuestions(pyqId, forceFresh) : [];
     const questions =
       typeof getOrderedPyqQuestions === "function"
         ? getOrderedPyqQuestions(meta, rawQs)
@@ -1771,8 +1855,8 @@ async function cbtOpenPyqDirectPractice(pyqId) {
       backType: meta.type === "full" ? "full" : "chapter",
       backKey: meta.type === "full" ? (typeof pyqCurrentFullFilter !== "undefined" ? pyqCurrentFullFilter : meta.examType || "all") : (meta.subject || (typeof pyqCurrentSubject !== "undefined" ? pyqCurrentSubject : "")),
       items,
-      idx: 0,
-      localPicks: {}
+      idx: restoreOpts ? Math.max(0, Math.min(Number(restoreOpts.idx) || 0, items.length - 1)) : 0,
+      localPicks: restoreOpts && restoreOpts.localPicks && typeof restoreOpts.localPicks === "object" ? { ...restoreOpts.localPicks } : {}
     };
 
     try {
@@ -1816,6 +1900,9 @@ function cbtClosePyqDirectPractice(fromPopstate = false) {
     renderPyqSubjectChapterList();
   } else if (typeof switchTab === "function") {
     switchTab("history");
+  }
+  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
   }
 }
 
@@ -2834,11 +2921,12 @@ function cbtOpenUniversalViewer(opts = {}) {
     source: opts.source || "generic", // 'personal' | 'vault' | 'group' | 'pyq'
     title: opts.title || "Questions",
     mode: opts.mode === "practice" ? "practice" : "solution",
+    initialFilter,
     preserveOrigChips: opts.preserveOrigChips !== false,
     showFinishSummary: Boolean(opts.showFinishSummary),
     items,
     idx: Math.max(0, Math.min(Number(opts.startIdx) || 0, items.length - 1)),
-    localPicks: {},
+    localPicks: opts.initialLocalPicks && typeof opts.initialLocalPicks === "object" ? { ...opts.initialLocalPicks } : {},
     finished: false,
     streakCredited: false,
     leitnerTouched: false,
@@ -2874,6 +2962,9 @@ function cbtCloseUniversalViewer(fromPopstate = false) {
     st.onBack(st);
   } else if (typeof switchTab === "function") {
     switchTab(activeTab || "history");
+  }
+  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
   }
 }
 
