@@ -545,7 +545,7 @@ function cbtDownloadScorecardPng() {
   a.click();
   document.body.removeChild(a);
   if (typeof showToast === "function") {
-    showToast("📸 Scorecard PNG download ho gaya! Doston ke saath share karo.", "success");
+    showToast("📸 Scorecard PNG downloaded! Share it with friends.", "success");
   }
 }
 
@@ -675,7 +675,7 @@ function cbtRenderBlitzLauncherHtml() {
           <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 6 New + 4 Repeat</span>
           <h3 style="color:#fff;font-size:15.5px;margin-top:6px;">Smart 10-Q Blitz</h3>
           <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-            Attempted chapters se 6 naye + 4 weak/repeat sawal — 100% Cloud Synced!
+            6 new + 4 weak/repeat questions from your attempted chapters — 100% Cloud Synced!
           </div>
         </div>
         <button type="button" class="btn btn-sm btn-warn cbt-blitz-start-btn" onclick="cbtStartDailyBlitz(this)" style="flex-shrink:0;">
@@ -690,8 +690,19 @@ function cbtInjectBlitzLauncherIfNeeded() {
   const view = document.getElementById("main-view");
   if (!view || view.querySelector(".cbt-blitz-card")) return;
 
-  const isAllTestsHome = activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive);
-  const isStatsHome = activeTab === "stats" && !(typeof revQuizActive !== "undefined" && revQuizActive);
+  const isAllTestsHome =
+    activeTab === "history" &&
+    !historyFolder &&
+    !historySubjectId &&
+    !(typeof pyqViewActive !== "undefined" && pyqViewActive) &&
+    Boolean(document.getElementById("alltests-pyq-full-slot"));
+  const isStatsHome =
+    activeTab === "stats" &&
+    !(typeof revQuizActive !== "undefined" && revQuizActive) &&
+    !historyFolder &&
+    !historySubjectId &&
+    !(typeof pyqViewActive !== "undefined" && pyqViewActive) &&
+    Boolean(document.getElementById("pyq-stats-widget"));
 
   if (!isAllTestsHome && !isStatsHome) return;
 
@@ -950,7 +961,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     }
 
     if (!attemptedPyqIds.length && !attemptedGroupSubs.length) {
-      showToast("Pehle kam se kam 1 PYQ chapter ya test attempt karo — Blitz me sirf tumhare attempted chapters ke sawal aayenge!", "warn");
+      showToast("Attempt at least 1 PYQ chapter or test first — Blitz uses questions from your attempted chapters!", "warn");
       return;
     }
 
@@ -1008,7 +1019,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
 
   const pool = cbtCollectLocalBlitzPool();
   if (!pool.length) {
-    showToast("Tumhare attempted tests ke questions abhi load nahi ho paye. Ek baar Sync karke dobara try karo.", "warn");
+    showToast("Could not load questions from your attempted tests. Tap Sync and try again.", "warn");
     return;
   }
 
@@ -1114,10 +1125,10 @@ function cbtBlitzToggleStar(qIdx, btnEl = null) {
   if (targetBtn) {
     targetBtn.classList.toggle("active", nextVal);
     const isFullLabel = targetBtn.dataset.fullLabel === "1";
-    targetBtn.textContent = nextVal ? "★ Starred" : (isFullLabel ? "☆ Star Lagao" : "☆ Star");
+    targetBtn.textContent = nextVal ? "★ Starred" : (isFullLabel ? "☆ Star" : "☆ Star");
   }
   if (typeof showToast === "function") {
-    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+    showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
   }
 }
 
@@ -1192,7 +1203,7 @@ function cbtFinishDailyBlitz(isAuto = false) {
   setExamChrome(false);
   if (typeof haptic === "function") haptic(22);
   if (typeof showToast === "function") {
-    showToast(isAuto ? "⏱ Time up! Blitz complete." : `⚡ Blitz Done! +${attempted} Qs daily streak me jude.`, "success");
+    showToast(isAuto ? "⏱ Time up! Blitz complete." : `⚡ Blitz Done! +${attempted} Qs added to your daily streak.`, "success");
   }
   cbtRenderBlitzScreen();
 }
@@ -1228,7 +1239,7 @@ function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
           }
           ${q.tag ? `<span class="badge badge-completed">${esc(q.tag)}</span>` : ""}
         </div>
-        <button type="button" ${isPreview ? "" : `id="cbt-blitz-star-${qIdx}"`} data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star Lagao"}</button>
+        <button type="button" ${isPreview ? "" : `id="cbt-blitz-star-${qIdx}"`} data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star"}</button>
       </div>
       <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
       ${optsHtml}
@@ -1265,7 +1276,7 @@ function cbtRenderBlitzScreen() {
             </div>
             <div class="q-text" data-cbt-fmt="1" style="font-size:14.5px;margin-bottom:8px;">${cbtFormatQuestionHtml(q.text)}</div>
             <div class="vault-ans-box">
-              <div><b>✓ Sahi Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
+              <div><b>✓ Correct Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
               ${q.explanation ? `<div class="cbt-vault-exp-wrap">${cbtFormatExpHtml(q.explanation)}</div>` : ""}
             </div>
           </div>`;
@@ -1549,10 +1560,10 @@ window.addEventListener(
       const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
       if (typeof openFn === "function") {
         openFn(
-          "⚡ Daily Blitz Chal Raha Hai!",
-          `<p class="muted" style="margin-bottom:14px;">Kya tum bina finish kiye Daily 10-Q Blitz se bahar nikalna chahte ho?</p>
+          "⚡ Daily Blitz in Progress",
+          `<p class="muted" style="margin-bottom:14px;">Exit Daily 10-Q Blitz without finishing?</p>
            <div class="btn-row">
-             <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtBlitzResumeFromBackConfirm()">Blitz Jari Rakho</button>
+             <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtBlitzResumeFromBackConfirm()">Continue Blitz</button>
              <button type="button" class="btn btn-danger-outline" onclick="cbtBlitzConfirmExitFromBack()">Exit Blitz</button>
            </div>`
         );
@@ -1577,7 +1588,7 @@ function cbtExRenamePaletteButtons() {
   btns.forEach((b) => {
     if (b.textContent.trim() === "Palette") {
       b.textContent = "▦ All Qs";
-      b.title = "Sabhi Questions ka Number Map Kholo";
+      b.title = "Open Question Map";
     }
   });
 }
@@ -1718,7 +1729,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
     const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pyqId);
     const attDoc = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts[pyqId];
     if (!meta || !attDoc || !attDoc.lastAttempt) {
-      showToast("Pehle is chapter ka exam attempt karo.", "warn");
+      showToast("Attempt this chapter exam first.", "warn");
       return;
     }
 
@@ -1729,7 +1740,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
         : rawQs;
 
     if (!questions.length) {
-      showToast("Questions load nahi ho paye.", "warn");
+      showToast("Could not load questions.", "warn");
       return;
     }
 
@@ -1773,7 +1784,7 @@ async function cbtOpenPyqDirectPractice(pyqId) {
     cbtTbRenderDirectScreen();
   } catch (err) {
     console.error(err);
-    showToast("Load karne me dikkat aayi.", "warn");
+    showToast("Failed to load. Please try again.", "warn");
   } finally {
     if (needNetwork) setLoading(false);
   }
@@ -1794,6 +1805,7 @@ function cbtClosePyqDirectPractice(fromPopstate = false) {
   }
 
   window.scrollTo({ top: 0, behavior: "instant" });
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   if (backType === "full" && typeof renderPyqFullMocksList === "function") {
     if (typeof pyqViewActive !== "undefined") pyqViewActive = true;
     if (typeof pyqCurrentFullFilter !== "undefined" && backKey) pyqCurrentFullFilter = backKey;
@@ -1840,7 +1852,7 @@ function cbtTbToggleCurrentStar(btnEl = null) {
     btnEl.textContent = nextVal ? "★ Starred" : "☆ Star";
   }
   if (typeof showToast === "function") {
-    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+    showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
   }
 }
 
@@ -2065,7 +2077,7 @@ function cbtBuildExamCardPreviewHtml(opts) {
           ${rightMetaText ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(rightMetaText)}</span>` : ""}
         </div>
         <button type="button" class="mark-toggle ${isMarked ? "active" : ""}">
-          ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+          ${isMarked ? "★ Starred" : "☆ Star"}
         </button>
       </div>
       ${examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(examTag)}</span></div>` : ""}
@@ -2142,7 +2154,7 @@ function cbtGetActiveSliderTarget() {
           isMarked: Boolean(attempt.marked && attempt.marked[q.id]),
           q,
           selected: (attempt.answers && attempt.answers[q.id]) || null,
-          hintText: single ? "Tip: Upar Palette button par tap karke kisi bhi question number par seedha jaa sakte ho." : "Tip: Active dost ke naam par dobara tap karke saare questions number-wise khol sakte ho."
+          hintText: single ? "Tip: Tap All Qs above to jump directly to any question number." : "Tip: Tap the active member pill again to open the full question map."
         });
       }
     };
@@ -2191,7 +2203,7 @@ function cbtGetActiveSliderTarget() {
           examTag: q.examTag || "",
           q,
           selected: (pyqRun.answers && pyqRun.answers[q.id]) || null,
-          hintText: isSectional ? "Tip: Upar kisi bhi section (Maths / Science / Reasoning / GK) par tap karke switch kar sakte ho." : "Tip: Upar Palette button se kisi bhi question number par seedha jaa sakte ho."
+          hintText: isSectional ? "Tip: Tap any section tab above (Maths / Science / Reasoning / GK) to switch." : "Tip: Tap All Qs above to jump directly to any question number."
         });
       }
     };
@@ -2292,8 +2304,8 @@ function cbtGetActiveSliderTarget() {
             </div>
             <div class="q-text" data-cbt-fmt="1" style="font-size:16px;line-height:1.55;margin-bottom:6px;">${cbtFormatQuestionHtml(it.q.text)}</div>
             <div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">🧠 Bina options ke mann me sahi answer socho...</div>
-              <span class="btn btn-purple btn-sm">👁 Tap To Flip (Answer Dekho)</span>
+              <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">🧠 Recall the correct answer before flipping...</div>
+              <span class="btn btn-purple btn-sm">👁 Tap to Flip (Show Answer)</span>
             </div>
           </div>`;
         }
@@ -2793,7 +2805,7 @@ function cbtUvGetActiveItems() {
 
 function cbtOpenUniversalViewer(opts = {}) {
   if (!opts || !Array.isArray(opts.items) || !opts.items.length) {
-    if (typeof showToast === "function") showToast("Is filter me koi question nahi hai.", "warn");
+    if (typeof showToast === "function") showToast("No questions found for this filter.", "warn");
     return false;
   }
 
@@ -2808,7 +2820,7 @@ function cbtOpenUniversalViewer(opts = {}) {
       return true;
     });
     if (!items.length) {
-      if (typeof showToast === "function") showToast("Is category me koi question nahi hai.", "warn");
+      if (typeof showToast === "function") showToast("No questions found in this category.", "warn");
       return false;
     }
   }
@@ -2961,7 +2973,7 @@ function cbtUvToggleCurrentStar(btnEl = null) {
     btn.textContent = nextVal ? "★ Starred" : "☆ Star";
   }
   if (typeof showToast === "function") {
-    showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+    showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
   }
 }
 
@@ -3066,7 +3078,7 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
 
   const skipNoteHtml =
     !isPractice && !item.examChosen
-      ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Sahi Answer: <b>Option ${q.correct}</b></div>`
+      ? `<div class="muted" style="font-size:12px;margin-top:4px;">Status: <b>Skipped</b> • Correct Answer: <b>Option ${q.correct}</b></div>`
       : "";
 
   const cardBadgeText = showTopFinish ? `Q${qDisplayNum}/${total}` : `Q${qDisplayNum}`;
@@ -3136,7 +3148,7 @@ function cbtUvRenderScreen() {
       <div class="card hero-result-card">
         <h3 style="font-size:18px;">🎯 Practice Complete!</h3>
         <div class="hero-sub">
-          ${esc(st.title)}${st.source === "vault" && attempted ? ` • +${attempted} Qs Daily Streak Updated` : " • Purana official score 100% safe hai"}
+          ${esc(st.title)}${st.source === "vault" && attempted ? ` • +${attempted} Qs added to daily streak` : " • Your official score stays 100% safe"}
         </div>
         <div class="stat-grid-3" style="margin-top:14px;">
           <div class="stat-box"><div class="stat-val">${list.length}</div><div class="stat-lbl">Total Qs</div></div>
@@ -3149,8 +3161,8 @@ function cbtUvRenderScreen() {
         <div class="btn-row" style="margin-top:14px;">
           ${
             wrong > 0
-              ? `<button type="button" class="btn btn-warn btn-full" onclick="cbtUvRetryPracticeWrong()">🔁 Sirf ${wrong} Galat Sawal Dobara Practice Karo</button>`
-              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Is session me koi galat nahi hua!</div>`
+              ? `<button type="button" class="btn btn-warn btn-full" onclick="cbtUvRetryPracticeWrong()">🔁 Practice ${wrong} Wrong Questions Again</button>`
+              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Awesome! Zero wrong answers in this session!</div>`
           }
           <button type="button" class="btn btn-primary btn-sm" style="flex:1;" onclick="cbtUvOpenSolutionsFromSummary()">👁 View Solutions</button>
           <button type="button" class="btn btn-outline btn-sm" style="flex:1;" onclick="cbtCloseUniversalViewer(false)">&larr; Done</button>
