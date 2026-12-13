@@ -103,9 +103,9 @@ function cbtLeitnerRecordOutcome(uidKey, isCorrect, nowMs = Date.now()) {
 }
 
 function cbtLeitnerDaysLabel(days) {
-  if (days <= 0) return "Aaj";
-  if (days === 1) return "Kal (1d)";
-  return `${days} din baad`;
+  if (days <= 0) return "Today";
+  if (days === 1) return "Tomorrow (1d)";
+  return `in ${days} days`;
 }
 
 function cbtLeitnerFormatBadgeHtml(st) {
@@ -117,7 +117,7 @@ function cbtLeitnerFormatBadgeHtml(st) {
     const lateTag = st.overdueDays > 0 ? ` • +${st.overdueDays}d` : "";
     return `<span class="badge" style="background:var(--primary-soft);color:var(--primary);">🔓 Box ${st.box} • Due${lateTag}</span>`;
   }
-  return `<span class="badge badge-completed">🔒 Box ${st.box} • ${st.daysLeft === 1 ? "Kal" : `${st.daysLeft}d`}</span>`;
+  return `<span class="badge badge-completed">🔒 Box ${st.box} • ${st.daysLeft === 1 ? "1d" : `${st.daysLeft}d`}</span>`;
 }
 
 /* =========================================================
@@ -130,27 +130,27 @@ function openBulkParserModal() {
 
   openModal(
     "Bulk Question Paste (Smart Parser)",
-    `<p class="muted" style="margin-bottom:10px;">PDF, Chat ya Notes se 10–25 questions ek saath paste karo. App automatically Question, Options (A-D), Answer aur Solution alag kar dega.</p>
+    `<p class="muted" style="margin-bottom:10px;">Paste 10–25 questions at once from PDFs, chats, or notes. The app automatically separates questions, options (A–D), answers, and notes.</p>
      <div class="bulk-format-hint">
        <b>Format Example:</b><br/>
-       1. Bharat ka samvidhan kab lagu hua?<br/>
+       1. When did the Constitution of India come into effect?<br/>
        A) 15 Aug 1947 &nbsp; B) 26 Jan 1950<br/>
        C) 26 Nov 1949 &nbsp; D) 2 Oct 1950<br/>
        Ans: B<br/>
-       Exp: 26 January 1950 ko purna roop se lagu hua.
+       Exp: It came into full effect on 26 January 1950.
      </div>
      <div class="form-group" style="margin-top:10px;">
-       <label>Common Topic Tag (Optional — sabhi pasted Qs par lagega)</label>
-       <input type="text" id="bulk-topic-in" placeholder="Jaise: Polity / Static GK / Maths" />
+       <label>Common Topic Tag (Optional — applies to all pasted Qs)</label>
+       <input type="text" id="bulk-topic-in" placeholder="e.g., Polity / Static GK / Maths" />
      </div>
      <div class="form-group">
-       <label>Yahan Questions Paste Karo</label>
-       <textarea id="bulk-raw-text" style="min-height:170px;line-height:1.45;" placeholder="Apne questions yahan paste karo..."></textarea>
+       <label>Paste Questions Here</label>
+       <textarea id="bulk-raw-text" style="min-height:170px;line-height:1.45;" placeholder="Paste your questions here..."></textarea>
      </div>
      <div id="bulk-preview-area"></div>
      <div class="btn-row">
-       <button type="button" class="btn btn-outline" onclick="previewBulkQuestions()">Preview Check Karo</button>
-       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveBulkQuestions()">Sabhi Questions Save Karo</button>
+       <button type="button" class="btn btn-outline" onclick="previewBulkQuestions()">Preview Questions</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveBulkQuestions()">Save All Questions</button>
      </div>`
   );
 }
@@ -161,7 +161,7 @@ function parseBulkText(rawText, defaultTopic = "") {
     .replace(/\u00a0/g, " ")
     .trim();
 
-  if (!cleaned) return { valid: [], errors: ["Pehle text paste karo."] };
+  if (!cleaned) return { valid: [], errors: ["Please paste question text first."] };
 
   // Split blocks by question start: "1.", "1)", "Q1.", "Q.1", "Q:", "प्रश्न 1"
   const lines = cleaned.split("\n");
@@ -224,7 +224,7 @@ function parseBulkText(rawText, defaultTopic = "") {
     }
 
     if (matches.length < 4) {
-      errors.push(`Block #${bIdx + 1}: 4 options (A, B, C, D) clear nahi mile.`);
+      errors.push(`Block #${bIdx + 1}: Could not find all 4 options (A, B, C, D).`);
       return;
     }
 
@@ -240,12 +240,12 @@ function parseBulkText(rawText, defaultTopic = "") {
     }
 
     if (!qTextRaw || !options.A || !options.B || !options.C || !options.D) {
-      errors.push(`Block #${bIdx + 1}: Question ya koi option khaali reh gaya.`);
+      errors.push(`Block #${bIdx + 1}: Question or one of the options is empty.`);
       return;
     }
 
     if (!["A", "B", "C", "D"].includes(correct)) {
-      errors.push(`Block #${bIdx + 1} ("${qTextRaw.slice(0, 28)}..."): 'Ans: A/B/C/D' nahi mila.`);
+      errors.push(`Block #${bIdx + 1} ("${qTextRaw.slice(0, 28)}..."): Missing 'Ans: A/B/C/D'.`);
       return;
     }
 
@@ -282,7 +282,7 @@ function previewBulkQuestions() {
           </div>
         </div>
       `).join("") +
-      (valid.length > 8 ? `<div class="muted" style="font-size:12px;padding:4px;">+ ${valid.length - 8} aur questions ready hain...</div>` : "") +
+      (valid.length > 8 ? `<div class="muted" style="font-size:12px;padding:4px;">+ ${valid.length - 8} more questions ready...</div>` : "") +
       `</div>`;
   }
 
@@ -300,11 +300,11 @@ async function saveBulkQuestions() {
 
   if (!valid.length) {
     previewBulkQuestions();
-    showToast("Koi valid question parse nahi hua, format check karo.", "warn");
+    showToast("No valid questions parsed. Please check the format.", "warn");
     return;
   }
 
-  if (errors.length && !confirm(`${valid.length} questions sahi parse hue hain aur ${errors.length} me error hai. Kya sirf ${valid.length} sahi questions save karein?`)) {
+  if (errors.length && !confirm(`${valid.length} questions parsed cleanly and ${errors.length} have errors. Save the ${valid.length} valid questions?`)) {
     previewBulkQuestions();
     return;
   }
@@ -317,11 +317,11 @@ async function saveBulkQuestions() {
     await saveMySetToCloud(builderSubjectId);
     closeModal();
     haptic(18);
-    showToast(`${valid.length} questions ek saath save ho gaye!`, "success");
+    showToast(`${valid.length} questions saved at once!`, "success");
     renderBuilderView();
   } catch (err) {
     console.error(err);
-    showToast("Bulk save fail ho gaya, internet check karo.", "warn");
+    showToast("Bulk save failed. Please check your internet.", "warn");
   } finally {
     setLoading(false);
   }
@@ -336,6 +336,7 @@ async function saveBulkQuestions() {
 async function renderStatsTab(forceReload = false) {
   revQuizActive = false;
   if (!currentUser) return;
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("stats");
 
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
@@ -412,7 +413,7 @@ async function renderStatsTab(forceReload = false) {
     statsLoadedForUid = currentUser.id;
   } catch (err) {
     console.error(err);
-    if (forceReload) showToast("Stats sync karne me network dikkat aayi.", "warn");
+    if (forceReload) showToast("Network error while syncing stats.", "warn");
   } finally {
     if (forceReload) setLoading(false);
   }
@@ -647,6 +648,7 @@ function collectMyVaultAndStats() {
 
 function openStatsChartRecord(sourceType, rawId) {
   haptic(10);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   if (sourceType === "group") {
     openHistorySubject(rawId);
   } else if (typeof openPyqReview === "function") {
@@ -796,7 +798,7 @@ function openVaultQuickViewer(mode = "practice") {
   const list = bundle.filteredVault;
   if (!list.length) {
     showToast(
-      vaultFilter === "due" ? "🎉 Aaj ke liye koi Due question nahi bacha!" : "Is filter me koi question nahi hai.",
+      vaultFilter === "due" ? "🎉 No due questions left for today!" : "No questions found for this filter.",
       vaultFilter === "due" ? "success" : "warn"
     );
     return;
@@ -912,8 +914,8 @@ function buildStatsVaultInnerHtml(data) {
 
   const nextUnlockBannerText =
     nextUnlockMinDays < Infinity
-      ? `Agla unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
-      : "Sabhi cards revised hain!";
+      ? `Next unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
+      : "All cards are revised!";
 
   const activeBoxBannerHtml = /^box[1-4]$/.test(vaultFilter)
     ? `<div class="vault-active-box-note">
@@ -934,7 +936,7 @@ function buildStatsVaultInnerHtml(data) {
         ${
           dueCount > 0
             ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
-            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Aaj ka target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Today's target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
         }
       </div>
 
@@ -980,7 +982,7 @@ function buildStatsVaultInnerHtml(data) {
           </button>
         </div>
         <div class="uv-panel-hint" style="margin-top:7px;">
-          ${totalVaultCount > 0 ? "1-by-1 Quick Practice screen me khulega • Timer OFF • Purana score 100% safe rahega." : "Is filter me koi question nahi hai — upar koi aur filter chuno."}
+          ${totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : "No questions in this filter — try another filter above."}
         </div>
       </div>
     </div>`;
@@ -1011,6 +1013,7 @@ function renderVaultSectionOnly(opts = {}) {
 }
 
 function renderStatsDashboard() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("stats");
   const view = document.getElementById("main-view");
   const data = collectMyVaultAndStats();
 
@@ -1021,7 +1024,7 @@ function renderStatsDashboard() {
         <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
       </div>
       <div id="pyq-stats-widget"></div>
-      <div class="card muted anim-in">Abhi tumne koi PYQ Chapter, Full Mock ya Group Test submit nahi kiya hai. Pehla test dete hi yahan tumhara Subject Analysis aur Leitner Mistake Vault ban jayega.</div>`;
+      <div class="card muted anim-in">You haven't submitted any PYQ Chapter, Full Mock, or Group Test yet. Complete your first test to unlock Subject Analysis and the Leitner Mistake Vault.</div>`;
     if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
@@ -1131,7 +1134,7 @@ function renderStatsDashboard() {
             </div>`;
         })
         .join("")
-    : `<div class="muted" style="font-size:13px;">Is category me abhi koi test nahi diya hai.</div>`;
+    : `<div class="muted" style="font-size:13px;">No tests attempted in this category yet.</div>`;
 
   // Score Progression Chart (Up to 25 recent tests — Horizontal Scrollable)
   const recentTests = scopedRecords.slice(-25);
@@ -1150,7 +1153,7 @@ function renderStatsDashboard() {
             </div>`;
         })
         .join("")
-    : `<div class="muted" style="font-size:13px;padding:12px 0;">Is filter me abhi koi test nahi hai.</div>`;
+    : `<div class="muted" style="font-size:13px;padding:12px 0;">No tests found for this filter.</div>`;
 
   const scopeSubtitle =
     statsScopeFilter === "pyq_subject"
@@ -1201,7 +1204,7 @@ function renderStatsDashboard() {
       <div class="section-title" style="margin-top:0;">
         <span>Subject-Wise Analysis (Weakest First)</span>
       </div>
-      <p class="muted" style="font-size:12px;margin:-4px 0 10px;">Kisi bhi subject par tap karo uski galtiyan aur ★ Starred questions seedha revise karne ke liye.</p>
+      <p class="muted" style="font-size:12px;margin:-4px 0 10px;">Tap any subject to jump straight into revising its wrong & ★ Starred questions.</p>
       ${masteryHtml}
     </div>
 
@@ -1251,7 +1254,7 @@ function startRevisionQuiz() {
 
   if (!matchedAll.length) {
     showToast(
-      vaultFilter === "due" ? "🎉 Aaj ke saare Leitner due questions complete hain!" : "Practice ke liye koi question nahi mila.",
+      vaultFilter === "due" ? "🎉 All Leitner due questions for today are complete!" : "No questions available for practice.",
       vaultFilter === "due" ? "success" : "warn"
     );
     return;
@@ -1268,10 +1271,10 @@ function startRevisionQuiz() {
       const d = cbtLeitnerGetState(item.uidKey, lMap).daysLeft;
       if (d > 0 && d < minDays) minDays = d;
     });
-    const whenTxt = minDays < Infinity ? cbtLeitnerDaysLabel(minDays) : "time pura hone par";
+    const whenTxt = minDays < Infinity ? cbtLeitnerDaysLabel(minDays) : "when scheduled";
     haptic(20);
     showToast(
-      `🔒 Ye ${matchedAll.length} sawal abhi locked hain — agla unlock ${whenTxt}! Tab tak 'Show Answers & Tricks' se padh sakte ho.`,
+      `🔒 These ${matchedAll.length} questions are locked — next unlock ${whenTxt}! Use View Solutions to review anytime.`,
       "warn"
     );
     return;
@@ -1360,7 +1363,7 @@ function startTestReattemptPractice(subId) {
   });
 
   if (!uvItems.length) {
-    showToast("Practice ke liye questions load nahi hue.", "warn");
+    showToast("Could not load questions for practice.", "warn");
     return;
   }
 
@@ -1487,7 +1490,7 @@ function renderRevisionQuiz() {
           <div class="stat-box"><div class="stat-val" style="color:#34d399">${right}</div><div class="stat-lbl">Right</div></div>
           <div class="stat-box"><div class="stat-val" style="color:#fb7185">${wrong}</div><div class="stat-lbl">Wrong</div></div>
         </div>
-        ${!isHistoryPractice ? `<div class="muted" style="text-align:center;margin-top:8px;font-size:12px;color:#a7f3d0;">📦 Sahi sawal agle Leitner Box me promote ho gaye!</div>` : ""}
+        ${!isHistoryPractice ? `<div class="muted" style="text-align:center;margin-top:8px;font-size:12px;color:#a7f3d0;">📦 Correct answers promoted to the next Leitner Box!</div>` : ""}
         ${skipped ? `<div class="muted" style="text-align:center;margin-top:6px;font-size:12px;color:#cbd5e1;">Skipped: ${skipped}</div>` : ""}
         <div class="btn-row" style="margin-top:14px;">
           <button class="btn btn-outline btn-full" onclick="exitRevisionQuiz()">&larr; ${isHistoryPractice ? "Back to Ranking" : "Back to My Stats"}</button>
@@ -1551,7 +1554,7 @@ function renderRevisionQuiz() {
             <span class="q-num-badge">Q ${revQuizIdx + 1} / ${total}</span>
             ${lBadge}
           </div>
-          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>
+          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
         </div>
         <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
         <div class="q-text">${esc(item.q.text)}</div>
@@ -1578,9 +1581,9 @@ function toggleRevQuizItemStar(btnEl) {
   item.isStarred = nextVal;
   if (btnEl) {
     btnEl.classList.toggle("active", nextVal);
-    btnEl.textContent = nextVal ? "★ Starred" : "☆ Star Lagao";
+    btnEl.textContent = nextVal ? "★ Starred" : "☆ Star";
   }
-  showToast(nextVal ? "★ Star Vault me save ho gaya" : "☆ Star hata diya");
+  showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
 }
 
 function pickRevisionOpt(uidKey, opt) {
@@ -1631,7 +1634,7 @@ function startVaultFlashcards(retryItems = null) {
     });
 
     if (!pool.length) {
-      showToast("Flashcards ke liye is filter me koi question nahi hai.", "warn");
+      showToast("No questions available for Flashcards in this filter.", "warn");
       return;
     }
 
@@ -1738,14 +1741,14 @@ function renderVaultFlashcardScreen() {
         <div class="hero-sub">${esc(revQuizMeta.title)}${solved ? ` • +${solved} Qs Daily Streak Updated` : ""}</div>
         <div class="stat-grid-3" style="margin-top:14px;">
           <div class="stat-box"><div class="stat-val">${revQuizItems.length}</div><div class="stat-lbl">Total Cards</div></div>
-          <div class="stat-box"><div class="stat-val" style="color:#34d399">${yaad}</div><div class="stat-lbl">✓ Yaad Tha</div></div>
-          <div class="stat-box"><div class="stat-val" style="color:#fb7185">${bhool}</div><div class="stat-lbl">✕ Bhool Gaya</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#34d399">${yaad}</div><div class="stat-lbl">✓ Remembered</div></div>
+          <div class="stat-box"><div class="stat-val" style="color:#fb7185">${bhool}</div><div class="stat-lbl">✕ Forgot</div></div>
         </div>
         <div class="btn-row" style="margin-top:14px;">
           ${
             bhool > 0
-              ? `<button type="button" class="btn btn-warn btn-full" onclick="retryForgottenFlashcards()">🔄 Sirf ${bhool} Bhool Gaya Wale Dobara Flip Karo</button>`
-              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Zabardast! Sabhi cards 100% yaad the!</div>`
+              ? `<button type="button" class="btn btn-warn btn-full" onclick="retryForgottenFlashcards()">🔄 Review ${bhool} Forgotten Cards Again</button>`
+              : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Awesome! You remembered 100% of the cards!</div>`
           }
           <button type="button" class="btn btn-outline btn-full" onclick="exitRevisionQuiz()">&larr; Back to My Stats</button>
         </div>
@@ -1776,17 +1779,17 @@ function renderVaultFlashcardScreen() {
   const faceHtml = !revFlashFlipped
     ? `<div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;cursor:pointer;" onclick="flipVaultFlashcard()">
          <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">
-           🧠 Bina options ke mann me sahi answer socho...
+           🧠 Recall the correct answer before flipping...
          </div>
-         <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap To Flip (Answer Dekho)</button>
+         <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap to Flip (Show Answer)</button>
        </div>`
     : `<div class="vault-ans-box anim-in" style="margin-top:12px;padding:12px 13px;">
          <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
          ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${esc(item.q.explanation)}`}</div>` : ""}
        </div>
        <div class="btn-row" style="margin-top:12px;">
-         <button type="button" class="btn btn-danger-outline" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(false)">✕ Bhool Gaya</button>
-         <button type="button" class="btn btn-success" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(true)">✓ Yaad Tha</button>
+         <button type="button" class="btn btn-danger-outline" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(false)">✕ Forgot</button>
+         <button type="button" class="btn btn-success" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(true)">✓ Remembered</button>
        </div>`;
 
   view.innerHTML = `
@@ -1813,7 +1816,7 @@ function renderVaultFlashcardScreen() {
             <span class="q-num-badge">⚡ ${revQuizIdx + 1}/${total}</span>
             ${lBadge}
           </div>
-          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star Lagao"}</button>
+          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
@@ -1895,11 +1898,11 @@ function openQuestionSolversModal(subId, authorId, qId) {
             </div>`;
         })
         .join("")
-    : `<div class="muted" style="font-size:13px;padding:8px 0;">Abhi tak kisi ne is question ka sahi jawaab nahi diya hai.</div>`;
+    : `<div class="muted" style="font-size:13px;padding:8px 0;">No one has answered this question correctly yet.</div>`;
 
   const otherHtml = (wrongList.length || skipList.length)
     ? `<div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border);">
-         <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:8px;text-transform:uppercase;">Wrong / Skip Karne Wale</div>
+         <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:8px;text-transform:uppercase;">Wrong / Skipped</div>
          ${wrongList
            .map(
              (item) => `
@@ -1935,7 +1938,7 @@ function openQuestionSolversModal(subId, authorId, qId) {
        ${avgSec !== null ? `<span class="q-meta-pill pill-avg-time">📊 Group Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
      </div>
      <div style="font-size:12px;font-weight:800;color:var(--success);margin-bottom:8px;text-transform:uppercase;">
-       ✓ Right Answer Dene Wale (${rightList.length})
+       ✓ Answered Correctly (${rightList.length})
      </div>
      ${rightHtml}
      ${otherHtml}`
@@ -1970,7 +1973,7 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
      <div style="margin-bottom:12px;">${optsPreview}</div>
 
      <div class="form-group">
-       <label>Naya Sahi Option Chuno</label>
+       <label>Select New Correct Option</label>
        <select id="fix-ans-correct">
          ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${q.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
        </select>
@@ -1978,10 +1981,10 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
 
      <div class="form-group">
        <label>Solution / Correction Note (Optional)</label>
-       <textarea id="fix-ans-exp" style="min-height:66px;line-height:1.4;" placeholder="Jaise: Option B sahi hai kyunki...">${q.explanation ? esc(q.explanation) : ""}</textarea>
+       <textarea id="fix-ans-exp" style="min-height:66px;line-height:1.4;" placeholder="e.g., Option B is correct because...">${q.explanation ? esc(q.explanation) : ""}</textarea>
      </div>
 
-     <p class="muted" style="font-size:12px;margin-bottom:10px;">Save karte hi is test ko submit kar chuke <b>sabhi members ke marks, Right/Wrong count aur ranking apne aap update</b> ho jayenge.</p>
+     <p class="muted" style="font-size:12px;margin-bottom:10px;">Saving will <b>automatically recalculate marks, Right/Wrong counts, and rankings</b> for all submitted members.</p>
 
      <div class="btn-row">
        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
@@ -2004,13 +2007,13 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     const setKey = `${subId}_${authorId}`;
     const setObj = db.sets[setKey];
     if (!sub || !setObj || !Array.isArray(setObj.questions)) {
-      showToast("Question set load nahi ho paya.", "warn");
+      showToast("Could not load question set.", "warn");
       return;
     }
 
     const q = setObj.questions.find((x) => x.id === qId);
     if (!q) {
-      showToast("Question nahi mila.", "warn");
+      showToast("Question not found.", "warn");
       return;
     }
 
@@ -2018,7 +2021,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     const oldExp = q.explanation || "";
     if (newCorrect === oldCorrect && newExp === oldExp) {
       closeModal();
-      showToast("Koi change nahi kiya gaya.");
+      showToast("No changes were made.");
       return;
     }
 
@@ -2103,8 +2106,8 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     haptic(20);
     showToast(
       newCorrect !== oldCorrect
-        ? `Answer (${oldCorrect} → ${newCorrect}) update hua! ${updatedMembersCount} members ke marks recalculate ho gaye.`
-        : "Solution / Note update ho gaya!",
+        ? `Answer updated (${oldCorrect} → ${newCorrect})! Recalculated marks for ${updatedMembersCount} members.`
+        : "Exam note updated!",
       "success"
     );
     if (typeof cbtUvActive !== "undefined" && cbtUvActive && typeof cbtUvState !== "undefined" && cbtUvState && cbtUvState.source === "group" && typeof refreshHistoryReviewViewer === "function") {
@@ -2114,7 +2117,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     }
   } catch (err) {
     console.error(err);
-    showToast("Update fail ho gaya! Firestore Rules publish check karo.", "warn");
+    showToast("Update failed! Please check your Firestore rules.", "warn");
   } finally {
     setLoading(false);
   }
@@ -2157,7 +2160,7 @@ function parseAiKeysList(rawStr) {
 async function saveSharedAiKey(rawKey) {
   const keys = parseAiKeysList(rawKey);
   if (!keys.length) {
-    showToast("Kam se kam 1 sahi Gemini API Key paste karo!", "warn");
+    showToast("Please paste at least 1 valid Gemini API key!", "warn");
     return false;
   }
   const cleanValue = keys.join(", ");
@@ -2175,12 +2178,12 @@ async function saveSharedAiKey(rawKey) {
       aiModelCooldown = {};
       if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
       if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
-      showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
+      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved! All members can now use Photo → AI.`, "success");
       return true;
     } catch (cloudErr) {
       if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
       aiCachedKeyRaw = cleanValue;
-      showToast("Key tumhare private cloud me save ho gayi!", "success");
+      showToast("Key saved to your private cloud!", "success");
       return true;
     }
   } finally {
@@ -2206,7 +2209,7 @@ async function openAiPhotoQuizModal() {
     "📸 Photo → Auto Quiz AI",
     `<div class="ai-header-bar">
        <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Set Nahi Hai"}
+         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Not Set"}
        </span>
        ${
          isAdmin || !keyCount
@@ -2218,7 +2221,7 @@ async function openAiPhotoQuizModal() {
      <div id="ai-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
        <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (Multi-Key Supported)</div>
        <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-         1 key daalo ya 2–3 doston ki free keys <b>comma (,)</b> laga kar daal do — ek key par limit aate hi app khud doosri key use kar lega.
+         Add 1 key or separate 2–3 free keys with <b>commas (,)</b> — the app automatically switches keys when one hits its rate limit.
        </p>
        <div style="display:flex;gap:6px;">
          <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(rawKey)}" />
@@ -2229,25 +2232,25 @@ async function openAiPhotoQuizModal() {
      <div class="ai-mode-grid">
        <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
          <div class="ai-mode-title">📖 Book / Notes</div>
-         <div class="ai-mode-sub">Book/Notes se naye MCQs banao</div>
+         <div class="ai-mode-sub">Generate new MCQs from pages</div>
        </button>
        <button type="button" id="ai-mode-ext" class="ai-mode-btn" onclick="setAiMode('extract')">
          <div class="ai-mode-title">🎯 PYQ Extractor</div>
-         <div class="ai-mode-sub">Printed MCQs photo se copy karo</div>
+         <div class="ai-mode-sub">Extract printed MCQs from photos</div>
        </button>
      </div>
 
      <label class="ai-upload-zone" for="ai-file-input">
        <div style="font-size:22px;margin-bottom:3px;">📷</div>
-       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book / Notes ke 1–4 Pages ya PDF Chuno</div>
-       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF file select karo</div>
+       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Select 1–4 Book/Note Pages or PDF</div>
+       <div class="muted" style="font-size:11.5px;margin-top:2px;">Choose from Camera, Gallery, or PDF file</div>
        <input type="file" id="ai-file-input" accept="image/*,application/pdf" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
      </label>
      <div id="ai-thumb-grid" class="ai-thumb-grid"></div>
 
      <div class="grid-2" id="ai-gen-controls">
        <div class="form-group">
-         <label>Kitne Questions Banane Hain?</label>
+         <label>Number of Questions</label>
          <select id="ai-q-count">
            <option value="10">10 Best Questions</option>
            <option value="15">15 Best Questions</option>
@@ -2279,39 +2282,39 @@ async function openAiPhotoQuizModal() {
          <label>AI Quality Engine</label>
          <select id="ai-model-pref">
            <option value="smart" selected>Auto: 4 Hydrogen First (Backup ON)</option>
-           <option value="strict">Strict: Sirf 4 Hydrogen / Tier-1 (No Lite)</option>
+           <option value="strict">Strict: 4 Hydrogen / Tier-1 Only (No Lite)</option>
          </select>
        </div>
      </div>
 
      <div class="form-group">
        <label>Topic Tag (Optional)</label>
-       <input type="text" id="ai-q-topic" placeholder="Jaise: Polity / PYQ" />
+       <input type="text" id="ai-q-topic" placeholder="e.g., Polity / PYQ" />
      </div>
 
      <div id="ai-progress-note" class="hidden" style="margin-bottom:10px;"></div>
 
      <div class="btn-row" style="margin-top:4px;">
        <button type="button" id="btn-run-ai-gen" class="btn btn-ai-magic btn-full" onclick="runAiPhotoGeneration()">
-         ✨ Photo Se Questions Banao
+         ✨ Generate Questions from Photo
        </button>
      </div>
 
      <div style="margin-top:10px;text-align:center;">
        <button type="button" class="btn btn-sm btn-outline btn-full" onclick="toggleProAppFallback()">
-         ⚡ Free API Busy Ho? Gemini App (Pro) Se 1-Click Import Karo
+         ⚡ API Busy? 1-Click Import from Gemini App
        </button>
      </div>
 
      <div id="ai-pro-fallback" class="ai-key-box hidden" style="margin-top:10px;">
        <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">⚡ Zero-Fail Pro Plan B (Gemini App → Direct Import)</div>
        <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-         1) Prompt Copy karo → 2) Gemini App me photo + prompt bhejo → 3) Answer copy karke neeche paste karo aur Import dabao.
+         1) Copy prompt → 2) Send photo + prompt in Gemini App → 3) Paste the JSON reply below and tap Import.
        </p>
        <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" onclick="copyProAiPrompt()">
          📋 Copy Super Prompt (Selected Level & Language)
        </button>
-       <textarea id="ai-pro-paste-in" style="min-height:95px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON ya questions yahan paste karo..."></textarea>
+       <textarea id="ai-pro-paste-in" style="min-height:95px;font-size:12px;line-height:1.4;" placeholder="Paste JSON or questions from Gemini App here..."></textarea>
        <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importFromProAppOutput()">
          ✓ Import Questions To Preview
        </button>
@@ -2349,11 +2352,11 @@ function setAiMode(mode) {
   if (mode === "extract") {
     if (countEl) countEl.parentElement.classList.add("hidden");
     if (diffWrap) diffWrap.classList.add("hidden");
-    if (btn) btn.textContent = "🎯 Photo Se Saare MCQs Extract Karo";
+    if (btn) btn.textContent = "🎯 Extract All MCQs from Photo";
   } else {
     if (countEl) countEl.parentElement.classList.remove("hidden");
     if (diffWrap) diffWrap.classList.remove("hidden");
-    if (btn) btn.textContent = "✨ Photo Se Questions Banao";
+    if (btn) btn.textContent = "✨ Generate Questions from Photo";
   }
 }
 
@@ -2365,7 +2368,7 @@ function handleAiFilesPicked(inputEl) {
     if (aiSelectedFiles.length < 4) aiSelectedFiles.push(f);
   });
   if (picked.length > 4 || aiSelectedFiles.length >= 4) {
-    showToast("Ek baar me max 4 pages select kar sakte ho.");
+    showToast("You can select up to 4 pages at a time.");
   }
   inputEl.value = "";
   renderAiThumbnails();
@@ -2444,7 +2447,7 @@ async function renderAiThumbnails() {
 function compressImageForAi(file, maxDim = 1150, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
+    reader.onerror = () => reject(new Error("Could not read image file."));
     reader.onload = (ev) => {
       const img = new Image();
       img.onerror = () => reject(new Error("Invalid image file."));
@@ -2667,12 +2670,12 @@ async function runAiPhotoGeneration() {
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
     document.getElementById("ai-key-box").classList.remove("hidden");
-    showToast("Pehle apni free Gemini API Key save karo!", "warn");
+    showToast("Please save your Gemini API key first!", "warn");
     return;
   }
 
   if (!aiSelectedFiles.length) {
-    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
+    showToast("Please select at least 1 photo or PDF first!", "warn");
     return;
   }
 
@@ -2689,7 +2692,7 @@ async function runAiPhotoGeneration() {
   aiGeneratedPool = [];
 
   const startedMs = Date.now();
-  let statusText = "⏳ Photo ready ho rahi hai...";
+  let statusText = "⏳ Preparing images...";
   let lastUsedModel = "";
 
   noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ai-live-msg"></span> (<span id="ai-live-sec">0</span>s)</div>`;
@@ -2718,7 +2721,7 @@ ${lang === "English" ? "Translate all Hindi questions and options into 100% pure
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
-        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        statusText = `🎯 ${model} (${tag}) extracting MCQs...`;
         updateLiveBanner();
       });
       lastUsedModel = resObj.usedModel;
@@ -2740,7 +2743,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         try {
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
-            statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
+            statusText = `🧠 ${model} (${tag})${batchTag} generating ${batchSize} Qs...`;
             updateLiveBanner();
           });
 
@@ -2758,7 +2761,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         } catch (batchErr) {
           if (aiGeneratedPool.length > 0) {
             const sec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions (${lastUsedModel}) ${sec}s me ready! Inhe Save kar lo.</div>`;
+            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions ready via ${lastUsedModel} (${sec}s)! Save them below.</div>`;
             haptic(18);
             return;
           }
@@ -2768,22 +2771,22 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     if (!aiGeneratedPool.length) {
-      throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
+      throw new Error("Could not read the page clearly. Please upload a sharper photo and try again.");
     }
     if (aiMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
       aiGeneratedPool = cbtRandomizeGeneratedQuiz(aiGeneratedPool, { shuffleOrder: true, balanceOptions: true });
     }
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Neeche Save dabao.</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Tap Save below.</div>`;
     haptic(20);
     renderAiPreviewList();
   } catch (err) {
     console.error(err);
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation failed.")}</div>`;
     const fb = document.getElementById("ai-pro-fallback");
     if (fb) fb.classList.remove("hidden");
-    showToast(err.message || "AI fail ho gaya.", "warn");
+    showToast(err.message || "AI request failed.", "warn");
   } finally {
     clearInterval(liveClock);
     btn.disabled = false;
@@ -2806,13 +2809,13 @@ async function copyProAiPrompt() {
   try {
     await navigator.clipboard.writeText(promptText);
     haptic(15);
-    showToast("Super Prompt copy ho gaya! Ab Gemini App me photo ke saath paste karo.", "success");
+    showToast("Super Prompt copied! Paste it with your photo in Gemini App.", "success");
   } catch (_) {
     const box = document.getElementById("ai-pro-paste-in");
     if (box) {
       box.value = promptText;
       box.select();
-      showToast("Text box se copy kar lo.");
+      showToast("Copy the prompt from the text box.");
     }
   }
 }
@@ -2821,7 +2824,7 @@ function importFromProAppOutput() {
   const raw = (document.getElementById("ai-pro-paste-in").value || "").trim();
   const commonTopic = (document.getElementById("ai-q-topic").value || "").trim();
   if (!raw) {
-    showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
+    showToast("Paste the Gemini App output here first!", "warn");
     return;
   }
 
@@ -2832,7 +2835,7 @@ function importFromProAppOutput() {
   }
 
   if (!list.length) {
-    showToast("Format samajh nahi aaya — Gemini App ka JSON output poora copy karke paste karo.", "warn");
+    showToast("Invalid format — copy and paste the full JSON output from Gemini App.", "warn");
     return;
   }
 
@@ -2841,7 +2844,7 @@ function importFromProAppOutput() {
   const noteEl = document.getElementById("ai-progress-note");
   if (noteEl) {
     noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions Import Ho Gaye! Neeche Save dabao.</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions Imported! Tap Save below.</div>`;
   }
   haptic(20);
   renderAiPreviewList();
@@ -2923,7 +2926,7 @@ function toggleAllAiChecked() {
 async function saveAiGeneratedQuestions() {
   const chosen = aiGeneratedPool.filter((q) => q._checked);
   if (!chosen.length) {
-    showToast("Kam se kam 1 question select karo!", "warn");
+    showToast("Select at least 1 question!", "warn");
     return;
   }
 
@@ -2945,11 +2948,11 @@ async function saveAiGeneratedQuestions() {
     await saveMySetToCloud(builderSubjectId);
     closeModal();
     haptic(22);
-    showToast(`🔥 ${chosen.length} AI Questions tumhare Draft me save ho gaye!`, "success");
+    showToast(`🔥 ${chosen.length} AI Questions saved to your draft!`, "success");
     renderBuilderView();
   } catch (err) {
     console.error(err);
-    showToast("Save fail ho gaya, internet check karo.", "warn");
+    showToast("Save failed. Please check your internet.", "warn");
   } finally {
     setLoading(false);
   }
@@ -3030,16 +3033,16 @@ function renderPersonalLauncherCardHtml() {
     <div class="personal-launch-card anim-in">
       <div class="personal-launch-top">
         <div>
-          <span class="private-pill">🔒 100% Private • Sirf Tumhare Liye</span>
+          <span class="private-pill">🔒 100% Private • Only For You</span>
           <h3 style="color:#fff;font-size:16.5px;margin-top:7px;">Create Your Own AI Quiz</h3>
           <p style="color:#cbd5e1;font-size:12.5px;margin-top:3px;line-height:1.45;">
-            Aaj jo padha uski photo daalo, AI se questions banwao aur khud apna private revision exam do. Koi doosra (Admin bhi) tumhara record nahi dekh sakta.
+            Upload photos of today's study notes, generate AI MCQs, and take a private timed revision exam. No one else (not even Admin) can view your record.
           </p>
         </div>
       </div>
       <div class="btn-row" style="margin-top:12px;">
         <button type="button" class="btn btn-ai-magic btn-sm" style="flex:1;" onclick="openPersonalQuizCreator()">
-          ✨ Naya Personal AI Quiz Banao
+          ✨ Create Private AI Quiz
         </button>
         <button type="button" class="btn btn-glass btn-sm" onclick="openPersonalHistoryView()">
           📂 My Self History
@@ -3078,7 +3081,7 @@ function renderPersonalHistoryBannerHtml() {
             ${
               count !== null
                 ? `100% Private Self-Revision • ${count} ${count === 1 ? "Quiz" : "Quizzes"} (${doneCount} Completed)`
-                : "100% Private Self-Revision • Tap karke apna record dekho"
+                : "100% Private Self-Revision • Tap to view your history"
             }
           </div>
         </div>
@@ -3113,7 +3116,7 @@ async function openPersonalQuizCreator() {
     "🔒 Create Your Own Quiz (Private)",
     `<div class="ai-header-bar">
        <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? "🧠 AI Engine Ready • 100% Private" : "⚠️ AI Key Set Nahi Hai"}
+         ${keyCount ? "🧠 AI Engine Ready • 100% Private" : "⚠️ AI Key Not Set"}
        </span>
        ${
          isAdmin || !keyCount
@@ -3124,7 +3127,7 @@ async function openPersonalQuizCreator() {
 
      <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
        <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Key</div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Apni free Gemini API key yahan save karo (sirf tumhare browser me safe rahegi).</p>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Save your personal Gemini API key here (stored safely in your private cloud).</p>
        <div style="display:flex;gap:6px;">
          <input type="password" id="pq-key-in" placeholder="AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
          <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
@@ -3138,7 +3141,7 @@ async function openPersonalQuizCreator() {
        </div>
        <div class="form-group">
          <label>Chapter / Topic Name</label>
-         <input type="text" id="pq-title" placeholder="Jaise: Mughal Vansh / Polity Ch-2" />
+         <input type="text" id="pq-title" placeholder="e.g., Mughal Empire / Polity Ch-2" />
        </div>
      </div>
 
@@ -3161,32 +3164,32 @@ async function openPersonalQuizCreator() {
      <div class="ai-mode-grid" style="margin-bottom:10px;">
        <button type="button" id="pq-tab-ai" class="ai-mode-btn active" onclick="switchPqCreatorTab('ai')">
          <div class="ai-mode-title">📸 Photo → AI</div>
-         <div class="ai-mode-sub">Book / Notes photo se auto MCQs</div>
+         <div class="ai-mode-sub">Auto MCQs from book/note photos</div>
        </button>
        <button type="button" id="pq-tab-bulk" class="ai-mode-btn" onclick="switchPqCreatorTab('bulk')">
          <div class="ai-mode-title">📋 Bulk Paste</div>
-         <div class="ai-mode-sub">Text / Gemini App se paste karo</div>
+         <div class="ai-mode-sub">Paste text or JSON from Gemini App</div>
        </button>
      </div>
 
      <!-- AI PHOTO SECTION -->
      <div id="pq-sec-ai">
        <div class="filter-bar" style="margin:0 0 10px;">
-         <button type="button" id="pq-m-gen" class="filter-pill active" onclick="setPqAiMode('generate')">📖 Book/Notes se Banao</button>
-         <button type="button" id="pq-m-ext" class="filter-pill" onclick="setPqAiMode('extract')">🎯 PYQ Extract Karo</button>
+         <button type="button" id="pq-m-gen" class="filter-pill active" onclick="setPqAiMode('generate')">📖 From Book / Notes</button>
+         <button type="button" id="pq-m-ext" class="filter-pill" onclick="setPqAiMode('extract')">🎯 Extract PYQs</button>
        </div>
 
        <label class="ai-upload-zone" for="pq-file-in">
          <div style="font-size:21px;margin-bottom:2px;">📷</div>
-         <div style="font-weight:800;font-size:13px;color:var(--navy);">Aaj Padhe Hue 1–4 Pages ya PDF Chuno</div>
-         <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF select karo</div>
+         <div style="font-weight:800;font-size:13px;color:var(--navy);">Select 1–4 Study Pages or PDF</div>
+         <div class="muted" style="font-size:11.5px;margin-top:2px;">Choose from Camera, Gallery, or PDF</div>
          <input type="file" id="pq-file-in" accept="image/*,application/pdf" multiple class="hidden" onchange="handlePqFilesPicked(this)" />
        </label>
        <div id="pq-thumb-grid" class="ai-thumb-grid"></div>
 
        <div class="grid-2" id="pq-ai-count-row">
          <div class="form-group">
-           <label>Kitne Questions?</label>
+           <label>How Many Questions?</label>
            <select id="pq-q-count">
              <option value="10">10 Questions</option>
              <option value="15">15 Questions</option>
@@ -3218,7 +3221,7 @@ async function openPersonalQuizCreator() {
            <label>AI Quality Engine</label>
            <select id="pq-model-pref">
              <option value="smart" selected>Auto: 4 Hydrogen First</option>
-             <option value="strict">Strict: Sirf 4 Hydrogen</option>
+             <option value="strict">Strict: 4 Hydrogen Only</option>
            </select>
          </div>
        </div>
@@ -3226,18 +3229,18 @@ async function openPersonalQuizCreator() {
        <div id="pq-progress-note" class="hidden" style="margin-bottom:10px;"></div>
 
        <button type="button" id="btn-pq-generate" class="btn btn-ai-magic btn-full" onclick="runPersonalAiQuizGen()">
-         ✨ Private Quiz Banao (No-Spoiler)
+         ✨ Create Private Quiz (No-Spoiler)
        </button>
      </div>
 
      <!-- BULK PASTE / PRO FALLBACK SECTION -->
      <div id="pq-sec-bulk" class="hidden">
        <p class="muted" style="font-size:12px;margin-bottom:8px;">
-         Gemini App se bana JSON ya normal MCQ text paste karo — seedha private blind exam start ho jayega.
+         Paste JSON from Gemini App or formatted MCQ text — launches straight into a private no-spoiler exam.
        </p>
-       <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="JSON ya numbered MCQs (A-D + Ans) yahan paste karo..."></textarea>
+       <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="Paste JSON or numbered MCQs (A–D + Ans) here..."></textarea>
        <button type="button" class="btn btn-purple btn-full" style="margin-top:8px;" onclick="buildPersonalQuizFromBulk()">
-         ✓ Questions Ready Karo
+         ✓ Prepare Questions
        </button>
      </div>
 
@@ -3250,7 +3253,7 @@ async function savePqLocalKey() {
   const val = (document.getElementById("pq-key-in").value || "").trim();
   const keys = parseAiKeysList(val);
   if (!keys.length) {
-    showToast("Sahi Gemini API Key daalo!", "warn");
+    showToast("Enter a valid Gemini API key!", "warn");
     return;
   }
   if (currentUser && currentUser.role === "admin") {
@@ -3258,7 +3261,7 @@ async function savePqLocalKey() {
   } else {
     if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
     aiCachedKeyRaw = keys.join(", ");
-    showToast("Tumhari personal API key private cloud me save ho gayi!", "success");
+    showToast("Your personal API key has been saved to your private cloud!", "success");
   }
   openPersonalQuizCreator();
 }
@@ -3295,7 +3298,7 @@ function handlePqFilesPicked(inputEl) {
     if (pqFiles.length < 4) pqFiles.push(f);
   });
   if (picked.length > 4 || pqFiles.length >= 4) {
-    showToast("Ek baar me max 4 pages select kar sakte ho.");
+    showToast("You can select up to 4 pages at a time.");
   }
   inputEl.value = "";
   renderPqThumbs();
@@ -3393,10 +3396,10 @@ function renderPqReadyLaunchBox(quizObj) {
   box.innerHTML = `
     <div style="background:linear-gradient(135deg,#ecfdf5,#f0fdfa);border:1.5px solid #6ee7b7;border-radius:15px;padding:13px;">
       <div style="font-size:13.5px;font-weight:800;color:#065f46;">
-        🙈 ${quizObj.questions.length} Private Questions Ready! (Answers Chhupe Hain)
+        🙈 ${quizObj.questions.length} Private Questions Ready! (Answers Hidden)
       </div>
       <div class="muted" style="font-size:12px;margin-top:3px;color:#047857;">
-        <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Tumhare private cloud me save ho gaya hai.
+        <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Saved to your private cloud.
       </div>
       <div class="btn-row" style="margin-top:10px;">
         <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${quizObj.id}')">
@@ -3422,12 +3425,12 @@ async function runPersonalAiQuizGen() {
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
     document.getElementById("pq-key-box").classList.remove("hidden");
-    showToast("Pehle AI API Key set karo (ya Admin se bolo save kare).", "warn");
+    showToast("Set an AI API key first (or ask Admin to add one).", "warn");
     return;
   }
 
   if (!pqFiles.length) {
-    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
+    showToast("Please select at least 1 photo or PDF first!", "warn");
     return;
   }
 
@@ -3442,7 +3445,7 @@ async function runPersonalAiQuizGen() {
   noteEl.classList.remove("hidden");
 
   const startedMs = Date.now();
-  let statusText = "⏳ Photo ready ho rahi hai...";
+  let statusText = "⏳ Preparing images...";
   let lastUsedModel = "";
 
   noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="pq-live-msg"></span> (<span id="pq-live-sec">0</span>s)</div>`;
@@ -3472,7 +3475,7 @@ ${lang === "English" ? "Translate all Hindi questions and options into 100% pure
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
-        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
+        statusText = `🎯 ${model} (${tag}) extracting MCQs...`;
         updateBanner();
       });
       lastUsedModel = resObj.usedModel;
@@ -3491,7 +3494,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         try {
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const bTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
-            statusText = `🧠 ${model} (${tag})${bTag} ${batchSize} Qs bana raha hai...`;
+            statusText = `🧠 ${model} (${tag})${bTag} generating ${batchSize} Qs...`;
             updateBanner();
           });
           lastUsedModel = resObj.usedModel;
@@ -3510,13 +3513,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     if (!collected.length) {
-      throw new Error("Photo clear nahi padh paya. Saaf photo ke saath dobara try karo.");
+      throw new Error("Could not read the photo clearly. Try again with a clearer image.");
     }
     if (pqCreatorMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
       collected = cbtRandomizeGeneratedQuiz(collected, { shuffleOrder: true, balanceOptions: true });
     }
 
-    statusText = "☁️ Private cloud me save ho raha hai...";
+    statusText = "☁️ Saving to your private cloud...";
     updateBanner();
     await saveGeneratedPersonalQuiz(collected, `AI (${lastUsedModel || "Gemini"})`);
 
@@ -3525,8 +3528,8 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     haptic(22);
   } catch (err) {
     console.error(err);
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
-    showToast(err.message || "AI fail ho gaya.", "warn");
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation failed.")}</div>`;
+    showToast(err.message || "AI request failed.", "warn");
   } finally {
     clearInterval(clock);
     btn.disabled = false;
@@ -3536,7 +3539,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 async function buildPersonalQuizFromBulk() {
   const raw = (document.getElementById("pq-bulk-text").value || "").trim();
   if (!raw) {
-    showToast("Pehle questions paste karo!", "warn");
+    showToast("Please paste your questions first!", "warn");
     return;
   }
   let list = extractJsonArrayFromAiText(raw);
@@ -3544,7 +3547,7 @@ async function buildPersonalQuizFromBulk() {
     list = parseBulkText(raw, "").valid;
   }
   if (!list.length) {
-    showToast("Format sahi nahi mila — valid JSON ya A-D + Ans format paste karo.", "warn");
+    showToast("Invalid format — paste valid JSON or A–D + Ans text.", "warn");
     return;
   }
 
@@ -3552,10 +3555,10 @@ async function buildPersonalQuizFromBulk() {
   try {
     await saveGeneratedPersonalQuiz(list, "Bulk Paste");
     haptic(18);
-    showToast(`${list.length} Private questions ready ho gaye!`, "success");
+    showToast(`${list.length} private questions ready!`, "success");
   } catch (err) {
     console.error(err);
-    showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
+    showToast("Save failed! Check your Firestore rules.", "warn");
   } finally {
     setLoading(false);
   }
@@ -3571,7 +3574,7 @@ async function startPersonalExam(quizId, isReattempt = false) {
     const list = needLoad ? await loadPersonalQuizzes(false) : pqCache.list;
     const quiz = list.find((q) => q.id === quizId);
     if (!quiz || !quiz.questions || !quiz.questions.length) {
-      showToast("Quiz nahi mila.", "warn");
+      showToast("Quiz not found.", "warn");
       return;
     }
 
@@ -3689,7 +3692,7 @@ function renderPersonalExamScreen() {
         <div class="exam-body">
           <div class="card anim-in">
             <h3 style="margin-bottom:4px;">Private Exam Summary</h3>
-            <p class="muted">Final submit karte hi tumhara result aur sabhi solutions unlock ho jayenge.</p>
+            <p class="muted">Submitting will immediately unlock your score and all solutions.</p>
             <div class="stat-grid">
               <div class="stat-box"><div class="stat-val">${c.total}</div><div class="stat-lbl">Total Qs</div></div>
               <div class="stat-box"><div class="stat-val" style="color:var(--success)">${c.answered}</div><div class="stat-lbl">Answered</div></div>
@@ -3703,8 +3706,8 @@ function renderPersonalExamScreen() {
               </div>
             </div>
             <div class="btn-row">
-              ${c.unattempted > 0 ? `<button class="btn btn-warn btn-full" onclick="openPqQuickList('unattempted')">Chhoote Hue Questions Dekho (${c.unattempted})</button>` : ""}
-              ${c.marked > 0 ? `<button class="btn btn-purple btn-full" onclick="openPqQuickList('marked')">★ Starred Questions Dekho (${c.marked})</button>` : ""}
+              ${c.unattempted > 0 ? `<button class="btn btn-warn btn-full" onclick="openPqQuickList('unattempted')">Review Unattempted Questions (${c.unattempted})</button>` : ""}
+              ${c.marked > 0 ? `<button class="btn btn-purple btn-full" onclick="openPqQuickList('marked')">Review ★ Starred Questions (${c.marked})</button>` : ""}
             </div>
           </div>
 
@@ -3746,7 +3749,7 @@ function renderPersonalExamScreen() {
               </div>`;
           })
           .join("")
-      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">Is list me koi question nahi hai.</div>`;
+      : `<div class="card muted anim-in" style="text-align:center;padding:24px;">No questions in this list.</div>`;
 
     document.getElementById("main-view").innerHTML = `
       <div class="exam-protected">
@@ -3820,7 +3823,7 @@ function renderPersonalExamScreen() {
               <span id="pq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
             </div>
             <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${activeQ.id}')">
-              ${isMarked ? "★ Starred" : "☆ Star Lagao"}
+              ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
           <div class="q-text">${esc(activeQ.text)}</div>
@@ -3926,7 +3929,7 @@ function openPqPaletteDrawer() {
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <div>
         <h3>${esc(pqActiveQuiz.title)} — Map</h3>
-        <div class="muted" style="font-size:12px;">Kisi bhi question number par tap karo</div>
+        <div class="muted" style="font-size:12px;">Tap any question number to jump</div>
       </div>
       <button class="icon-btn" onclick="closePaletteDrawer()">&times;</button>
     </div>
@@ -3954,7 +3957,7 @@ function jumpPqQ(idx) {
 }
 
 function exitPersonalExamEarly() {
-  if (!confirm("Bina submit kiye exam se bahar nikalna hai? Tumhara quiz All Tests → My Self Quiz me saved rahega.")) return;
+  if (!confirm("Exit exam without submitting? Your quiz stays saved in All Test → My Self Quiz.")) return;
   stopPersonalQuizMode();
   setExamChrome(false);
   openPersonalHistoryView();
@@ -4024,11 +4027,11 @@ async function finalizePersonalExam(isAuto) {
     stopPersonalQuizMode();
     setExamChrome(false);
     haptic(25);
-    showToast(isAuto ? "Time up! Private exam submit ho gaya." : "Private result save ho gaya!", "success");
+    showToast(isAuto ? "Time up! Private exam submitted." : "Private result saved!", "success");
     openPersonalQuizReview(targetId);
   } catch (err) {
     console.error(err);
-    showToast("Save fail ho gaya! Internet ya Firestore Rules check karo.", "warn");
+    showToast("Save failed! Check your internet or Firestore rules.", "warn");
   } finally {
     setLoading(false);
   }
@@ -4060,6 +4063,7 @@ async function openPersonalHistoryView(force = false) {
 }
 
 function renderPersonalHistoryList() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const list = pqCache.uid === currentUser.id ? pqCache.list : [];
   const completed = list.filter((q) => q.status === "completed" && q.attempt && q.attempt.result);
 
@@ -4123,21 +4127,21 @@ function renderPersonalHistoryList() {
         })
         .join("")
     : `<div class="card muted anim-in" style="text-align:center;padding:24px;">
-         Abhi koi Personal Self-Quiz nahi bana hai.<br/>
-         <button class="btn btn-ai-magic btn-sm" style="margin-top:10px;" onclick="openPersonalQuizCreator()">✨ Pehla Private AI Quiz Banao</button>
+         No Personal Self-Quizzes created yet.<br/>
+         <button class="btn btn-ai-magic btn-sm" style="margin-top:10px;" onclick="openPersonalQuizCreator()">✨ Create Your First Private AI Quiz</button>
        </div>`;
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="switchTab('history')">&larr; Back </button>
-      <button class="btn btn-sm btn-ai-magic" onclick="openPersonalQuizCreator()">+ Naya Self Quiz</button>
+      <button class="btn btn-sm btn-ai-magic" onclick="openPersonalQuizCreator()">+ New Self Quiz</button>
     </div>
 
     <div class="card hero-result-card anim-in">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
         <div>
           <h3 style="font-size:17px;">🔒 My Personal Self-Quizzes</h3>
-          <div class="hero-sub">Sirf tumhara private AI revision record</div>
+          <div class="hero-sub">Your private AI revision history</div>
         </div>
         <button class="btn btn-sm btn-glass" onclick="openPersonalHistoryView(true)">Sync</button>
       </div>
@@ -4155,6 +4159,12 @@ function renderPersonalHistoryList() {
 
 function openPersonalQuizReview(quizId) {
   haptic(10);
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  historyFolder = null;
+  historySubjectId = null;
+  historyInspectUserId = null;
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
+  if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
   pqReviewQuizId = quizId;
   pqReviewStatusFilter = "all";
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -4168,7 +4178,7 @@ function setPqReviewFilter(val) {
 function openPersonalQuizViewer(quizId, mode = "solution", statusFilter = "all") {
   const quiz = pqCache.list.find((x) => x.id === quizId);
   if (!quiz || !quiz.attempt || !quiz.attempt.result || !Array.isArray(quiz.questions) || !quiz.questions.length) {
-    showToast("Quiz questions load nahi hue.", "warn");
+    showToast("Could not load quiz questions.", "warn");
     return;
   }
 
@@ -4224,6 +4234,7 @@ function openPersonalQuizViewer(quizId, mode = "solution", statusFilter = "all")
 }
 
 function renderPersonalQuizReview() {
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const quiz = pqCache.list.find((x) => x.id === pqReviewQuizId);
   if (!quiz || !quiz.attempt || !quiz.attempt.result) return openPersonalHistoryView();
 
@@ -4302,16 +4313,16 @@ function renderPersonalQuizReview() {
         🔄 Fresh Exam (Timer ON • New Score)
       </button>
       <div class="uv-panel-hint">
-        • <b>View Solutions:</b> 1-by-1 screen me sabhi answers aur Exam Notes dekho.<br/>
-        • <b>Practice Again:</b> Timer OFF, saare options blank, purana score 100% safe rahega.<br/>
-        • <b>Fresh Exam:</b> Asli timer ke saath naya attempt count hoga.
+        • <b>View Solutions:</b> Browse all answers & Exam Notes 1-by-1.<br/>
+        • <b>Practice Again:</b> Timer OFF, blank options, official score stays 100% safe.<br/>
+        • <b>Fresh Exam:</b> Real countdown timer — records a new official attempt.
       </div>
     </div>
   `;
 }
 
 async function deletePersonalQuiz(quizId) {
-  if (!confirm("Ye private quiz permanently delete karna hai?")) return;
+  if (!confirm("Permanently delete this private quiz?")) return;
   setLoading(true, "Deleting quiz...");
   try {
     await fs
@@ -4321,11 +4332,11 @@ async function deletePersonalQuiz(quizId) {
       .doc(quizId)
       .delete();
     pqCache.list = pqCache.list.filter((q) => q.id !== quizId);
-    showToast("Private quiz delete ho gaya");
+    showToast("Private quiz deleted");
     openPersonalHistoryView();
   } catch (err) {
     console.error(err);
-    showToast("Delete fail ho gaya.", "warn");
+    showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
   }
