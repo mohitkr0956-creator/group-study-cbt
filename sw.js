@@ -1,13 +1,16 @@
-const CACHE_NAME = "gapshap-cbt-v3";
+const CACHE_NAME = "gapshap-cbt-v4";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./css/style.css",
   "./js/firebase-config.js",
   "./js/app.js",
+  "./js/app-engine.js",
   "./js/ai-engine.js",
   "./js/premium.js",
   "./js/pyq.js",
+  "./js/pyq-studio.js",
+  "./js/pyq-audit.js",
   "./js/core-patch.js",
   "./js/phase2-patch.js",
   "./js/extras.js",
