@@ -1598,6 +1598,10 @@ function cbtExBindHooks() {
         cbtBlitzResumeFromBackConfirm();
         return;
       }
+      if (cbtUvBackConfirmOpen) {
+        cbtUvResumeFromBackConfirm();
+        return;
+      }
       return prevClose.apply(this, args);
     };
     window.closeModal.__cbtWrapped = prevClose.__cbtWrapped;
@@ -1611,7 +1615,9 @@ function cbtExBindHooks() {
       const wasOverlayExam = cbtBlitzActive || cbtUvActive;
       if (typeof cbtFinishPendingSwipeNow === "function") cbtFinishPendingSwipeNow();
       cbtStopBlitzMode();
-          if (cbtUvActive) {
+      cbtUvBackConfirmOpen = false;
+      cbtUvBackFromPop = false;
+      if (cbtUvActive) {
         cbtUvFlushCloudIfNeeded();
         cbtUvActive = false;
         cbtUvState = null;
@@ -2098,7 +2104,11 @@ function cbtGetActiveSliderTarget() {
   if (typeof revQuizActive !== "undefined" && revQuizActive && typeof revQuizFinished !== "undefined" && !revQuizFinished && Array.isArray(revQuizItems) && revQuizItems.length) {
     const isFlash = typeof revFlashMode !== "undefined" && revFlashMode;
     return {
-      cardEl: mainView.querySelector(".exam-body > .card") || mainView.querySelector(":scope > .card"),
+      cardEl:
+        mainView.querySelector(isFlash ? "#cbt-flash-stage > .card" : "#cbt-rev-stage > .card") ||
+        mainView.querySelector(".cbt-card-stage > .card") ||
+        mainView.querySelector(".exam-body > .card") ||
+        mainView.querySelector(":scope > .card"),
       canPrev: revQuizIdx > 0,
       canNext: revQuizIdx < revQuizItems.length - 1,
       goPrev: () => {
@@ -2111,37 +2121,14 @@ function cbtGetActiveSliderTarget() {
       },
       getNeighborHtml: (dir) => {
         const ni = revQuizIdx + (dir === "next" ? 1 : -1);
-        const it = revQuizItems[ni];
-        if (!it || !it.q) return "";
-        if (isFlash) {
-          return `<div class="card" style="padding:16px;">
-            <div class="q-topbar">
-              <span class="q-num-badge">⚡ ${ni + 1}/${revQuizItems.length}</span>
-            </div>
-            <div class="q-text" data-cbt-fmt="1" style="font-size:16px;line-height:1.55;margin-bottom:6px;">${cbtFormatQuestionHtml(it.q.text)}</div>
-            <div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;">
-              <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">🧠 Recall the correct answer before flipping...</div>
-              <span class="btn btn-purple btn-sm">👁 Tap to Flip (Show Answer)</span>
-            </div>
-          </div>`;
+        if (ni < 0 || ni >= revQuizItems.length) return "";
+        if (isFlash && typeof cbtBuildVaultFlashcardHtml === "function") {
+          return cbtBuildVaultFlashcardHtml(ni, true);
         }
-        const chosen = (typeof revQuizAnswers !== "undefined" && revQuizAnswers[it.uidKey]) || null;
-        const optsHtml = ["A", "B", "C", "D"]
-          .map((k) => {
-            let cls = "option-btn";
-            if (chosen) {
-              if (k === it.q.correct) cls += " opt-correct";
-              else if (k === chosen && chosen !== it.q.correct) cls += " opt-wrong";
-            }
-            return `<button type="button" class="${cls}"><span class="opt-key">${k}</span><span class="opt-text">${esc(it.q.options[k])}</span></button>`;
-          })
-          .join("");
-        return `<div class="card">
-          <div class="q-topbar"><span class="q-num-badge">Q ${ni + 1} / ${revQuizItems.length}</span></div>
-          <div class="muted" style="font-size:12px;margin-bottom:8px;"><b>${esc(it.subTitle || "")}</b></div>
-          <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(it.q.text)}</div>
-          ${optsHtml}
-        </div>`;
+        if (!isFlash && typeof cbtBuildRevQuizCardHtml === "function") {
+          return cbtBuildRevQuizCardHtml(ni, true);
+        }
+        return "";
       }
     };
   }
@@ -2582,6 +2569,8 @@ function cbtExInitSmartSwipe() {
 ========================================================= */
 let cbtUvActive = false;
 let cbtUvState = null;
+let cbtUvBackConfirmOpen = false;
+let cbtUvBackFromPop = false;
 
 function cbtUvFlushCloudIfNeeded() {
   if (!cbtUvState) return;
@@ -2664,8 +2653,67 @@ function cbtOpenUniversalViewer(opts = {}) {
   return true;
 }
 
+function cbtUvNeedsExitConfirm() {
+  return Boolean(cbtUvActive && cbtUvState && cbtUvState.mode === "practice" && !cbtUvState.finished);
+}
+
+function cbtRequestCloseUniversalViewer(fromPopstate = false) {
+  if (!cbtUvActive || !cbtUvState) return;
+  if (!cbtUvNeedsExitConfirm()) {
+    cbtCloseUniversalViewer(fromPopstate);
+    return;
+  }
+  cbtUvBackConfirmOpen = true;
+  cbtUvBackFromPop = Boolean(fromPopstate);
+  const solved = Object.keys(cbtUvState.localPicks || {}).length;
+  const msg =
+    solved > 0
+      ? `Exit <b>${esc(cbtUvState.title)}</b>? Your <b>${solved} solved</b> ${solved === 1 ? "question" : "questions"} will be saved.`
+      : `Exit <b>${esc(cbtUvState.title)}</b> Practice Mode?`;
+  const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
+  if (typeof openFn === "function") {
+    openFn(
+      "🎯 Practice in Progress",
+      `<p class="muted" style="margin-bottom:14px;">${msg}</p>
+       <div class="btn-row">
+         <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtUvResumeFromBackConfirm()">Continue Practice</button>
+         <button type="button" class="btn btn-danger-outline" onclick="cbtUvConfirmExitFromBack()">Exit Practice</button>
+       </div>`
+    );
+    if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+  } else {
+    cbtUvConfirmExitFromBack();
+  }
+}
+
+function cbtUvResumeFromBackConfirm() {
+  const wasPop = cbtUvBackFromPop;
+  cbtUvBackConfirmOpen = false;
+  cbtUvBackFromPop = false;
+  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
+  else if (typeof closeModal === "function") closeModal();
+  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+  if (wasPop && cbtUvActive && cbtUvState && !(window.history.state && window.history.state.cbtUvDirect)) {
+    try {
+      window.history.pushState({ cbtUvDirect: true, src: cbtUvState.source }, "", `#uv_${Date.now()}`);
+    } catch (_) {}
+  }
+}
+
+function cbtUvConfirmExitFromBack() {
+  const wasPop = cbtUvBackFromPop;
+  cbtUvBackConfirmOpen = false;
+  cbtUvBackFromPop = false;
+  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
+  else if (typeof closeModal === "function") closeModal();
+  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
+  cbtCloseUniversalViewer(wasPop);
+}
+
 function cbtCloseUniversalViewer(fromPopstate = false) {
   if (!cbtUvActive || !cbtUvState) return;
+  cbtUvBackConfirmOpen = false;
+  cbtUvBackFromPop = false;
   const st = cbtUvState;
   cbtUvFlushCloudIfNeeded();
   cbtUvActive = false;
@@ -3056,7 +3104,7 @@ function cbtUvRenderScreen() {
   view.innerHTML = `
     <div class="exam-header">
       <div class="exam-head-left">
-        <button type="button" class="btn btn-sm btn-glass" onclick="cbtCloseUniversalViewer(false)">&larr; Back</button>
+        <button type="button" class="btn btn-sm btn-glass" onclick="cbtRequestCloseUniversalViewer(false)">&larr; Back</button>
         <div class="exam-title-wrap">
           <div class="exam-sub-name">${esc(st.title)}</div>
           <div id="cbt-uv-sub-meta" class="exam-sub-meta">${modeSubText}</div>
@@ -3090,9 +3138,16 @@ window.addEventListener(
     if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
     if (ev.state && ev.state.cbtUvDirect) return;
     const modOv = document.getElementById("modal-overlay");
-    if (modOv && !modOv.classList.contains("hidden")) return;
+    if (modOv && !modOv.classList.contains("hidden")) {
+      if (cbtUvBackConfirmOpen) {
+        ev.stopImmediatePropagation();
+        cbtUvBackFromPop = true;
+        cbtUvConfirmExitFromBack();
+      }
+      return;
+    }
     ev.stopImmediatePropagation();
-    cbtCloseUniversalViewer(true);
+    cbtRequestCloseUniversalViewer(true);
   },
   true
 );
