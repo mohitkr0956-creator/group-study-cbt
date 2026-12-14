@@ -2158,6 +2158,9 @@ function cbtClearExamShield(kind) {
 function cbtSaveExamShieldNow(flushCloud = false) {
   if (!currentUser || cbtShieldRestoring) return;
   try {
+    if (typeof flushPyqQTime === "function") flushPyqQTime();
+    if (typeof flushPqQTime === "function") flushPqQTime();
+    if (examSubjectId && typeof flushLiveQTime === "function") flushLiveQTime(examSubjectId);
     if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && typeof pyqRun !== "undefined" && pyqRun && !pyqRun._submitting) {
       const totalQ = pyqRun.sections.reduce((s, sec) => s + (sec.questions ? sec.questions.length : 0), 0);
       const answeredCount = Object.keys(pyqRun.answers || {}).length;
