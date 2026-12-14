@@ -1025,7 +1025,7 @@ function openFriendsModal() {
         ${
           u.role === "admin"
             ? `<span class="badge badge-locked" style="text-align:center;">Admin</span>`
-            : `<button type="button" class="btn btn-sm btn-danger-outline" onclick="removeFriend('${u.id}')">Remove</button>`
+            : `<button type="button" class="btn btn-sm btn-danger-outline" onclick="removeFriend('${escJs(u.id)}')">Remove</button>`
         }
       </div>`
     )
@@ -1280,11 +1280,11 @@ function renderCreateTab() {
 
             const actionRow = isAdmin
               ? `<div class="btn-row">
-                   <button class="btn btn-sm btn-primary" onclick="openBuilder('${sub.id}')">
+                   <button class="btn btn-sm btn-primary" onclick="openBuilder('${escJs(sub.id)}')">
                      ${isOwnerReady ? "View Questions" : "Add Questions / AI"} (${ownerSt.count}/${sub.targetQ})
                    </button>
-                   <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Publish Live</button>
-                   <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>
+                   <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${escJs(sub.id)}', 'live')">Publish Live</button>
+                   <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Delete</button>
                  </div>`
               : `<div class="muted" style="font-size:12.5px;margin-top:8px;">⏳ Admin (${esc(ownerUser.name.split(" ")[0])}) is preparing this test — once live, it will appear in the <b>Live Test</b> tab.</div>`;
 
@@ -1327,8 +1327,8 @@ function renderCreateTab() {
             .join("");
 
           const adminControls = isAdmin
-            ? `<button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${sub.id}', 'live')">Publish Live</button>
-               <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${sub.id}')">Delete</button>`
+            ? `<button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${escJs(sub.id)}', 'live')">Publish Live</button>
+               <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Delete</button>`
             : "";
 
           return `
@@ -1352,7 +1352,7 @@ function renderCreateTab() {
               <div class="status-chips">${chips}</div>
 
               <div class="btn-row">
-                <button class="btn btn-sm btn-primary" onclick="openBuilder('${sub.id}')">
+                <button class="btn btn-sm btn-primary" onclick="openBuilder('${escJs(sub.id)}')">
                   ${mySt.status === "submitted" ? "View My Set" : "Build My Set"} (${mySt.count}/${sub.targetQ})
                 </button>
                 ${adminControls}
@@ -1861,7 +1861,7 @@ function renderLiveTab() {
 
         let actionHtml = "";
         if (isSubmitted) {
-          actionHtml = `<button class="btn btn-primary btn-full" onclick="jumpToMyResult('${sub.id}')">View Result & Ranking</button>`;
+          actionHtml = `<button class="btn btn-primary btn-full" onclick="jumpToMyResult('${escJs(sub.id)}')">View Result & Ranking</button>`;
         } else if (isAdminHostOnly) {
           actionHtml = `<div class="muted" style="font-size:12.5px;">Admin Host Mode ON — Students are taking this test (${submittedCount}/${totalExpectedTakers} submitted). Tap <b>Complete Test</b> below once everyone finishes.</div>`;
         } else if (timeLocked) {
@@ -1870,13 +1870,13 @@ function renderLiveTab() {
         } else if (totalQs === 0) {
           actionHtml = `<span class="muted">No ready question sets available yet.</span>`;
         } else {
-          actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${sub.id}')">Enter Exam &rarr;</button>`;
+          actionHtml = `<button class="btn btn-success btn-lg btn-full" onclick="startOrResumeExam('${escJs(sub.id)}')">Enter Exam &rarr;</button>`;
         }
 
         const adminControls = isAdmin
           ? `<div class="btn-row" style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);">
-               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${sub.id}', 'completed')"><b>Complete Test</b></button>
-               <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${sub.id}', 'draft')">Back to Draft</button>
+               <button class="btn btn-sm btn-outline" onclick="changeSubjectStatus('${escJs(sub.id)}', 'completed')"><b>Complete Test</b></button>
+               <button class="btn btn-sm btn-warn" onclick="changeSubjectStatus('${escJs(sub.id)}', 'draft')">Back to Draft</button>
              </div>`
           : "";
 
@@ -2260,7 +2260,7 @@ function renderExamScreen() {
                    .map(({ user, set }) => {
                      const done = set.questions.filter((q) => attempt.answers[q.id]).length;
                      const isAct = user.id === examAuthorId;
-                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${user.id}')" title="${isAct ? "Tap to open question map" : "Switch set"}">
+                     return `<button class="friend-pill ${isAct ? "active" : ""}" onclick="switchExamFriend('${escJs(user.id)}')" title="${isAct ? "Tap to open question map" : "Switch set"}">
                        <span>${esc(user.name.split(" ")[0])}</span>
                        <span class="cnt">${done}/${set.questions.length}</span>
                        ${isAct ? `<span class="grid-hint">⊞</span>` : ""}
@@ -2562,7 +2562,7 @@ function openPaletteDrawer(targetAuthorId = null) {
         .map(({ user, set }) => {
           const done = set.questions.filter((q) => attempt.answers[q.id]).length;
           const isSel = user.id === curObj.user.id;
-          return `<button class="filter-pill ${isSel ? "active" : ""}" onclick="openPaletteDrawer('${user.id}')">${esc(user.name.split(" ")[0])} (${done}/${set.questions.length})</button>`;
+          return `<button class="filter-pill ${isSel ? "active" : ""}" onclick="openPaletteDrawer('${escJs(user.id)}')">${esc(user.name.split(" ")[0])} (${done}/${set.questions.length})</button>`;
         })
         .join("")}</div>`
     : "";
@@ -2571,7 +2571,7 @@ function openPaletteDrawer(targetAuthorId = null) {
     .map((q, idx) => {
       const st = getQStatusClass(attempt, q.id);
       const isCur = examScreenMode === "runner" && curObj.user.id === examAuthorId && idx === examQIndex ? "current" : "";
-      return `<button class="q-dot ${st} ${isCur}" onclick="jumpExamQ(${idx}, '${curObj.user.id}')">${idx + 1}</button>`;
+      return `<button class="q-dot ${st} ${isCur}" onclick="jumpExamQ(${idx}, '${escJs(curObj.user.id)}')">${idx + 1}</button>`;
     })
     .join("");
 
@@ -2645,7 +2645,7 @@ function renderExamSummaryView(sub, attempt) {
                  const u = t - a;
                  const m = set.questions.filter((q) => attempt.marked[q.id]).length;
                  return `
-                   <tr style="cursor:pointer;" onclick="openPaletteDrawer('${user.id}')">
+                   <tr style="cursor:pointer;" onclick="openPaletteDrawer('${escJs(user.id)}')">
                      <td><strong>${esc(user.name)}</strong> <span class="muted" style="font-size:11px;">↗</span></td>
                      <td>${t}</td>
                      <td style="color:var(--success);font-weight:800;">${a}</td>
@@ -2695,7 +2695,7 @@ function renderExamSummaryView(sub, attempt) {
         <div class="card anim-in" style="background:#ecfdf5;border-color:#6ee7b7;">
           <div class="btn-row" style="margin-top:0;">
             <button class="btn btn-outline" onclick="examScreenMode='runner'; renderExamScreen();">&larr; Back to Questions</button>
-            <button class="btn btn-success" style="flex:1;" onclick="confirmFinalSubmit('${sub.id}')">Final Submit Test</button>
+            <button class="btn btn-success" style="flex:1;" onclick="confirmFinalSubmit('${escJs(sub.id)}')">Final Submit Test</button>
           </div>
         </div>
       </div>
@@ -2715,7 +2715,7 @@ function confirmFinalSubmit(subId) {
      </div>
      <div class="btn-row">
        <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-       <button class="btn btn-success" style="flex:1;" onclick="closeModal(); finalizeSubjectExam('${subId}', false)">Submit Now</button>
+       <button class="btn btn-success" style="flex:1;" onclick="closeModal(); finalizeSubjectExam('${escJs(subId)}', false)">Submit Now</button>
      </div>`
   );
 }
@@ -2945,7 +2945,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
             : `<span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">👥 Group Test</span>`;
 
           return `
-            <div class="card card-interactive anim-in" onclick="openHistorySubject('${sub.id}')">
+            <div class="card card-interactive anim-in" onclick="openHistorySubject('${escJs(sub.id)}')">
               <div class="card-header" style="margin-bottom:5px;">
                 <div style="min-width:0;">
                   <div style="margin-bottom:4px;">${typeBadge}</div>
@@ -3053,7 +3053,7 @@ function renderHistoryLeaderboard(canView = true) {
         </p>
         ${
           isAdminHostLive
-            ? `<div class="btn-row"><button class="btn btn-success btn-full" onclick="changeSubjectStatus('${sub.id}', 'completed')">Complete Test & Unlock Ranking</button></div>`
+            ? `<div class="btn-row"><button class="btn btn-success btn-full" onclick="changeSubjectStatus('${escJs(sub.id)}', 'completed')">Complete Test & Unlock Ranking</button></div>`
             : ""
         }
       </div>`;
@@ -3108,7 +3108,7 @@ function renderHistoryLeaderboard(canView = true) {
           const rankClass = idx === 0 ? "rank-1" : idx === 1 ? "rank-2" : idx === 2 ? "rank-3" : "";
           const barPct = Math.max(0, Math.min(100, r.percent));
           return `
-            <div class="rank-row anim-in" onclick="openFriendReview('${user.id}')">
+            <div class="rank-row anim-in" onclick="openFriendReview('${escJs(user.id)}')">
               <div style="display:flex;align-items:center;flex:1;min-width:0;margin-right:10px;">
                 <span class="rank-num ${rankClass}">#${idx + 1}</span>
                 <div style="flex:1;min-width:0;">
@@ -3131,7 +3131,7 @@ function renderHistoryLeaderboard(canView = true) {
     : `<div class="card muted">No one has submitted this test yet.</div>`;
 
   const practiceBtnHtml = typeof startTestReattemptPractice === "function"
-    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${sub.id}')">🔄 Re-Attempt</button>`
+    ? `<button class="btn btn-sm btn-purple" onclick="startTestReattemptPractice('${escJs(sub.id)}')">🔄 Re-Attempt</button>`
     : "";
 
   document.getElementById("main-view").innerHTML = `
@@ -3397,7 +3397,7 @@ function renderHistoryReview() {
          ${r.byAuthor
            .map(
              (b) =>
-               `<button class="filter-pill ${historyAuthorFilter === b.authorId ? "active" : ""}" onclick="selectHistoryAuthor('${b.authorId}')">${esc(b.authorName.split(" ")[0])} (${b.correct}/${b.total})</button>`
+               `<button class="filter-pill ${historyAuthorFilter === b.authorId ? "active" : ""}" onclick="selectHistoryAuthor('${escJs(b.authorId)}')">${esc(b.authorName.split(" ")[0])} (${b.correct}/${b.total})</button>`
            )
            .join("")}
        </div>`
@@ -3431,7 +3431,7 @@ function renderHistoryReview() {
            const authorSet = db.sets[`${sub.id}_${b.authorId}`];
            const bStarred = authorSet ? authorSet.questions.filter((q) => checkQStar(q.id)).length : 0;
            return `
-           <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${b.authorId}', true)">
+           <div class="breakdown-card ${isSelected ? "active-author" : ""}" onclick="selectHistoryAuthor('${escJs(b.authorId)}', true)">
              <div>
                <strong>${esc(b.authorName)}'s Set ${isSelected ? "• Active" : ""}</strong>
                <div class="muted" style="font-size:12px;">
@@ -3498,7 +3498,7 @@ function renderHistoryReview() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${escJs(sub.id)}')">&larr; Ranking</button>
       ${!single && historyAuthorFilter !== "all" ? `<button type="button" class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
