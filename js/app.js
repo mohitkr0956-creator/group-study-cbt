@@ -508,6 +508,7 @@ function clearSavedRoute() {
     sessionStorage.removeItem("cbt_rev_reload_v1");
     sessionStorage.removeItem("cbt_active_exam_pack_v1");
     sessionStorage.removeItem("cbt_pyq_idx_sess_v1");
+    sessionStorage.removeItem("cbt_pyq_wrong_retry_v1");
     localStorage.removeItem("cbt_route");
     localStorage.removeItem("cbt_refresh_route_v2");
     localStorage.removeItem("cbt_pyq_exam_snap_v2");
@@ -748,7 +749,9 @@ async function enterAppScreen(fromCache = false) {
     const pendingV2 = typeof cbtGetPersistedSessionRoute === "function" ? cbtGetPersistedSessionRoute() : null;
     const isFullScreenRestore = Boolean(
       pendingV2 &&
-      (cbtIsExamRoute(pendingV2) || pendingV2.type === "uvViewer")
+      (typeof cbtIsFullScreenRoute === "function"
+        ? cbtIsFullScreenRoute(pendingV2)
+        : (cbtIsExamRoute(pendingV2) || (pendingV2.type === "uvViewer" && !pendingV2.finished)))
     );
     if (isFullScreenRestore) setExamChrome(true);
 
@@ -789,16 +792,38 @@ async function enterAppScreen(fromCache = false) {
         const isRevOn =
           (typeof revQuizActive !== "undefined" && revQuizActive) ||
           (typeof pyqViewActive !== "undefined" && pyqViewActive) ||
+          (typeof pyqStudio !== "undefined" && Boolean(pyqStudio)) ||
+          (typeof pyqAuditState !== "undefined" && Boolean(pyqAuditState)) ||
+          (typeof pyqReadState !== "undefined" && Boolean(pyqReadState)) ||
+          (typeof pyqWrongRetryActiveSnap !== "undefined" && Boolean(pyqWrongRetryActiveSnap)) ||
           (typeof pqActiveQuiz !== "undefined" && Boolean(pqActiveQuiz)) ||
           (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) ||
           (typeof cbtUvActive !== "undefined" && cbtUvActive);
         const curStackTop = typeof cbtNavStack !== "undefined" && cbtNavStack && cbtNavStack[cbtNavIdx];
-        const isPersonalSub = Boolean(curStackTop && (curStackTop.type === "personalHistory" || curStackTop.type === "personalReview")) || (typeof pqReviewQuizId !== "undefined" && Boolean(pqReviewQuizId));
-        if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !isPersonalSub && !isRevOn && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
-          if (activeTab === "create") renderCreateTab();
-          else if (activeTab === "live") renderLiveTab();
-          else if (activeTab === "history") renderHistoryTab();
-          else if (activeTab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
+        const isPersonalSub =
+          (typeof pqHistoryViewActive !== "undefined" && Boolean(pqHistoryViewActive)) ||
+          Boolean(curStackTop && (curStackTop.type === "personalHistory" || curStackTop.type === "personalReview")) ||
+          (typeof pqReviewQuizId !== "undefined" && Boolean(pqReviewQuizId));
+        if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !isPersonalSub && !isRevOn) {
+          const savedY = typeof cbtGetScrollY === "function" ? cbtGetScrollY() : (window.scrollY || 0);
+          if (activeTab === "create") {
+            if (typeof refreshCreateTabDynamicSlots === "function" && refreshCreateTabDynamicSlots()) {
+              // Surgical update preserves Admin form inputs & scroll
+            } else if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+              renderCreateTab();
+              if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY);
+            }
+          } else if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+            if (activeTab === "live") {
+              renderLiveTab();
+              if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY);
+            } else if (activeTab === "history") {
+              renderHistoryTab();
+              if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY);
+            } else if (activeTab === "stats" && typeof renderStatsTab === "function") {
+              renderStatsTab(false);
+            }
+          }
         }
       }).catch(() => {});
     }
@@ -922,8 +947,14 @@ async function switchTab(tab) {
   historyInspectUserId = null;
   if (typeof revQuizActive !== "undefined") revQuizActive = false;
   if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
   if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
   if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
+  if (typeof pyqReadState !== "undefined") pyqReadState = null;
+  if (typeof pyqStudio !== "undefined") pyqStudio = null;
+  if (typeof pyqAuditState !== "undefined") pyqAuditState = null;
+  if (typeof cbtClearPyqWrongRetrySnap === "function") cbtClearPyqWrongRetrySnap();
 
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -953,11 +984,20 @@ async function switchTab(tab) {
       (typeof pqActiveQuiz !== "undefined" && Boolean(pqActiveQuiz)) ||
       (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) ||
       (typeof cbtUvActive !== "undefined" && cbtUvActive);
-    if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
-      if (tab === "create") renderCreateTab();
-      if (tab === "live") renderLiveTab();
-      if (tab === "history") renderHistoryTab();
-      if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
+    if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && getCoreSig() !== oldSig) {
+      const savedY = typeof cbtGetScrollY === "function" ? cbtGetScrollY() : (window.scrollY || 0);
+      if (tab === "create") {
+        if (typeof refreshCreateTabDynamicSlots === "function" && refreshCreateTabDynamicSlots()) {
+          // Surgical slot update
+        } else if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+          renderCreateTab();
+          if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY);
+        }
+      } else if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+        if (tab === "live") { renderLiveTab(); if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY); }
+        if (tab === "history") { renderHistoryTab(); if (savedY > 0 && typeof cbtRestoreScroll === "function") cbtRestoreScroll(savedY); }
+        if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab(false);
+      }
     }
   } catch (err) {
     console.error(err);
