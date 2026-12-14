@@ -6,15 +6,29 @@
 /* =========================================================
    7. ADMIN PYQ UPLOAD STUDIO (JSON FILE + BULK + AI + MANUAL)
 ========================================================= */
+function cbtPyqEditDraftKey(editId) {
+  return editId ? `cbt_pyq_studio_edit_v1_${editId}` : "";
+}
+
 function savePyqStudioDraft(immediate = false) {
-  if (!currentUser || !pyqStudio || pyqStudio.isEdit) return;
+  if (!currentUser || !pyqStudio) return;
   const writeNow = () => {
     if (pyqDraftSaveTimer) {
       clearTimeout(pyqDraftSaveTimer);
       pyqDraftSaveTimer = null;
     }
-    if (!currentUser || !pyqStudio || pyqStudio.isEdit) return;
+    if (!currentUser || !pyqStudio) return;
     try {
+      if (pyqStudio.isEdit) {
+        const ek = cbtPyqEditDraftKey(pyqStudio.id);
+        if (ek) {
+          sessionStorage.setItem(
+            ek,
+            JSON.stringify({ uid: currentUser.id, savedAt: Date.now(), studio: pyqStudio })
+          );
+        }
+        return;
+      }
       localStorage.setItem(
         CBT_PYQ_STUDIO_DRAFT_KEY,
         JSON.stringify({
@@ -54,9 +68,15 @@ function loadPyqStudioDraft() {
   }
 }
 
-function clearPyqStudioDraft() {
+function clearPyqStudioDraft(editId = null) {
   if (pyqDraftSaveTimer) { clearTimeout(pyqDraftSaveTimer); pyqDraftSaveTimer = null; }
-  try { localStorage.removeItem(CBT_PYQ_STUDIO_DRAFT_KEY); } catch (_) {}
+  try {
+    if (editId) {
+      sessionStorage.removeItem(cbtPyqEditDraftKey(editId));
+    } else {
+      localStorage.removeItem(CBT_PYQ_STUDIO_DRAFT_KEY);
+    }
+  } catch (_) {}
 }
 
 function getAutoSplitPartCount(qCount, enabled, isFull) {
@@ -113,32 +133,48 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
           ? meta.sectionsMeta.map((s) => s.name)
           : getExamGroupMeta(meta.examType || "").defaultSections.slice();
 
-      pyqStudio = {
-        id: meta.id,
-        isEdit: true,
-        type: meta.type,
-        fullPattern: isMixedEdit ? "mixed" : "sectional",
-        subject: meta.subject || "Polity",
-        examType: meta.examType || "",
-        title: meta.title || "",
-        examTag: meta.examTag || "",
-        timeMin: meta.timeMin || (meta.type === "full" ? 90 : 20),
-        marksPerQ: meta.marksPerQ || 1,
-        negMark: meta.negMark !== undefined ? meta.negMark : 0.33,
-        autoSplit: false,
-        sections,
-        activeSection: sections[0] || "General",
-        inputTab: "json",
-        aiMode: "extract",
-        aiCount: 25,
-        aiLang: "Hindi",
-        aiLevel: "ssc",
-        aiModelPref: "smart",
-        expLang: "Hindi",
-        expModelPref: "smart",
-        expMode: "audit_and_exp",
-        questions: qs.map((q) => ({ ...q }))
-      };
+      let restoredEdit = null;
+      try {
+        const rawEd = sessionStorage.getItem(cbtPyqEditDraftKey(meta.id));
+        if (rawEd) {
+          const parsedEd = JSON.parse(rawEd);
+          if (parsedEd && parsedEd.uid === currentUser.id && parsedEd.studio && parsedEd.studio.id === meta.id && Date.now() - (parsedEd.savedAt || 0) < 6 * 60 * 60 * 1000) {
+            restoredEdit = parsedEd.studio;
+          }
+        }
+      } catch (_) {}
+
+      if (restoredEdit) {
+        pyqStudio = restoredEdit;
+        showToast("⚡ Restored unsaved edits for this chapter!", "success");
+      } else {
+        pyqStudio = {
+          id: meta.id,
+          isEdit: true,
+          type: meta.type,
+          fullPattern: isMixedEdit ? "mixed" : "sectional",
+          subject: meta.subject || "Polity",
+          examType: meta.examType || "",
+          title: meta.title || "",
+          examTag: meta.examTag || "",
+          timeMin: meta.timeMin || (meta.type === "full" ? 90 : 20),
+          marksPerQ: meta.marksPerQ || 1,
+          negMark: meta.negMark !== undefined ? meta.negMark : 0.33,
+          autoSplit: false,
+          sections,
+          activeSection: sections[0] || "General",
+          inputTab: "json",
+          aiMode: "extract",
+          aiCount: 25,
+          aiLang: "Hindi",
+          aiLevel: "ssc",
+          aiModelPref: "smart",
+          expLang: "Hindi",
+          expModelPref: "smart",
+          expMode: "audit_and_exp",
+          questions: qs.map((q) => ({ ...q }))
+        };
+      }
     } finally {
       setLoading(false);
     }
@@ -863,10 +899,11 @@ function exitPyqUploadStudio() {
   const wasSub = pyqStudio && pyqStudio.subject;
   const wasExam = pyqStudio && pyqStudio.examType;
   const wasEdit = pyqStudio && pyqStudio.isEdit;
+  const wasEditId = wasEdit ? pyqStudio.id : null;
   pyqStudio = null;
   pyqBulkQueue = [];
   pyqViewActive = false;
-  clearPyqStudioDraft();
+  clearPyqStudioDraft(wasEditId);
   if (wasEdit) {
     if (wasType === "full") openPyqFullMocksView(wasExam || "all");
     else openPyqSubjectView(wasSub || "Polity");
@@ -1603,7 +1640,7 @@ async function publishPyqStudio(stayForNext = false) {
     const savedTitle = pyqStudio.title;
     const savedTotal = pyqStudio.questions.length;
 
-    clearPyqStudioDraft();
+    clearPyqStudioDraft(pyqStudio.isEdit ? pyqStudio.id : null);
     haptic(25);
 
     if (stayForNext && !pyqStudio.isEdit) {
