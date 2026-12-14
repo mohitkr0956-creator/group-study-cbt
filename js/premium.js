@@ -2356,7 +2356,10 @@ async function saveSharedAiKey(rawKey) {
         updatedBy: currentUser.id
       });
       aiCachedKeyRaw = cleanValue;
-      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [] };
+      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+      if (typeof aiLiveModelsByKey !== "undefined") aiLiveModelsByKey = {};
+      if (typeof aiKeyModelSupport !== "undefined") aiKeyModelSupport = {};
+      if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
       aiLastGoodMainModel = "";
       aiModelCooldown = {};
       if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
