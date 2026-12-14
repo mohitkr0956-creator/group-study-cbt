@@ -385,7 +385,7 @@ async function prepareMediaPartsForAi(files) {
     list.map((f) => {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
       if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, 1350, 0.82);
+      return compressImageForAi(f, 1200, 0.80);
     })
   );
 }
@@ -418,7 +418,7 @@ async function cbtCallGeminiUnified({
   thinkingBudget = 2048,
   temperature = 0.15,
   maxOutputTokens = 65536,
-  timeoutMs = 85000,
+  timeoutMs = 60000,
   keyStartOffset = 0,
   onModelSwitch = null
 }) {
@@ -449,6 +449,7 @@ async function cbtCallGeminiUnified({
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
     if (aiModelKeyDailyDead[pk]) return false;
+    if (aiModelCooldown[model] && aiModelCooldown[model] > Date.now()) return false;
     if (aiModelKeyCooldown[pk] && aiModelKeyCooldown[pk] > Date.now()) return false;
     if (model === "gemini-2.5-flash-lite" && aiKeyModelSupport[model] && !aiKeyModelSupport[model].has(kIdx)) {
       return false;
@@ -479,7 +480,7 @@ async function cbtCallGeminiUnified({
     const isGemini4 = /^gemini-4/i.test(model);
     const isGemini3 = /^gemini-3/i.test(model);
     const isGemini25 = /^gemini-2\.5/i.test(model);
-    const skipTemperature = /^gemini-(4|3\.6|3\.5)/i.test(model);
+    const skipTemperature = /^gemini-(4|3\.)/i.test(model);
 
     const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
     const genCfg = { maxOutputTokens: safeMaxOut };
@@ -659,6 +660,7 @@ async function cbtCallGeminiUnified({
 
             if (items.length > 0 || rawOut === "[]") {
               if (!isLite && !useJudgeTier) aiLastGoodMainModel = model;
+              delete aiModelCooldown[model];
               delete aiModelKeyCooldown[pk];
               return {
                 items,
@@ -674,7 +676,7 @@ async function cbtCallGeminiUnified({
 
             attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
             aiModelKeyCooldown[pk] = Date.now() + 18000;
-            continue;
+            break;
           }
 
           const errData = await res.json().catch(() => ({}));
@@ -720,19 +722,22 @@ async function cbtCallGeminiUnified({
           attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
           if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
             if (res.status === 503) saw503 = true;
+            aiModelCooldown[model] = Date.now() + (res.status === 404 ? 180000 : 40000);
             aiModelKeyCooldown[pk] = Date.now() + 25000;
             if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
-            continue;
+            break;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
             attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 30000;
+            aiModelCooldown[model] = Date.now() + 45000;
+            aiModelKeyCooldown[pk] = Date.now() + 45000;
+            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
           } else {
             attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
           }
-          continue;
+          break;
         }
       }
     }
@@ -1091,11 +1096,11 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: "HIGH",
-    thinkingBudget: 4096,
+    thinkingLevel: "LOW",
+    thinkingBudget: 1024,
     temperature: 0.45,
-    maxOutputTokens: 65536,
-    timeoutMs: 120000,
+    maxOutputTokens: 32768,
+    timeoutMs: 65000,
     onModelSwitch
   });
 
@@ -1148,7 +1153,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 4096,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 65536,
-    timeoutMs: opts.timeoutMs || 85000,
+    timeoutMs: opts.timeoutMs || 60000,
     keyStartOffset,
     onModelSwitch
   });
