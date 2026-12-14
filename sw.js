@@ -8,7 +8,7 @@ const APP_SHELL = [
   "./js/ai-engine.js",
   "./js/premium.js",
   "./js/pyq.js",
-  "./js/core-patches.js",
+  "./js/core-patch.js",
   "./js/phase2-patch.js",
   "./js/extras.js",
   "./manifest.json",
