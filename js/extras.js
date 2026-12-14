@@ -120,7 +120,7 @@ function cbtExGetActiveExamContext() {
   // 1. Daily 10-Q Blitz
   if (cbtBlitzActive && cbtBlitzRun && !cbtBlitzRun.finished) {
     const q = cbtBlitzRun.questions[cbtBlitzRun.qIdx];
-    if (q) return { kind: "blitz", qId: q.id };
+    if (q) return { kind: "blitz", qId: q.qKey || q.id };
   }
 
   // 2. Live Group / Admin Exam
@@ -714,14 +714,15 @@ function cbtRestoreBlitzFromReload() {
       questions: snap.questions,
       qIdx: Math.max(0, Math.min(Number(snap.qIdx) || 0, snap.questions.length - 1)),
       answers: { ...(snap.answers || {}) },
-      startedAt: snap.startedAt || Date.now(),
+      startedAt: snap.startedAt || (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()),
       durationSec: snap.durationSec || 360,
       finished: false,
       result: null,
       sourceLabel: snap.sourceLabel || "Smart Mix"
     };
 
-    const elapsed = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+    const nowInit = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    const elapsed = Math.max(0, Math.floor((nowInit - cbtBlitzRun.startedAt) / 1000));
     if (elapsed >= cbtBlitzRun.durationSec) {
       cbtFinishDailyBlitz(true);
       return true;
@@ -735,7 +736,8 @@ function cbtRestoreBlitzFromReload() {
         if (cbtBlitzTimer) { clearInterval(cbtBlitzTimer); cbtBlitzTimer = null; }
         return;
       }
-      const elp = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+      const nowTick = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+      const elp = Math.max(0, Math.floor((nowTick - cbtBlitzRun.startedAt) / 1000));
       const left = Math.max(0, cbtBlitzRun.durationSec - elp);
       const el = document.getElementById("blitz-live-timer");
       if (el) {
@@ -756,10 +758,10 @@ function cbtRenderBlitzLauncherHtml() {
     <div class="card cbt-blitz-card" style="background:linear-gradient(135deg,#0f172a,#1e1b4b);border-color:#4338ca;color:#fff;padding:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div style="min-width:0;flex:1;">
-          <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • 6 New + 4 Repeat</span>
+          <span class="cat-mini-pill" style="background:rgba(56,189,248,0.2);color:#7dd3fc;">⚡ 6 Min • Smart 10-Q Mix</span>
           <h3 style="color:#fff;font-size:15.5px;margin-top:6px;">Smart 10-Q Blitz</h3>
           <div style="font-size:12px;color:#cbd5e1;margin-top:2px;">
-            6 new + 4 weak/repeat questions from your attempted chapters — 100% Cloud Synced!
+            Smart mix of fresh & weak/repeat questions from your attempted chapters — 100% Cloud Synced!
           </div>
         </div>
         <button type="button" class="btn btn-sm btn-warn cbt-blitz-start-btn" onclick="cbtStartDailyBlitz(this)" style="flex-shrink:0;">
@@ -906,39 +908,44 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
   const uniqueChaps = new Set(pool.map((q) => q.chapKey)).size;
   const chapCap = uniqueChaps >= 6 ? 2 : uniqueChaps >= 4 ? 3 : 10;
 
-  const isOnCooldown = (q) => {
-    const h = history[q.qKey];
-    if (!h || !h.lastSession) return false;
-    return sessionNo - Number(h.lastSession) < 2;
-  };
-
+  // Cooldown rule:
+  // - Avoid repeating a question played in the IMMEDIATELY previous session (lastSession === sessionNo)
+  //   EXCEPT weak mistakes when no older repeats exist (e.g., Session 2 drilling Session 1's wrong Qs).
+  // - Played 2+ sessions ago (lastSession < sessionNo) -> fully eligible for Weak / Repeat!
   const unseen = [];
-  const weakReady = [];
-  const repeatReady = [];
-  const cooldownList = [];
+  const weakReady = [];      // Older weak OR unseen exam-wrong
+  const recentWeak = [];     // Missed in immediately previous session (used if weakReady/repeatReady short)
+  const repeatReady = [];    // Seen in earlier session (lastSession < sessionNo, zero back-to-back!)
+  const backToBackList = []; // Seen right in immediately previous session (absolute last resort only)
 
   pool.forEach((q) => {
     const h = history[q.qKey];
     const seenCnt = (h && Number(h.count)) || 0;
     const wrongCnt = (h && Number(h.wrong)) || 0;
-    const onCool = isOnCooldown(q);
+    const lastSess = (h && Number(h.lastSession)) || 0;
+    const wasLastSession = sessionNo > 0 && lastSess >= sessionNo;
 
     if (seenCnt === 0) {
       unseen.push(q);
-      if (q.isExamWrong) weakReady.push({ q, score: 1, lastSession: 0 });
-    } else if (onCool) {
-      cooldownList.push({ q, lastSession: Number(h.lastSession) || 0, wrongCnt });
+      if (q.isExamWrong) weakReady.push({ q, score: 2, lastSession: 0 });
+    } else if (wasLastSession) {
+      if (wrongCnt > 0) {
+        recentWeak.push({ q, score: wrongCnt * 3 + (q.isExamWrong ? 1 : 0), lastSession: lastSess });
+      } else {
+        backToBackList.push({ q, lastSession: lastSess, seenCnt });
+      }
     } else if (wrongCnt > 0 || q.isExamWrong) {
-      weakReady.push({ q, score: wrongCnt * 3 + (q.isExamWrong ? 1 : 0), lastSession: Number(h.lastSession) || 0 });
+      weakReady.push({ q, score: wrongCnt * 3 + (q.isExamWrong ? 1 : 0), lastSession: lastSess });
     } else {
-      repeatReady.push({ q, lastSession: Number(h.lastSession) || 0, seenCnt });
+      repeatReady.push({ q, lastSession: lastSess, seenCnt });
     }
   });
 
-  // Sort weak (most wrong first, then oldest seen) and repeat (oldest seen first)
+  // Oldest-seen / highest-weakness first
   weakReady.sort((a, b) => (b.score - a.score) || (a.lastSession - b.lastSession) || (Math.random() - 0.5));
+  recentWeak.sort((a, b) => (b.score - a.score) || (Math.random() - 0.5));
   repeatReady.sort((a, b) => (a.lastSession - b.lastSession) || (a.seenCnt - b.seenCnt) || (Math.random() - 0.5));
-  cooldownList.sort((a, b) => (a.lastSession - b.lastSession) || (b.wrongCnt - a.wrongCnt));
+  backToBackList.sort((a, b) => (a.lastSession - b.lastSession) || (a.seenCnt - b.seenCnt) || (Math.random() - 0.5));
 
   const picked = [];
   const pickedKeys = new Set();
@@ -958,37 +965,35 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
     return added;
   };
 
-  // Step 1: Fill 4 Smart Repeat slots (Weak first -> Older Seen Repeat)
+  // Step 1: Fill up to 4 Smart Repeat slots (Older Weak -> Older Repeat -> Previous-Session Weak)
   let repGot = 0;
   repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", true);
   repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", true);
+  if (repGot < targetRepeat) {
+    repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", false);
+  }
+  if (repGot < targetRepeat) {
+    repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", false);
+  }
+  if (repGot < targetRepeat) {
+    repGot += tryPickFrom(recentWeak, targetRepeat - repGot, "weak", true);
+  }
 
-  // Step 2: Fill 6 New slots from unseen (shuffled for freshness across chapters)
+  // Step 2: Fill 6 New slots from unseen (shuffled across chapters)
   const unseenShuffled = cbtShuffleCopy(unseen);
   let newGot = tryPickFrom(unseenShuffled, targetNew, "new", true);
   if (newGot < targetNew) {
     newGot += tryPickFrom(unseenShuffled, targetNew - newGot, "new", false);
   }
 
-  // Step 3: Backfill remaining slots RESPECTING chapter cap first, then relaxing only if pool requires it
-  if (picked.length < targetTotal) {
-    tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", true);
-  }
-  if (picked.length < targetTotal) {
-    tryPickFrom(weakReady, targetTotal - picked.length, "weak", false);
-  }
-  if (picked.length < targetTotal) {
-    tryPickFrom(repeatReady, targetTotal - picked.length, "repeat", false);
-  }
-  if (picked.length < targetTotal) {
-    tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", false);
-  }
-  if (picked.length < targetTotal) {
-    tryPickFrom(cooldownList, targetTotal - picked.length, "repeat", true);
-  }
-  if (picked.length < targetTotal) {
-    tryPickFrom(cooldownList, targetTotal - picked.length, "repeat", false);
-  }
+  // Step 3: Backfill remaining slots (always prefer Unseen -> Older Weak -> Older Repeat -> Recent Weak -> Back-to-Back last resort)
+  if (picked.length < targetTotal) tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", true);
+  if (picked.length < targetTotal) tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", false);
+  if (picked.length < targetTotal) tryPickFrom(weakReady, targetTotal - picked.length, "weak", false);
+  if (picked.length < targetTotal) tryPickFrom(repeatReady, targetTotal - picked.length, "repeat", false);
+  if (picked.length < targetTotal) tryPickFrom(recentWeak, targetTotal - picked.length, "weak", false);
+  if (picked.length < targetTotal) tryPickFrom(backToBackList, targetTotal - picked.length, "repeat", true);
+  if (picked.length < targetTotal) tryPickFrom(backToBackList, targetTotal - picked.length, "repeat", false);
 
   return cbtShuffleCopy(picked);
 }
@@ -1121,7 +1126,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     questions: picked,
     qIdx: 0,
     answers: {},
-    startedAt: Date.now(),
+    startedAt: typeof cbtNowMs === "function" ? cbtNowMs() : Date.now(),
     durationSec: 360,
     finished: false,
     result: null,
@@ -1142,7 +1147,8 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
       if (cbtBlitzTimer) { clearInterval(cbtBlitzTimer); cbtBlitzTimer = null; }
       return;
     }
-    const elapsed = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+    const nowTick = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    const elapsed = Math.max(0, Math.floor((nowTick - cbtBlitzRun.startedAt) / 1000));
     const left = Math.max(0, cbtBlitzRun.durationSec - elapsed);
     const el = document.getElementById("blitz-live-timer");
     if (el) {
@@ -1267,7 +1273,8 @@ function cbtFinishDailyBlitz(isAuto = false) {
 
   let attempted = 0, correct = 0, wrong = 0;
   cbtBlitzRun.questions.forEach((q) => {
-    const ch = cbtBlitzRun.answers[q.id];
+    const qk = q.qKey || q.id;
+    const ch = cbtBlitzRun.answers[qk];
     if (ch) {
       attempted++;
       if (ch === q.correct) correct++;
@@ -1278,7 +1285,8 @@ function cbtFinishDailyBlitz(isAuto = false) {
   const skipped = totalQ - attempted;
   const percent = totalQ > 0 ? Math.round((correct / totalQ) * 100) : 0;
   const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
-  const timeSec = Math.min(cbtBlitzRun.durationSec, Math.max(1, Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000)));
+  const nowFin = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  const timeSec = Math.min(cbtBlitzRun.durationSec, Math.max(1, Math.floor((nowFin - cbtBlitzRun.startedAt) / 1000)));
 
   cbtBlitzRun.finished = true;
   cbtBlitzRun.result = { totalQ, attempted, correct, wrong, skipped, percent, accuracy, timeSec };
@@ -1294,7 +1302,8 @@ function cbtFinishDailyBlitz(isAuto = false) {
     const nowMs = Date.now();
 
     cbtBlitzRun.questions.forEach((q) => {
-      const ch = cbtBlitzRun.answers[q.id];
+      const qk = q.qKey || q.id;
+      const ch = cbtBlitzRun.answers[qk];
       const prevH = nextHist[q.qKey] || { count: 0, wrong: 0, lastSession: 0, lastAt: 0 };
       let nextWrong = Number(prevH.wrong) || 0;
       if (ch && ch !== q.correct) nextWrong++;
@@ -1331,12 +1340,13 @@ function cbtFinishDailyBlitz(isAuto = false) {
 function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
   if (!cbtBlitzRun || !cbtBlitzRun.questions[qIdx]) return "";
   const q = cbtBlitzRun.questions[qIdx];
+  const qk = q.qKey || q.id;
   const total = cbtBlitzRun.questions.length;
-  const sel = cbtBlitzRun.answers[q.id] || null;
+  const sel = cbtBlitzRun.answers[qk] || null;
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${q.id}', '${k}')">
+      <button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${escJs(qk)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(q.options[k])}</span>
       </button>`
@@ -1374,7 +1384,7 @@ function cbtRenderBlitzScreen() {
     const r = cbtBlitzRun.result;
     const reviewHtml = cbtBlitzRun.questions
       .map((q, idx) => {
-        const ch = cbtBlitzRun.answers[q.id] || null;
+        const ch = cbtBlitzRun.answers[q.qKey || q.id] || null;
         const st = !ch ? "skipped" : ch === q.correct ? "correct" : "wrong";
         const badge =
           st === "correct"
@@ -1434,7 +1444,8 @@ function cbtRenderBlitzScreen() {
   const q = cbtBlitzRun.questions[cbtBlitzRun.qIdx];
   const total = cbtBlitzRun.questions.length;
   const done = Object.keys(cbtBlitzRun.answers).length;
-  const elapsed = Math.floor((Date.now() - cbtBlitzRun.startedAt) / 1000);
+  const nowRen = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  const elapsed = Math.max(0, Math.floor((nowRen - cbtBlitzRun.startedAt) / 1000));
   const left = Math.max(0, cbtBlitzRun.durationSec - elapsed);
   const pct = Math.round((done / Math.max(1, total)) * 100);
   const isFirst = cbtBlitzRun.qIdx === 0;
@@ -1442,7 +1453,7 @@ function cbtRenderBlitzScreen() {
   const blitzCardHtml = cbtBlitzBuildCardHtml(cbtBlitzRun.qIdx);
 
   const blitzFooterHtml = `
-    <button type="button" class="btn btn-sm btn-outline" onclick="cbtBlitzClearAnswer('${q.id}')">Clear</button>
+    <button type="button" class="btn btn-sm btn-outline" onclick="cbtBlitzClearAnswer('${escJs(q.qKey || q.id)}')">Clear</button>
     <button type="button" class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtBlitzPrev()">&larr; Prev</button>
     <div class="exam-footer-right">
       <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="cbtBlitzNext()">
@@ -2833,7 +2844,12 @@ function cbtUvToggleCurrentStar(btnEl = null) {
     btn.textContent = nextVal ? "★ Starred" : "☆ Star";
   }
   if (typeof showToast === "function") {
-    showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
+    const isPersonalSrc = cbtUvState && cbtUvState.source === "personal";
+    showToast(
+      isPersonalSrc
+        ? (nextVal ? "★ Starred in Self-Quiz" : "☆ Removed Star")
+        : (nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault")
+    );
   }
 }
 
@@ -3236,7 +3252,7 @@ function cbtFmtSplitSeqItems(block) {
 
 function cbtFmtParseInlineParenMatch(text) {
   // Matches: 1. जोजिला (क. लद्दाख श्रेणी) 2. बनिहाल (ख. जास्कर श्रेणी) ...
-  const rx = /(?:^|[\s:।?,;])(?:\((\d+|[A-D]|[कखगघ])\)|(\d+|[A-D]|[कखगघ])[.)])\s*([^(\n]{1,120}?)\s*\(\s*([कखगघ]|[a-dA-D]|i{1,3}|iv|v|I{1,3}|IV|V|\d+)[.):-]\s*([^)\n]{1,120}?)\s*\)/g;
+  const rx = /(?:^|[\s:।?,;])(?:\((\d{1,2}|[A-D]|[कखगघ])\)|(\d{1,2}|[A-D]|[कखगघ])[.)])\s*([^(\n]{1,120}?)\s*\(\s*([कखगघ]|[a-dA-D]|i{1,3}|iv|v|I{1,3}|IV|V|\d{1,2})[.):-]\s*([^)\n]{1,120}?)\s*\)/g;
   const matches = [];
   let m;
   while ((m = rx.exec(text)) !== null) {
