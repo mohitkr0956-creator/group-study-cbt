@@ -20,6 +20,7 @@ let revQuizStreakCredited = false;
 let revQuizMeta = { title: "Revision Practice", backToSubId: null };
 let revFlashMode = false;
 let revFlashFlipped = false;
+let revFlashFlippedMap = {};
 
 // Leitner Box Spaced Repetition Constants (100% Firebase Cloud Sync via personal/{uid}/sync/state)
 // Strict Time-Lock (1d -> 3d -> 7d -> 14d) + Midnight Calendar Unlock + Zero-Penalty Missed-Day Grace
@@ -1355,6 +1356,7 @@ async function startRevisionQuiz() {
   revQuizActive = true;
   revFlashMode = false;
   revFlashFlipped = false;
+  revFlashFlippedMap = {};
 
   const titlePrefix =
     vaultFilter === "due"
@@ -1446,6 +1448,7 @@ function startTestReattemptPractice(subId) {
   revQuizActive = true;
   revFlashMode = false;
   revFlashFlipped = false;
+  revFlashFlippedMap = {};
   revQuizMeta = {
     title: `Re-Attempt Practice • ${sub.title}`,
     backToSubId: subId
@@ -1473,10 +1476,15 @@ function cbtRevQuizNext() {
   }
 }
 
+function cbtIsFlashCardFlipped(item) {
+  if (!item || !item.uidKey) return false;
+  return Boolean((revFlashFlippedMap && revFlashFlippedMap[item.uidKey]) || (revQuizAnswers && revQuizAnswers[item.uidKey]));
+}
+
 function cbtFlashPrevCard() {
   if (!revQuizActive || !revFlashMode || revQuizFinished || revQuizIdx <= 0) return;
   revQuizIdx--;
-  revFlashFlipped = false;
+  revFlashFlipped = cbtIsFlashCardFlipped(revQuizItems[revQuizIdx]);
   if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderVaultFlashcardScreen();
 }
@@ -1485,8 +1493,8 @@ function cbtFlashNextCard() {
   if (!revQuizActive || !revFlashMode || revQuizFinished) return;
   if (revQuizIdx < revQuizItems.length - 1) {
     revQuizIdx++;
-    revFlashFlipped = false;
-    window.scrollTo({ top: 0, behavior: "instant" });
+    revFlashFlipped = cbtIsFlashCardFlipped(revQuizItems[revQuizIdx]);
+    if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
     renderVaultFlashcardScreen();
   } else {
     finishVaultFlashcards();
@@ -1505,6 +1513,7 @@ function exitRevisionQuiz() {
   revQuizActive = false;
   revFlashMode = false;
   revFlashFlipped = false;
+  revFlashFlippedMap = {};
   try { sessionStorage.removeItem("cbt_rev_reload_v1"); } catch (_) {}
   if (typeof setExamChrome === "function") setExamChrome(false);
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
@@ -1589,14 +1598,63 @@ function renderRevisionQuiz() {
 
   if (typeof setExamChrome === "function") setExamChrome(true);
 
-  const item = revQuizItems[revQuizIdx];
   const total = revQuizItems.length;
   const pct = Math.round(((revQuizIdx + 1) / Math.max(1, total)) * 100);
+  const isFirst = revQuizIdx === 0;
+  const isLast = revQuizIdx >= total - 1;
+  const cardHtml = cbtBuildRevQuizCardHtml(revQuizIdx, false);
+  const footerHtml = `
+    <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtRevQuizPrev()">&larr; Prev</button>
+    <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtRevQuizNext()">
+      ${isLast ? "Finish Practice ✓" : "Next &rarr;"}
+    </button>`;
+
+  const existingStage = document.getElementById("cbt-rev-stage");
+  const existingFooter = document.getElementById("cbt-rev-footer");
+  if (existingStage && existingFooter) {
+    existingStage.innerHTML = cardHtml;
+    existingFooter.innerHTML = footerHtml;
+    const subMeta = document.getElementById("cbt-rev-sub-meta");
+    if (subMeta) subMeta.textContent = `🧠 Practice Mode • Q ${revQuizIdx + 1}/${total}`;
+    const fill = view.querySelector(".exam-progress-fill");
+    if (fill) fill.style.width = `${pct}%`;
+    return;
+  }
+
+  view.innerHTML = `
+    <div class="exam-header">
+      <div class="exam-head-left">
+        <button type="button" class="btn btn-sm btn-glass" onclick="exitRevisionQuiz()">&larr; Exit</button>
+        <div class="exam-title-wrap">
+          <div class="exam-sub-name">${esc(revQuizMeta.title || "Revision Practice")}</div>
+          <div id="cbt-rev-sub-meta" class="exam-sub-meta">🧠 Practice Mode • Q ${revQuizIdx + 1}/${total}</div>
+        </div>
+      </div>
+      <div class="exam-right-controls">
+        <button type="button" class="btn btn-sm btn-success" onclick="finishRevisionQuizNow()">Finish</button>
+      </div>
+    </div>
+    <div class="exam-progress-track">
+      <div class="exam-progress-fill" style="width:${pct}%"></div>
+    </div>
+
+    <div class="exam-body">
+      <div id="cbt-rev-stage" class="cbt-card-stage">${cardHtml}</div>
+    </div>
+
+    <div id="cbt-rev-footer" class="exam-footer exam-footer-2">${footerHtml}</div>
+  `;
+}
+
+function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
+  const item = revQuizItems && revQuizItems[idx];
+  if (!item || !item.q) return "";
+  const total = revQuizItems.length;
+  const isHistoryPractice = Boolean(revQuizMeta && revQuizMeta.backToSubId);
   const chosen = revQuizAnswers[item.uidKey] || null;
   const lBadge = !isHistoryPractice ? cbtLeitnerFormatBadgeHtml(cbtLeitnerGetState(item.uidKey)) : "";
   const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
-  const isFirst = revQuizIdx === 0;
-  const isLast = revQuizIdx >= total - 1;
+  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : esc(item.q.text);
 
   const optsHtml = ["A", "B", "C", "D"]
     .map((k) => {
@@ -1605,7 +1663,7 @@ function renderRevisionQuiz() {
         if (k === item.q.correct) cls += " opt-correct";
         else if (k === chosen && chosen !== item.q.correct) cls += " opt-wrong";
       }
-      return `<button type="button" class="${cls}" onclick="pickRevisionOpt('${item.uidKey}', '${k}')">
+      return `<button type="button" class="${cls}" ${isPreview ? "" : `onclick="pickRevisionOpt('${item.uidKey}', '${k}')"`}>
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(item.q.options[k])}</span>
       </button>`;
@@ -1618,46 +1676,20 @@ function renderRevisionQuiz() {
       ? `<div class="exp-box">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(expText) : `<b>💡 Exam Notes:</b> ${esc(expText)}`}</div>`
       : "";
 
-  view.innerHTML = `
-    <div class="exam-header">
-      <div class="exam-head-left">
-        <button type="button" class="btn btn-sm btn-glass" onclick="exitRevisionQuiz()">&larr; Exit</button>
-        <div class="exam-title-wrap">
-          <div class="exam-sub-name">${esc(revQuizMeta.title || "Revision Practice")}</div>
-          <div class="exam-sub-meta">🧠 Practice Mode • Q ${revQuizIdx + 1}/${total}</div>
+  return `
+    <div class="card">
+      <div class="q-topbar">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span class="q-num-badge">Q ${idx + 1} / ${total}</span>
+          ${lBadge}
         </div>
+        <button type="button" class="mark-toggle ${isSt ? "active" : ""}" ${isPreview ? "" : `onclick="toggleRevQuizItemStar(this)"`}>${isSt ? "★ Starred" : "☆ Star"}</button>
       </div>
-      <div class="exam-right-controls">
-        <button type="button" class="btn btn-sm btn-success" onclick="finishRevisionQuizNow()">Finish</button>
-      </div>
-    </div>
-    <div class="exam-progress-track">
-      <div class="exam-progress-fill" style="width:${pct}%"></div>
-    </div>
-
-    <div class="exam-body">
-      <div class="card">
-        <div class="q-topbar">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="q-num-badge">Q ${revQuizIdx + 1} / ${total}</span>
-            ${lBadge}
-          </div>
-          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
-        </div>
-        <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
-        <div class="q-text">${esc(item.q.text)}</div>
-        ${optsHtml}
-        ${expHtml}
-      </div>
-    </div>
-
-    <div class="exam-footer exam-footer-2">
-      <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtRevQuizPrev()">&larr; Prev</button>
-      <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtRevQuizNext()">
-        ${isLast ? "Finish Practice ✓" : "Next &rarr;"}
-      </button>
-    </div>
-  `;
+      <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
+      <div class="q-text" data-cbt-fmt="1">${qFmt}</div>
+      ${optsHtml}
+      ${expHtml}
+    </div>`;
 }
 
 function toggleRevQuizItemStar(btnEl) {
@@ -1745,6 +1777,7 @@ async function startVaultFlashcards(retryItems = null) {
   revQuizActive = true;
   revFlashMode = true;
   revFlashFlipped = false;
+  revFlashFlippedMap = {};
   revQuizMeta = {
     title: Array.isArray(retryItems)
       ? `Flashcard Retry (${revQuizItems.length} Qs)`
@@ -1763,8 +1796,11 @@ async function startVaultFlashcards(retryItems = null) {
 
 function flipVaultFlashcard() {
   if (!revQuizActive || !revFlashMode || revQuizFinished) return;
+  const item = revQuizItems[revQuizIdx];
+  if (!item) return;
   haptic(10);
-  revFlashFlipped = !revFlashFlipped;
+  revFlashFlippedMap[item.uidKey] = true;
+  revFlashFlipped = true;
   renderVaultFlashcardScreen();
 }
 
@@ -1774,6 +1810,7 @@ function rateVaultFlashcard(remembered) {
   if (!item) return;
 
   haptic(remembered ? 12 : 20);
+  revFlashFlippedMap[item.uidKey] = true;
   revQuizAnswers[item.uidKey] = remembered ? "right" : "wrong";
 
   // Update Leitner Box strictly if card is Due (locked cards stay locked safely)
@@ -1783,8 +1820,8 @@ function rateVaultFlashcard(remembered) {
 
   if (revQuizIdx < revQuizItems.length - 1) {
     revQuizIdx++;
-    revFlashFlipped = false;
-    window.scrollTo({ top: 0, behavior: "instant" });
+    revFlashFlipped = cbtIsFlashCardFlipped(revQuizItems[revQuizIdx]);
+    if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
     renderVaultFlashcardScreen();
   } else {
     finishVaultFlashcards();
@@ -1849,37 +1886,28 @@ function renderVaultFlashcardScreen() {
 
   const item = revQuizItems[revQuizIdx];
   const total = revQuizItems.length;
+  revFlashFlipped = cbtIsFlashCardFlipped(item);
   const pct = Math.round(((revQuizIdx + (revFlashFlipped ? 0.5 : 0)) / Math.max(1, total)) * 100);
-  const lState = !revQuizMeta.isSkippedMode ? cbtLeitnerGetState(item.uidKey) : null;
-  const lBadge = lState ? cbtLeitnerFormatBadgeHtml(lState) : "";
-  const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
   const isFirst = revQuizIdx === 0;
   const isLast = revQuizIdx >= total - 1;
+  const cardHtml = cbtBuildVaultFlashcardHtml(revQuizIdx, false);
+  const footerHtml = `
+    <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtFlashPrevCard()">&larr; Prev Card</button>
+    <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtFlashNextCard()">
+      ${isLast ? "Finish ✓" : "Next Card &rarr;"}
+    </button>`;
 
-  const lockHint =
-    lState && !lState.isDue
-      ? `<span class="muted" style="font-size:11px;">🔒 Practice Only (Box Lock Safe)</span>`
-      : lState
-      ? `<span class="muted" style="font-size:11px;color:var(--success);font-weight:700;">🔓 Due • Leitner Update ON</span>`
-      : "";
-
-  const ansText = (item.q.options && item.q.options[item.q.correct]) || "";
-
-  const faceHtml = !revFlashFlipped
-    ? `<div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;cursor:pointer;" onclick="flipVaultFlashcard()">
-         <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">
-           🧠 Recall the correct answer before flipping...
-         </div>
-         <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap to Flip (Show Answer)</button>
-       </div>`
-    : `<div class="vault-ans-box anim-in" style="margin-top:12px;padding:12px 13px;">
-         <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
-         ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${esc(item.q.explanation)}`}</div>` : ""}
-       </div>
-       <div class="btn-row" style="margin-top:12px;">
-         <button type="button" class="btn btn-danger-outline" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(false)">✕ Forgot</button>
-         <button type="button" class="btn btn-success" style="flex:1;padding:12px 10px;" onclick="rateVaultFlashcard(true)">✓ Remembered</button>
-       </div>`;
+  const existingStage = document.getElementById("cbt-flash-stage");
+  const existingFooter = document.getElementById("cbt-flash-footer");
+  if (existingStage && existingFooter) {
+    existingStage.innerHTML = cardHtml;
+    existingFooter.innerHTML = footerHtml;
+    const subMeta = document.getElementById("cbt-flash-sub-meta");
+    if (subMeta) subMeta.textContent = `Card ${revQuizIdx + 1} of ${total} • Active Recall`;
+    const fill = view.querySelector(".exam-progress-fill");
+    if (fill) fill.style.width = `${Math.max(4, pct)}%`;
+    return;
+  }
 
   view.innerHTML = `
     <div class="exam-header">
@@ -1887,7 +1915,7 @@ function renderVaultFlashcardScreen() {
         <button type="button" class="btn btn-sm btn-glass" onclick="exitRevisionQuiz()">&larr; Exit</button>
         <div class="exam-title-wrap">
           <div class="exam-sub-name">⚡ Flashcards</div>
-          <div class="exam-sub-meta">Card ${revQuizIdx + 1} of ${total} • Active Recall</div>
+          <div id="cbt-flash-sub-meta" class="exam-sub-meta">Card ${revQuizIdx + 1} of ${total} • Active Recall</div>
         </div>
       </div>
       <div class="exam-right-controls">
@@ -1899,28 +1927,73 @@ function renderVaultFlashcardScreen() {
     </div>
 
     <div class="exam-body">
-      <div class="card" style="padding:16px;">
-        <div class="q-topbar">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
-            <span class="q-num-badge">⚡ ${revQuizIdx + 1}/${total}</span>
-            ${lBadge}
-          </div>
-          <button type="button" class="mark-toggle ${isSt ? "active" : ""}" onclick="toggleRevQuizItemStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-          <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
-          ${lockHint}
-        </div>
-        <div class="q-text" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" onclick="if(!revFlashFlipped) flipVaultFlashcard();">${esc(item.q.text)}</div>
-        ${faceHtml}
-      </div>
+      <div id="cbt-flash-stage" class="cbt-card-stage">${cardHtml}</div>
     </div>
 
-    <div class="exam-footer exam-footer-2">
-      <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtFlashPrevCard()">&larr; Prev Card</button>
-      <button type="button" class="btn ${isLast ? "btn-success" : "btn-primary"}" onclick="cbtFlashNextCard()">
-        ${isLast ? "Finish ✓" : "Next Card &rarr;"}
-      </button>
+    <div id="cbt-flash-footer" class="exam-footer exam-footer-2">${footerHtml}</div>`;
+}
+
+function cbtBuildVaultFlashcardHtml(idx, isPreview = false) {
+  const item = revQuizItems && revQuizItems[idx];
+  if (!item || !item.q) return "";
+  const total = revQuizItems.length;
+  const isFlipped = cbtIsFlashCardFlipped(item);
+  const prevRate = (revQuizAnswers && revQuizAnswers[item.uidKey]) || null;
+  const lState = !revQuizMeta.isSkippedMode ? cbtLeitnerGetState(item.uidKey) : null;
+  const lBadge = lState ? cbtLeitnerFormatBadgeHtml(lState) : "";
+  const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
+  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : esc(item.q.text);
+
+  const lockHint =
+    lState && !lState.isDue
+      ? `<span class="muted" style="font-size:11px;">🔒 Practice Only (Box Lock Safe)</span>`
+      : lState
+      ? `<span class="muted" style="font-size:11px;color:var(--success);font-weight:700;">🔓 Due • Leitner Update ON</span>`
+      : "";
+
+  const ansText = (item.q.options && item.q.options[item.q.correct]) || "";
+  const forgotStyle = prevRate === "wrong"
+    ? "flex:1;padding:12px 10px;background:var(--danger);color:#fff;border-color:var(--danger);"
+    : prevRate === "right"
+    ? "flex:1;padding:12px 10px;opacity:0.65;"
+    : "flex:1;padding:12px 10px;";
+  const remStyle = prevRate === "right"
+    ? "flex:1;padding:12px 10px;box-shadow:0 0 0 2px #059669;"
+    : prevRate === "wrong"
+    ? "flex:1;padding:12px 10px;opacity:0.65;"
+    : "flex:1;padding:12px 10px;";
+
+  const faceHtml = !isFlipped
+    ? `<div style="margin-top:14px;padding:18px 14px;border:1.5px dashed var(--border);border-radius:14px;background:var(--surface-alt);text-align:center;cursor:pointer;" ${isPreview ? "" : `onclick="flipVaultFlashcard()"`}>
+         <div style="font-size:12.5px;font-weight:700;color:var(--muted);margin-bottom:8px;">
+           🧠 Recall the correct answer before flipping...
+         </div>
+         <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap to Flip (Show Answer)</button>
+       </div>`
+    : `<div class="vault-ans-box" style="margin-top:12px;padding:12px 13px;">
+         <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
+         ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${esc(item.q.explanation)}`}</div>` : ""}
+       </div>
+       <div class="btn-row" style="margin-top:12px;">
+         <button type="button" class="btn btn-danger-outline" style="${forgotStyle}" ${isPreview ? "" : `onclick="rateVaultFlashcard(false)"`}>${prevRate === "wrong" ? "✕ Forgot ✓" : "✕ Forgot"}</button>
+         <button type="button" class="btn btn-success" style="${remStyle}" ${isPreview ? "" : `onclick="rateVaultFlashcard(true)"`}>${prevRate === "right" ? "✓ Remembered ✓" : "✓ Remembered"}</button>
+       </div>`;
+
+  return `
+    <div class="card" style="padding:16px;">
+      <div class="q-topbar">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+          <span class="q-num-badge">⚡ ${idx + 1}/${total}</span>
+          ${lBadge}
+        </div>
+        <button type="button" class="mark-toggle ${isSt ? "active" : ""}" ${isPreview ? "" : `onclick="toggleRevQuizItemStar(this)"`}>${isSt ? "★ Starred" : "☆ Star"}</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+        <span class="muted" style="font-size:11.5px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></span>
+        ${lockHint}
+      </div>
+      <div class="q-text" data-cbt-fmt="1" style="font-size:16px;line-height:1.55;margin-bottom:6px;cursor:pointer;" ${isPreview ? "" : `onclick="if(!cbtIsFlashCardFlipped(revQuizItems[revQuizIdx])) flipVaultFlashcard();"`}>${qFmt}</div>
+      ${faceHtml}
     </div>`;
 }
 
