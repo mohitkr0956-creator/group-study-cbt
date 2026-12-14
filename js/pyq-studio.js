@@ -10,8 +10,62 @@ function cbtPyqEditDraftKey(editId) {
   return currentUser && editId ? `cbt_pyq_edit_draft_${currentUser.id}_${editId}` : "";
 }
 
+function cbtEmptyPyqManualDraft() {
+  return { text: "", A: "", B: "", C: "", D: "", correct: "A", examTag: "", explanation: "" };
+}
+
+function cbtHasPyqManualDraftData(md) {
+  if (!md || typeof md !== "object") return false;
+  return Boolean(
+    (md.text && md.text.trim()) ||
+    (md.A && md.A.trim()) ||
+    (md.B && md.B.trim()) ||
+    (md.C && md.C.trim()) ||
+    (md.D && md.D.trim()) ||
+    (md.examTag && md.examTag.trim()) ||
+    (md.explanation && md.explanation.trim())
+  );
+}
+
+function cbtCapturePyqStudioDomInputs() {
+  if (!pyqStudio) return;
+  const g = (id) => document.getElementById(id);
+  if (g("ps-title")) pyqStudio.title = g("ps-title").value.trim();
+  if (g("ps-exam-tag")) pyqStudio.examTag = g("ps-exam-tag").value.trim();
+  if (g("ps-subject")) pyqStudio.subject = g("ps-subject").value;
+  if (g("ps-exam-type")) pyqStudio.examType = g("ps-exam-type").value.trim();
+  if (g("ps-time")) pyqStudio.timeMin = Math.max(1, parseInt(g("ps-time").value, 10) || 20);
+  if (g("ps-marks")) pyqStudio.marksPerQ = parseFloat(g("ps-marks").value) || 1;
+  if (g("ps-neg")) pyqStudio.negMark = parseFloat(g("ps-neg").value) || 0;
+  if (g("ps-ai-count")) pyqStudio.aiCount = parseInt(g("ps-ai-count").value, 10) || 25;
+  if (g("ps-ai-lang")) pyqStudio.aiLang = g("ps-ai-lang").value;
+  if (g("ps-ai-level")) pyqStudio.aiLevel = g("ps-ai-level").value;
+  if (g("ps-ai-model-pref")) pyqStudio.aiModelPref = g("ps-ai-model-pref").value || "smart";
+  if (g("ps-exp-lang")) pyqStudio.expLang = g("ps-exp-lang").value;
+  if (g("ps-exp-model-pref")) pyqStudio.expModelPref = g("ps-exp-model-pref").value || "smart";
+  if (g("ps-exp-mode")) pyqStudio.expMode = g("ps-exp-mode").value || "audit_and_exp";
+  if (g("ps-auto-split")) pyqStudio.autoSplit = Boolean(g("ps-auto-split").checked);
+
+  if (g("ps-m-text") || g("ps-m-a") || g("ps-m-b") || g("ps-m-c") || g("ps-m-d")) {
+    const prevM = pyqStudio.manualDraft || cbtEmptyPyqManualDraft();
+    pyqStudio.manualDraft = {
+      text: g("ps-m-text") ? g("ps-m-text").value : prevM.text,
+      A: g("ps-m-a") ? g("ps-m-a").value : prevM.A,
+      B: g("ps-m-b") ? g("ps-m-b").value : prevM.B,
+      C: g("ps-m-c") ? g("ps-m-c").value : prevM.C,
+      D: g("ps-m-d") ? g("ps-m-d").value : prevM.D,
+      correct: g("ps-m-ans") ? g("ps-m-ans").value : (prevM.correct || "A"),
+      examTag: g("ps-m-tag") ? g("ps-m-tag").value : prevM.examTag,
+      explanation: g("ps-m-exp") ? g("ps-m-exp").value : prevM.explanation
+    };
+  }
+  if (g("ps-json-paste")) pyqStudio.jsonPasteDraft = g("ps-json-paste").value;
+  if (g("ps-bulk-paste")) pyqStudio.bulkPasteDraft = g("ps-bulk-paste").value;
+}
+
 function cbtPyqStudioEditSig(st) {
   if (!st) return "";
+  const md = st.manualDraft || cbtEmptyPyqManualDraft();
   return JSON.stringify({
     title: st.title || "",
     subject: st.subject || "",
@@ -22,7 +76,10 @@ function cbtPyqStudioEditSig(st) {
     negMark: st.negMark,
     fullPattern: st.fullPattern || "",
     sections: st.sections || [],
-    questions: st.questions || []
+    questions: st.questions || [],
+    manualHas: cbtHasPyqManualDraftData(md) ? md : null,
+    jsonPaste: (st.jsonPasteDraft || "").trim(),
+    bulkPaste: (st.bulkPasteDraft || "").trim()
   });
 }
 
@@ -34,6 +91,7 @@ function savePyqStudioDraft(immediate = false) {
       pyqDraftSaveTimer = null;
     }
     if (!currentUser || !pyqStudio) return;
+    cbtCapturePyqStudioDomInputs();
     try {
       if (pyqStudio.isEdit) {
         const eKey = cbtPyqEditDraftKey(pyqStudio.id);
@@ -141,7 +199,8 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
   stopAllTimers();
   pyqStopTimer();
   setExamChrome(false);
-  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(editId || presetSubject || activeTab === "history" ? "history" : "create");
+  const studioOriginTab = editId || presetSubject || activeTab === "history" ? "history" : "create";
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(studioOriginTab);
   pyqViewActive = true;
   pyqStudioFiles = [];
   pyqBulkQueue = [];
@@ -196,6 +255,11 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
         expLang: "Hindi",
         expModelPref: "smart",
         expMode: "audit_and_exp",
+        originTab: studioOriginTab,
+        _presetSubject: null,
+        manualDraft: cbtEmptyPyqManualDraft(),
+        jsonPasteDraft: "",
+        bulkPasteDraft: "",
         questions: qs.map((q) => ({ ...q }))
       };
       pyqStudio._origSig = cbtPyqStudioEditSig(pyqStudio);
@@ -218,8 +282,13 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       pyqStudio = draft.studio;
       if (typeof pyqStudio.autoSplit === "undefined") pyqStudio.autoSplit = !isFull;
       if (!pyqStudio.fullPattern) pyqStudio.fullPattern = "sectional";
+      if (!pyqStudio.manualDraft) pyqStudio.manualDraft = cbtEmptyPyqManualDraft();
+      if (typeof pyqStudio.jsonPasteDraft !== "string") pyqStudio.jsonPasteDraft = "";
+      if (typeof pyqStudio.bulkPasteDraft !== "string") pyqStudio.bulkPasteDraft = "";
+      if (!pyqStudio.originTab) pyqStudio.originTab = studioOriginTab;
+      if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(pyqStudio.originTab);
       pyqBulkQueue = Array.isArray(draft.bulkQueue) ? draft.bulkQueue : [];
-      if (pyqStudio.questions.length || pyqBulkQueue.length || pyqStudio.title) {
+      if (pyqStudio.questions.length || pyqBulkQueue.length || pyqStudio.title || cbtHasPyqManualDraftData(pyqStudio.manualDraft)) {
         showToast("⚡ Your Studio draft has been restored!", "success");
       }
     } else {
@@ -247,6 +316,11 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
         expLang: "Hindi",
         expModelPref: "smart",
         expMode: "audit_and_exp",
+        originTab: studioOriginTab,
+        _presetSubject: presetSubject || null,
+        manualDraft: cbtEmptyPyqManualDraft(),
+        jsonPasteDraft: "",
+        bulkPasteDraft: "",
         questions: []
       };
     }
@@ -258,22 +332,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
 
 function syncPyqStudioFormFields() {
   if (!pyqStudio) return;
-  const g = (id) => document.getElementById(id);
-  if (g("ps-title")) pyqStudio.title = g("ps-title").value.trim();
-  if (g("ps-exam-tag")) pyqStudio.examTag = g("ps-exam-tag").value.trim();
-  if (g("ps-subject")) pyqStudio.subject = g("ps-subject").value;
-  if (g("ps-exam-type")) pyqStudio.examType = g("ps-exam-type").value.trim();
-  if (g("ps-time")) pyqStudio.timeMin = Math.max(1, parseInt(g("ps-time").value, 10) || 20);
-  if (g("ps-marks")) pyqStudio.marksPerQ = parseFloat(g("ps-marks").value) || 1;
-  if (g("ps-neg")) pyqStudio.negMark = parseFloat(g("ps-neg").value) || 0;
-  if (g("ps-ai-count")) pyqStudio.aiCount = parseInt(g("ps-ai-count").value, 10) || 25;
-  if (g("ps-ai-lang")) pyqStudio.aiLang = g("ps-ai-lang").value;
-  if (g("ps-ai-level")) pyqStudio.aiLevel = g("ps-ai-level").value;
-  if (g("ps-ai-model-pref")) pyqStudio.aiModelPref = g("ps-ai-model-pref").value || "smart";
-  if (g("ps-exp-lang")) pyqStudio.expLang = g("ps-exp-lang").value;
-  if (g("ps-exp-model-pref")) pyqStudio.expModelPref = g("ps-exp-model-pref").value || "smart";
-  if (g("ps-exp-mode")) pyqStudio.expMode = g("ps-exp-mode").value || "audit_and_exp";
-  if (g("ps-auto-split")) pyqStudio.autoSplit = Boolean(g("ps-auto-split").checked);
+  cbtCapturePyqStudioDomInputs();
   savePyqStudioDraft();
 }
 
@@ -443,15 +502,15 @@ function renderPyqUploadStudio() {
         <button type="button" class="btn btn-outline btn-sm" onclick="copyPyqJsonTemplate()">📋 Copy Format</button>
       </div>
       ${bulkQueueHtml}
-      <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
-Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]'></textarea>
+      <textarea id="ps-json-paste" oninput="syncPyqStudioFormFields()" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
+Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]'>${esc(pyqStudio.jsonPasteDraft || "")}</textarea>
       <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ Add Questions from JSON</button>`;
   } else if (pyqStudio.inputTab === "bulk") {
     uploaderBody = `
       <p class="muted" style="font-size:12px;margin-bottom:8px;">
         Paste numbered MCQs (1. Q... A) B) C) D) Ans: B) here — ${isSectionalFull ? `added directly to <b>${esc(pyqStudio.activeSection)}</b>.` : isMixedFull ? "added directly to this <b>Mixed Paper</b>." : "added directly to this chapter."}
       </p>
-      <textarea id="ps-bulk-paste" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B"></textarea>
+      <textarea id="ps-bulk-paste" oninput="syncPyqStudioFormFields()" style="min-height:140px;font-size:12.5px;line-height:1.45;" placeholder="1. Question...\nA) ...\nB) ...\nC) ...\nD) ...\nAns: B">${esc(pyqStudio.bulkPasteDraft || "")}</textarea>
       <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Add from Bulk Paste</button>`;
   } else if (pyqStudio.inputTab === "ai") {
     const isExt = pyqStudio.aiMode !== "generate";
@@ -561,30 +620,37 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         </button>
       </div>`;
   } else {
+    const md = pyqStudio.manualDraft || cbtEmptyPyqManualDraft();
+    const mAns = ["A", "B", "C", "D"].includes(md.correct) ? md.correct : "A";
     uploaderBody = `
       <div class="form-group">
         <label>Question Text</label>
-        <textarea id="ps-m-text" style="min-height:70px;" placeholder="Enter question text..."></textarea>
+        <textarea id="ps-m-text" oninput="syncPyqStudioFormFields()" style="min-height:70px;" placeholder="Enter question text...">${esc(md.text || "")}</textarea>
       </div>
       <div class="grid-2">
-        <div class="form-group"><label>Option A</label><input type="text" id="ps-m-a" /></div>
-        <div class="form-group"><label>Option B</label><input type="text" id="ps-m-b" /></div>
-        <div class="form-group"><label>Option C</label><input type="text" id="ps-m-c" /></div>
-        <div class="form-group"><label>Option D</label><input type="text" id="ps-m-d" /></div>
+        <div class="form-group"><label>Option A</label><input type="text" id="ps-m-a" oninput="syncPyqStudioFormFields()" value="${esc(md.A || "")}" /></div>
+        <div class="form-group"><label>Option B</label><input type="text" id="ps-m-b" oninput="syncPyqStudioFormFields()" value="${esc(md.B || "")}" /></div>
+        <div class="form-group"><label>Option C</label><input type="text" id="ps-m-c" oninput="syncPyqStudioFormFields()" value="${esc(md.C || "")}" /></div>
+        <div class="form-group"><label>Option D</label><input type="text" id="ps-m-d" oninput="syncPyqStudioFormFields()" value="${esc(md.D || "")}" /></div>
       </div>
       <div class="grid-2">
         <div class="form-group">
           <label>Correct Option</label>
-          <select id="ps-m-ans"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option></select>
+          <select id="ps-m-ans" onchange="syncPyqStudioFormFields()">
+            <option value="A" ${mAns === "A" ? "selected" : ""}>A</option>
+            <option value="B" ${mAns === "B" ? "selected" : ""}>B</option>
+            <option value="C" ${mAns === "C" ? "selected" : ""}>C</option>
+            <option value="D" ${mAns === "D" ? "selected" : ""}>D</option>
+          </select>
         </div>
         <div class="form-group">
           <label>Exam Year Tag (Optional)</label>
-          <input type="text" id="ps-m-tag" placeholder="e.g., NTPC 2022" />
+          <input type="text" id="ps-m-tag" oninput="syncPyqStudioFormFields()" value="${esc(md.examTag || "")}" placeholder="e.g., NTPC 2022" />
         </div>
       </div>
       <div class="form-group">
         <label>Short Trick / Solution (Optional)</label>
-        <input type="text" id="ps-m-exp" placeholder="1-line explanation..." />
+        <input type="text" id="ps-m-exp" oninput="syncPyqStudioFormFields()" value="${esc(md.explanation || "")}" placeholder="1-line explanation..." />
       </div>
       <button type="button" class="btn btn-primary btn-sm btn-full" onclick="addPyqManualQuestion()">+ Add Question</button>`;
   }
@@ -782,14 +848,14 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         </div>
         <div class="form-group">
           <label>Time (Minutes)</label>
-          <input type="number" id="ps-time" value="${pyqStudio.timeMin}" min="1" max="240" />
+          <input type="number" id="ps-time" oninput="syncPyqStudioFormFields()" value="${pyqStudio.timeMin}" min="1" max="240" />
         </div>
       </div>
 
       <div class="grid-2">
         <div class="form-group">
           <label>Marks / Question</label>
-          <input type="number" id="ps-marks" value="${pyqStudio.marksPerQ}" step="0.5" min="0.5" />
+          <input type="number" id="ps-marks" oninput="syncPyqStudioFormFields()" value="${pyqStudio.marksPerQ}" step="0.5" min="0.5" />
         </div>
         <div class="form-group">
           <label>Negative Marking</label>
@@ -914,7 +980,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
 }
 
 function exitPyqUploadStudio() {
-  if (pyqStudio && !pyqStudio.isEdit && (pyqStudio.questions.length > 0 || pyqBulkQueue.length > 0)) {
+  if (pyqStudio && !pyqStudio.isEdit && (pyqStudio.questions.length > 0 || pyqBulkQueue.length > 0 || cbtHasPyqManualDraftData(pyqStudio.manualDraft))) {
     if (!confirm("You have unpublished questions. Exit Studio? (Your draft will be cleared)")) {
       return;
     }
@@ -1269,9 +1335,11 @@ function importPyqFromJsonText() {
     pyqStudio.examTag = parsed.examTag;
   }
   pyqStudio.questions.push(...list);
+  pyqStudio.jsonPasteDraft = "";
   haptic(16);
   showToast(`✓ ${list.length} questions added!`, "success");
   renderPyqUploadStudio();
+  savePyqStudioDraft(true);
 }
 
 async function copyPyqJsonTemplate() {
@@ -1306,9 +1374,11 @@ function importPyqFromBulkText() {
   if (!parsed.valid.length) return showToast("Invalid format — use options A–D + Ans: X.", "warn");
   const normalized = normalizeImportedPyqList(parsed.valid);
   pyqStudio.questions.push(...normalized);
+  pyqStudio.bulkPasteDraft = "";
   haptic(16);
   showToast(`✓ ${normalized.length} questions added!`, "success");
   renderPyqUploadStudio();
+  savePyqStudioDraft(true);
 }
 
 function handlePyqStudioAiFiles(inputEl) {
@@ -1566,9 +1636,11 @@ function addPyqManualQuestion() {
   }
   const normalized = normalizeImportedPyqList([{ text, options: { A, B, C, D }, correct, examTag, explanation }]);
   pyqStudio.questions.push(...normalized);
+  pyqStudio.manualDraft = cbtEmptyPyqManualDraft();
   haptic(12);
   showToast(`Question #${pyqStudio.questions.length} added!`, "success");
   renderPyqUploadStudio();
+  savePyqStudioDraft(true);
 }
 
 function removePyqStudioQ(idx) {
@@ -1673,6 +1745,9 @@ async function publishPyqStudio(stayForNext = false) {
         ...pyqStudio,
         id: uid("pyq"),
         title: "",
+        manualDraft: cbtEmptyPyqManualDraft(),
+        jsonPasteDraft: "",
+        bulkPasteDraft: "",
         questions: []
       };
       pyqStudioFiles = [];
