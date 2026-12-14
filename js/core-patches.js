@@ -543,8 +543,13 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
   } catch (err) {
     console.error(err);
     attempt.submittedAt = null;
+    attempt.result = null;
     attempt._submitting = false;
     showToast("Submission failed! Check your internet and try again.", "warn");
+    if (typeof examSubjectId !== "undefined" && examSubjectId === subId && sub && typeof getRemainingSeconds === "function" && getRemainingSeconds(sub, attempt) > 0) {
+      if (typeof startExamTimerLoop === "function") startExamTimerLoop(sub);
+      if (typeof renderExamScreen === "function") renderExamScreen();
+    }
   } finally {
     setLoading(false);
   }
