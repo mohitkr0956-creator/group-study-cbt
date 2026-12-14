@@ -861,10 +861,10 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           <label>Negative Marking</label>
           <select id="ps-neg" onchange="syncPyqStudioFormFields()">
             <option value="0" ${pyqStudio.negMark == 0 ? "selected" : ""}>No Negative (0)</option>
-            <option value="0.25" ${pyqStudio.negMark == 0.25 ? "selected" : ""}>1/4 (-0.25)</option>
-            <option value="0.33" ${pyqStudio.negMark == 0.33 ? "selected" : ""}>1/3 (-0.33)</option>
-            <option value="0.5" ${pyqStudio.negMark == 0.5 ? "selected" : ""}>1/2 (-0.50)</option>
-            <option value="1" ${pyqStudio.negMark == 1 ? "selected" : ""}>Full (-1.00)</option>
+            <option value="0.25" ${pyqStudio.negMark == 0.25 ? "selected" : ""}>-0.25 per wrong (1/4 of 1m)</option>
+            <option value="0.33" ${pyqStudio.negMark == 0.33 ? "selected" : ""}>-1/3 per wrong (exact 0.333)</option>
+            <option value="0.5" ${pyqStudio.negMark == 0.5 ? "selected" : ""}>-0.50 per wrong (1/2 of 1m)</option>
+            <option value="1" ${pyqStudio.negMark == 1 ? "selected" : ""}>-1.00 per wrong</option>
           </select>
         </div>
       </div>
@@ -1019,8 +1019,9 @@ function normalizeImportedPyqList(rawItems) {
         .slice(0, 1);
 
       if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+      const cleanId = item.id ? String(item.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) : "";
       const obj = {
-        id: item.id || uid("pq"),
+        id: cleanId || uid("pq"),
         text,
         options: { A, B, C, D },
         correct
@@ -1247,28 +1248,35 @@ async function publishPyqBulkQueue() {
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.classList.remove("hidden");
 
-  // Expand all chapters with Auto-Split rule (60+ -> 50-50 Parts, <=59 -> 1 Chapter)
+  // Expand all chapters once with Auto-Split rule (skip re-splitting already pre-split retry items!)
   const finalUploadList = [];
   pyqBulkQueue.forEach((item) => {
-    const parts = splitQuestionsIntoParts(item.title, item.questions, pyqStudio.autoSplit, false);
+    const parts = item._preSplit
+      ? [{ title: item.title, questions: item.questions }]
+      : splitQuestionsIntoParts(item.title, item.questions, pyqStudio.autoSplit, false);
     parts.forEach((p) => {
       finalUploadList.push({
         title: p.title,
         examTag: item.examTag || pyqStudio.examTag || "",
-        questions: p.questions
+        questions: p.questions,
+        _preSplit: true
       });
     });
   });
 
+  // Replace queue with expanded remaining entries so every successful publish shifts cleanly!
+  pyqBulkQueue = finalUploadList.slice();
+  const totalToPublish = finalUploadList.length;
   const baseTs = Date.now();
   let publishedCount = 0;
   let totalQsPublished = 0;
 
   try {
-    for (let i = 0; i < finalUploadList.length; i++) {
-      const entry = finalUploadList[i];
+    for (let i = 0; i < totalToPublish; i++) {
+      const entry = pyqBulkQueue[0];
+      if (!entry) break;
       if (statusEl) {
-        statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Uploading ${i + 1} / ${finalUploadList.length}: <b>${esc(entry.title)}</b> (${entry.questions.length} Qs)...</div>`;
+        statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Uploading ${i + 1} / ${totalToPublish}: <b>${esc(entry.title)}</b> (${entry.questions.length} Qs)...</div>`;
       }
 
       const metaObj = {
@@ -1288,6 +1296,9 @@ async function publishPyqBulkQueue() {
       };
 
       await savePyqToCloud(metaObj, entry.questions);
+      // P1-21 Fix: Immediately shift published chapter out of queue so retry NEVER duplicates it!
+      pyqBulkQueue.shift();
+      savePyqStudioDraft(true);
       publishedCount++;
       totalQsPublished += entry.questions.length;
     }
@@ -1301,11 +1312,16 @@ async function publishPyqBulkQueue() {
     openPyqSubjectView(targetSub);
   } catch (err) {
     console.error(err);
+    savePyqStudioDraft(true);
+    const remCount = pyqBulkQueue.length;
     if (statusEl) {
-      statusEl.innerHTML = `<div class="bulk-error-box">Upload paused at ${publishedCount}/${finalUploadList.length}. Check your internet and retry.</div>`;
+      statusEl.innerHTML = `<div class="bulk-error-box">Upload paused: ${publishedCount} published safely, ${remCount} remaining. Tap Publish to resume remaining chapters (zero duplicates).</div>`;
     }
-    if (btn) btn.disabled = false;
-    showToast("Network error during bulk publish.", "warn");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = `🔄 Retry Remaining ${remCount} Chapters`;
+    }
+    showToast(`Paused after ${publishedCount} chapters — tap Retry for remaining ${remCount}.`, "warn");
   }
 }
 
@@ -1645,6 +1661,7 @@ function addPyqManualQuestion() {
 
 function removePyqStudioQ(idx) {
   syncPyqStudioFormFields();
+  delete pyqStudio._pendingSplitParts;
   pyqStudio.questions.splice(idx, 1);
   renderPyqUploadStudio();
 }
@@ -1661,16 +1678,25 @@ async function publishPyqStudio(stayForNext = false) {
   if (!pyqStudio.title) return showToast("Enter a Chapter or Set name!", "warn");
   if (!pyqStudio.questions.length) return showToast("Add at least 1 question!", "warn");
 
-  const parts = !pyqStudio.isEdit
-    ? splitQuestionsIntoParts(pyqStudio.title, pyqStudio.questions, pyqStudio.autoSplit, isFull)
-    : [{ title: pyqStudio.title, questions: pyqStudio.questions }];
+  const parts =
+    !pyqStudio.isEdit && Array.isArray(pyqStudio._pendingSplitParts) && pyqStudio._pendingSplitParts.length
+      ? pyqStudio._pendingSplitParts
+      : !pyqStudio.isEdit
+      ? splitQuestionsIntoParts(pyqStudio.title, pyqStudio.questions, pyqStudio.autoSplit, isFull)
+      : [{ title: pyqStudio.title, questions: pyqStudio.questions }];
+
+  if (!pyqStudio.isEdit && parts.length > 1 && !pyqStudio._pendingSplitParts) {
+    pyqStudio._pendingSplitParts = parts.map((p, idx) => ({ ...p, _partIdx: idx }));
+  }
 
   const baseTs = Date.now();
+  let publishedPartsNow = 0;
   setLoading(true, parts.length > 1 ? `Publishing ${parts.length} parts (${pyqStudio.questions.length} Qs)...` : `Publishing ${pyqStudio.questions.length} PYQs...`);
 
   try {
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i];
+    while (parts.length > 0) {
+      const p = parts[0];
+      const i = typeof p._partIdx === "number" ? p._partIdx : publishedPartsNow;
       let questionsToSave = p.questions;
       let sectionsMeta = [];
 
@@ -1728,6 +1754,14 @@ async function publishPyqStudio(stayForNext = false) {
       };
 
       await savePyqToCloud(metaObj, questionsToSave);
+      publishedPartsNow++;
+      parts.shift();
+      if (!pyqStudio.isEdit && Array.isArray(pyqStudio._pendingSplitParts)) {
+        const remQs = pyqStudio._pendingSplitParts.reduce((acc, x) => acc.concat(x.questions || []), []);
+        pyqStudio.questions = remQs;
+        if (!pyqStudio._pendingSplitParts.length) delete pyqStudio._pendingSplitParts;
+        savePyqStudioDraft(true);
+      }
     }
 
     const savedType = pyqStudio.type;
@@ -1776,7 +1810,13 @@ async function publishPyqStudio(stayForNext = false) {
     else openPyqSubjectView(savedSub || "Polity");
   } catch (err) {
     console.error(err);
-    showToast("Publish failed! Check your Firestore rules.", "warn");
+    if (publishedPartsNow > 0 && pyqStudio && Array.isArray(pyqStudio._pendingSplitParts) && pyqStudio._pendingSplitParts.length) {
+      savePyqStudioDraft(true);
+      renderPyqUploadStudio();
+      showToast(`Published ${publishedPartsNow} part(s) safely; ${pyqStudio._pendingSplitParts.length} remaining — tap Publish to resume.`, "warn");
+    } else {
+      showToast("Publish failed! Check your internet and try again.", "warn");
+    }
   } finally {
     setLoading(false);
   }
