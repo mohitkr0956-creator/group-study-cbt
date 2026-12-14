@@ -4065,7 +4065,12 @@ async function finalizePersonalExam(isAuto) {
     openPersonalQuizReview(targetId);
   } catch (err) {
     console.error(err);
-    showToast("Save failed! Check your internet or Firestore rules.", "warn");
+    if (pqRun) pqRun._submitting = false;
+    showToast("Save failed! Check your internet and try again.", "warn");
+    if (pqActiveQuiz && pqRun && typeof getPqRemainingSec === "function" && getPqRemainingSec() > 0) {
+      startPersonalExamTimer();
+    }
+    throw err;
   } finally {
     setLoading(false);
   }
