@@ -61,11 +61,17 @@ const CBT_PYQ_STUDIO_DRAFT_KEY = "cbt_pyq_studio_draft_v1";
 /* =========================================================
    HELPERS & DAILY STREAK
 ========================================================= */
-function escJs(str = "") {
-  return String(str)
-    .replace(/\\/g, "\\\\")
-    .replace(/'/g, "\\'")
-    .replace(/"/g, "&quot;");
+// escJs() is defined globally in js/app.js (fallback kept safe)
+if (typeof window.escJs !== "function") {
+  window.escJs = function (str = "") {
+    return String(str == null ? "" : str)
+      .replace(/\\/g, "\\\\")
+      .replace(/'/g, "\\'")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/\n/g, " ");
+  };
 }
 
 function getExamGroupMeta(key) {
@@ -572,10 +578,10 @@ function openPyqUnattemptedModal(pyqId) {
        ${meta.totalQ || 0} Qs • ${meta.timeMin} Min • +${meta.marksPerQ} / -${meta.negMark}
      </div>
      <div style="display:flex;flex-direction:column;gap:8px;">
-       <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPyqExam('${meta.id}')">
+       <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPyqExam('${escJs(meta.id)}')">
          ▶ Start Exam (Timer ON)
        </button>
-       <button type="button" class="btn btn-outline btn-full" onclick="closeModal(); openPyqReadMode('${meta.id}')">
+       <button type="button" class="btn btn-outline btn-full" onclick="closeModal(); openPyqReadMode('${escJs(meta.id)}')">
          📖 Quick Read (View Answers)
        </button>
      </div>`
@@ -632,8 +638,8 @@ function renderPyqFullMocksList() {
 
           const adminIcons = isAdmin
             ? `<div class="pyq-admin-inline">
-                 <button type="button" class="pyq-icon-btn" title="Edit Set" aria-label="Edit Set" onclick="event.stopPropagation(); openPyqUploadStudio('full', '${m.id}')">✏️</button>
-                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Set" aria-label="Delete Set" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'full')">🗑️</button>
+                 <button type="button" class="pyq-icon-btn" title="Edit Set" aria-label="Edit Set" onclick="event.stopPropagation(); openPyqUploadStudio('full', '${escJs(m.id)}')">✏️</button>
+                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Set" aria-label="Delete Set" onclick="event.stopPropagation(); confirmDeletePyq('${escJs(m.id)}', 'full')">🗑️</button>
                </div>`
             : "";
 
@@ -764,8 +770,8 @@ function renderPyqSubjectChapterList() {
 
           const adminIcons = isAdmin
             ? `<div class="pyq-admin-inline">
-                 <button type="button" class="pyq-icon-btn" title="Edit Chapter" aria-label="Edit Chapter" onclick="event.stopPropagation(); openPyqUploadStudio('chapter', '${m.id}')">✏️</button>
-                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Chapter" aria-label="Delete Chapter" onclick="event.stopPropagation(); confirmDeletePyq('${m.id}', 'chapter')">🗑️</button>
+                 <button type="button" class="pyq-icon-btn" title="Edit Chapter" aria-label="Edit Chapter" onclick="event.stopPropagation(); openPyqUploadStudio('chapter', '${escJs(m.id)}')">✏️</button>
+                 <button type="button" class="pyq-icon-btn pyq-icon-del" title="Delete Chapter" aria-label="Delete Chapter" onclick="event.stopPropagation(); confirmDeletePyq('${escJs(m.id)}', 'chapter')">🗑️</button>
                </div>`
             : "";
 
@@ -993,6 +999,26 @@ function getPyqCounts() {
   return { total, answered, unattempted, skippedVisited, notVisited, marked };
 }
 
+function flushPyqQTime() {
+  if (!pyqActiveMeta || !pyqRun || !pyqRun._qTrackId) return;
+  const qid = pyqRun._qTrackId;
+  if (!pyqRun.qTimes) pyqRun.qTimes = {};
+  if (pyqRun._qMonoStart > 0) {
+    const maxCap = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60);
+    const monoD = Math.max(0, Math.floor((performance.now() - pyqRun._qMonoStart) / 1000));
+    const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    const wallD = pyqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pyqRun._qWallStart) / 1000)) : 0;
+    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+    const nextVal = (pyqRun._qBaseSec || 0) + delta;
+    if (nextVal > (pyqRun.qTimes[qid] || 0)) {
+      pyqRun.qTimes[qid] = nextVal;
+    }
+    pyqRun._qBaseSec = pyqRun.qTimes[qid] || 0;
+    pyqRun._qMonoStart = performance.now();
+    pyqRun._qWallStart = nowW;
+  }
+}
+
 function startPyqExamTimer() {
   pyqStopTimer();
   if (pyqActiveMeta && pyqRun && getPyqRemainingSec() <= 0) {
@@ -1018,9 +1044,23 @@ function startPyqExamTimer() {
           ? pyqRun.filteredQueue[pyqRun.filteredIdx] && pyqRun.filteredQueue[pyqRun.filteredIdx].q
           : pyqRun.sections[pyqRun.activeSecIdx].questions[pyqRun.qIdx];
       if (curQ) {
-        pyqRun.qTimes[curQ.id] = (pyqRun.qTimes[curQ.id] || 0) + 1;
+        if (pyqRun._qTrackId !== curQ.id || !pyqRun._qMonoStart) {
+          flushPyqQTime();
+          pyqRun._qTrackId = curQ.id;
+          pyqRun._qBaseSec = (pyqRun.qTimes && pyqRun.qTimes[curQ.id]) || 0;
+          pyqRun._qMonoStart = performance.now();
+          pyqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+        }
+        const maxCap = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60);
+        const monoD = Math.max(0, Math.floor((performance.now() - pyqRun._qMonoStart) / 1000));
+        const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+        const wallD = pyqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pyqRun._qWallStart) / 1000)) : 0;
+        const curSpent = (pyqRun._qBaseSec || 0) + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+        if (curSpent > (pyqRun.qTimes[curQ.id] || 0)) {
+          pyqRun.qTimes[curQ.id] = curSpent;
+        }
         const qEl = document.getElementById("pyq-live-q-timer");
-        if (qEl) qEl.textContent = `⏱ ${formatClock(pyqRun.qTimes[curQ.id])}`;
+        if (qEl) qEl.textContent = `⏱ ${formatClock(pyqRun.qTimes[curQ.id] || 0)}`;
       }
     }
   }, 1000);
@@ -1055,6 +1095,9 @@ function renderPyqExamScreen() {
   const isSectional = pyqRun.sections.length > 1;
 
   if (pyqRun.screenMode === "summary") {
+    flushPyqQTime();
+    pyqRun._qTrackId = null;
+    pyqRun._qMonoStart = 0;
     const secTable = isSectional
       ? `<div class="card anim-in">
            <div class="section-title" style="margin-top:0;">Section-wise Status (Tap to Open Map)</div>
@@ -1116,6 +1159,9 @@ function renderPyqExamScreen() {
   }
 
   if (pyqRun.screenMode === "list") {
+    flushPyqQTime();
+    pyqRun._qTrackId = null;
+    pyqRun._qMonoStart = 0;
     const isUnatt = pyqRun.filteredMode === "unattempted";
     pyqRun.filteredQueue = buildPyqFilteredQueue(pyqRun.filteredMode);
 
@@ -1182,6 +1228,15 @@ function renderPyqExamScreen() {
     isLast = pyqRun.activeSecIdx === pyqRun.sections.length - 1 && pyqRun.qIdx === sec.questions.length - 1;
   }
 
+  if (pyqRun._qTrackId !== activeQ.id || !pyqRun._qMonoStart) {
+    flushPyqQTime();
+    pyqRun._qTrackId = activeQ.id;
+    pyqRun._qBaseSec = (pyqRun.qTimes && pyqRun.qTimes[activeQ.id]) || 0;
+    pyqRun._qMonoStart = performance.now();
+    pyqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  } else {
+    flushPyqQTime();
+  }
   pyqRun.visited[activeQ.id] = true;
   const selected = pyqRun.answers[activeQ.id] || null;
   const isMarked = Boolean(pyqRun.marked[activeQ.id]);
@@ -1219,7 +1274,7 @@ function renderPyqExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${activeQ.id}', '${k}')">
+      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -1239,7 +1294,7 @@ function renderPyqExamScreen() {
               <span id="pyq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
               ${isSectional ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(activeSecName)}</span>` : ""}
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${activeQ.id}')">
+            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -1251,7 +1306,7 @@ function renderPyqExamScreen() {
       </div>
 
       <div class="exam-footer">
-        <button class="btn btn-sm btn-outline" onclick="clearPyqAnswer('${activeQ.id}')">Clear</button>
+        <button class="btn btn-sm btn-outline" onclick="clearPyqAnswer('${escJs(activeQ.id)}')">Clear</button>
         <button class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="pyqPrevQ()">&larr; Prev</button>
         <div class="exam-footer-right">
           <button class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="pyqNextQ()">
@@ -1460,6 +1515,9 @@ function exitPyqExamEarly() {
 async function finalizePyqExam(isAuto) {
   pyqStopTimer();
   if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return;
+  flushPyqQTime();
+  pyqRun._qTrackId = null;
+  pyqRun._qMonoStart = 0;
   pyqRun._submitting = true;
 
   const meta = pyqActiveMeta;
@@ -1482,7 +1540,8 @@ async function finalizePyqExam(isAuto) {
       }
     });
     const sMax = round2(sTotal * marksPerQ);
-    const sMarks = round2(sCor * marksPerQ - sWrg * negMark);
+    const sDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(sWrg, negMark) : (Math.abs(negMark - 0.33) < 0.005 ? sWrg / 3 : sWrg * negMark);
+    const sMarks = round2(sCor * marksPerQ - sDeduct);
     sectionStats.push({
       name: sec.name,
       total: sTotal,
@@ -1504,7 +1563,8 @@ async function finalizePyqExam(isAuto) {
   });
 
   const maxMarks = round2(totalQ * marksPerQ);
-  const marks = round2(correct * marksPerQ - wrong * negMark);
+  const totDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(wrong, negMark) : (Math.abs(negMark - 0.33) < 0.005 ? wrong / 3 : wrong * negMark);
+  const marks = round2(correct * marksPerQ - totDeduct);
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
   const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
 
@@ -1633,10 +1693,10 @@ function renderPyqWrongRetrySummary(snap) {
       <div class="btn-row" style="margin-top:14px;">
         ${
           snap.wrongIds.length
-            ? `<button class="btn btn-warn btn-full" onclick="startPyqWrongRetry('${snap.meta.id}')">🔁 Retry Remaining ${snap.wrongIds.length} Wrong Questions</button>`
+            ? `<button class="btn btn-warn btn-full" onclick="startPyqWrongRetry('${escJs(snap.meta.id)}')">🔁 Retry Remaining ${snap.wrongIds.length} Wrong Questions</button>`
             : `<div class="chip ready" style="width:100%;text-align:center;padding:8px;">🔥 Awesome! All previous mistakes cleared 100%!</div>`
         }
-        <button class="btn btn-outline btn-full" onclick="openPyqReview('${snap.meta.id}')">&larr; Back to Full Analysis</button>
+        <button class="btn btn-outline btn-full" onclick="openPyqReview('${escJs(snap.meta.id)}')">&larr; Back to Full Analysis</button>
       </div>
     </div>`;
 }
@@ -1899,7 +1959,7 @@ function renderPyqReviewScreen() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button type="button" class="btn btn-sm btn-outline" onclick="cbtUiBackOr(() => { ${backAction}; })">&larr; Back</button>
-      <button type="button" class="btn btn-sm btn-outline" onclick="openPyqReadMode('${meta.id}')">📖 Read</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="openPyqReadMode('${escJs(meta.id)}')">📖 Read</button>
     </div>
 
     <div class="card hero-result-card anim-in">
@@ -1954,12 +2014,12 @@ function renderPyqReviewScreen() {
           🎯 Practice Again
         </button>
       </div>
-      <button type="button" class="btn btn-success btn-full" style="margin-top:8px;" onclick="startPyqExam('${meta.id}')">
+      <button type="button" class="btn btn-success btn-full" style="margin-top:8px;" onclick="startPyqExam('${escJs(meta.id)}')">
         🔄 Fresh Exam (Timer ON • New Score)
       </button>
       ${
         wrongIds.length
-          ? `<button type="button" class="btn btn-warn btn-sm btn-full" style="margin-top:7px;" onclick="startPyqWrongRetry('${meta.id}')">
+          ? `<button type="button" class="btn btn-warn btn-sm btn-full" style="margin-top:7px;" onclick="startPyqWrongRetry('${escJs(meta.id)}')">
                🔁 Retry Wrong Only (${wrongIds.length} Qs)
              </button>`
           : ""
@@ -2059,7 +2119,7 @@ function renderPyqReadMode() {
         <button class="btn btn-sm ${showAnswers ? "btn-primary" : "btn-outline"}" onclick="pyqReadState.showAnswers=!pyqReadState.showAnswers; renderPyqReadMode();">
           ${showAnswers ? "👁 Hide Ans" : "👁 Show Ans"}
         </button>
-        <button class="btn btn-sm btn-success" onclick="startPyqExam('${meta.id}')">▶ Start Exam</button>
+        <button class="btn btn-sm btn-success" onclick="startPyqExam('${escJs(meta.id)}')">▶ Start Exam</button>
       </div>
     </div>
 
