@@ -73,11 +73,15 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
   await batch.commit();
 
   pyqBankCache[metaObj.id] = cleanQuestions;
+  if (typeof pyqBankCacheMetaTs !== "undefined") {
+    pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
+  }
   if (pyqIndexCache.uid === currentUser.id) {
     const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
     if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
     else pyqIndexCache.metas.push(metaObj);
   }
+  if (typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
 };
 
 /* =========================================================
@@ -275,7 +279,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               useJudgeTier: false,
               preferLite: true,
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-              thinkingLevel: "LOW",
+              thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
               maxOutputTokens: 65536,
               timeoutMs: 90000
@@ -629,7 +633,7 @@ window.runPyqBulkAuditScan = async function () {
               useJudgeTier: false,
               preferLite: true,
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-              thinkingLevel: "LOW",
+              thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
               maxOutputTokens: 65536,
               timeoutMs: 90000
@@ -951,7 +955,7 @@ window.resumePendingBulkPass1 = async function () {
             useJudgeTier: false,
             preferLite: true,
             responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-            thinkingLevel: "LOW",
+            thinkingLevel: "MINIMAL",
             thinkingBudget: 1024,
             maxOutputTokens: 65536,
             timeoutMs: 90000
@@ -1060,7 +1064,13 @@ window.resumePendingBulkPass1 = async function () {
     }
     if (pass1Suspects.length > 0) {
       st.pendingPass2Suspects.push(...pass1Suspects);
-      await retryPendingBulkPass2();
+      try {
+        await retryPendingBulkPass2();
+      } catch (p2Err) {
+        st.lastError = "Pass 1 completed, Pass 2 paused: " + ((p2Err && p2Err.message) || "429");
+        showToast(st.lastError, "warn");
+        renderPyqBulkAuditScreen();
+      }
       return;
     }
     renderPyqBulkAuditScreen();
@@ -1432,31 +1442,96 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
 
   if (!cleaned) return { valid: [], errors: ["Please paste question text first."] };
 
+  const ansLineRegex = /^(?:[✅✓✔👉*•\-]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*(?:Option|Ans(?:wer)?))?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(?:\s|$|[\.\,\-\:])/i;
+  const expLineRegex = /^(?:[💡📝*•\-]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|Note|व्याख्या|हल|विवरण)\s*[:\-\.]\s*(.*)$/i;
+  const inlineAnsRegex = /(?:\s+)(?:[✅✓✔👉]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(.*)$/i;
+  const inlineExpRegex = /(?:\s+)(?:[💡]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|व्याख्या|हल)\s*[:\-\.]\s*(.+)$/i;
+
   const lines = cleaned.split("\n");
   const blocks = [];
   let currentBlock = [];
+  let blockHasAns = false;
+  let blockInExp = false;
+  let lastLineBlank = false;
+  let blockQNum = 0;
 
   const qStartRegex = /^(?:Q(?:uestion)?\s*[\.\-]?\s*\d*[\.\)\:\-]|प्रश्न\s*\d*[\.\)\:\-]|प्र\.?\s*\d+[\.\)\:\-]|\d+[\.\)])\s+/i;
+  const explicitQStartRegex = /^(?:Q(?:uestion)?\s*[\.\-]?\s*\d*[\.\)\:\-]|प्रश्न\s*\d*[\.\)\:\-]|प्र\.?\s*\d+[\.\)\:\-])\s+/i;
+  const extractStartNum = (t) => {
+    const m = t.match(/^(?:(?:Q(?:uestion)?\s*[\.\-]?\s*|प्रश्न\s*|प्र\.?\s*)(\d+)|(\d+))[\.\)\:\-]/i);
+    return m ? parseInt(m[1] || m[2], 10) || 0 : 0;
+  };
 
-  lines.forEach((line) => {
-    const trimmed = line.trim();
+  // Look ahead from line index to see if a numbered line inside Exp actually begins a new MCQ with A..D options
+  const lookAheadHasOptionsForNewQ = (startIdx) => {
+    const chunk = [];
+    for (let j = startIdx; j < Math.min(lines.length, startIdx + 14); j++) {
+      const lt = lines[j].trim();
+      if (j > startIdx && explicitQStartRegex.test(lt)) break;
+      if (lt) chunk.push(lt);
+      if (cbtFindOrderedOptionMarkers(chunk.join("\n"))) return true;
+      if (j > startIdx && ansLineRegex.test(lt)) break;
+    }
+    return false;
+  };
+
+  const resetBlockFlags = (firstLine) => {
+    blockHasAns = ansLineRegex.test(firstLine) || inlineAnsRegex.test(firstLine);
+    blockInExp = false;
+    blockQNum = extractStartNum(firstLine);
+  };
+
+  for (let li = 0; li < lines.length; li++) {
+    const trimmed = lines[li].trim();
     if (!trimmed) {
       if (currentBlock.length) currentBlock.push("");
-      return;
+      lastLineBlank = true;
+      continue;
     }
+
+    let shouldSplit = false;
     if (qStartRegex.test(trimmed) && currentBlock.length > 0) {
+      const isExplicit = explicitQStartRegex.test(trimmed);
+      const blockComplete = blockHasAns || Boolean(cbtFindOrderedOptionMarkers(currentBlock.join("\n")));
+
+      if (!blockComplete) {
+        // Statement lines (1. ..., 2. ...) inside a question stem NEVER split the block!
+        // Only an explicit "Q2." / "प्रश्न 2." after a blank line can break an incomplete block.
+        shouldSplit = isExplicit && lastLineBlank;
+      } else if (isExplicit) {
+        shouldSplit = true;
+      } else if (!blockInExp) {
+        shouldSplit = true;
+      } else {
+        // Inside multi-line Exp: numbered bullets (1. ..., 2. ...) stay inside Exp
+        // unless lookahead confirms a real new question with A..D options!
+        const nextNum = extractStartNum(trimmed);
+        if (lookAheadHasOptionsForNewQ(li)) {
+          shouldSplit = true;
+        } else if (lastLineBlank && blockQNum > 0 && nextNum === blockQNum + 1) {
+          shouldSplit = lookAheadHasOptionsForNewQ(li);
+        }
+      }
+    }
+
+    if (shouldSplit) {
       blocks.push(currentBlock.join("\n"));
       currentBlock = [trimmed];
+      resetBlockFlags(trimmed);
     } else {
+      if (currentBlock.length === 0) resetBlockFlags(trimmed);
       currentBlock.push(trimmed);
+      if (ansLineRegex.test(trimmed) || inlineAnsRegex.test(trimmed)) {
+        blockHasAns = true;
+        if (ansLineRegex.test(trimmed) && !inlineExpRegex.test(trimmed)) blockInExp = false;
+      }
+      if (expLineRegex.test(trimmed) || inlineExpRegex.test(trimmed)) {
+        blockInExp = true;
+      }
     }
-  });
+    lastLineBlank = false;
+  }
   if (currentBlock.length) blocks.push(currentBlock.join("\n"));
-
-  const ansLineRegex = /^(?:[✅✓✔👉*•\-]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*(?:Option|Ans(?:wer)?))?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(?:\s|$|[\.\,\-\:])/i;
-  const expLineRegex = /^(?:[💡📝*•\-]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|Note|व्याख्या|हल|विवरण)\s*[:\-\.]\s*(.+)/i;
-  const inlineAnsRegex = /(?:\s+)(?:[✅✓✔👉]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(.*)$/i;
-  const inlineExpRegex = /(?:\s+)(?:[💡]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|व्याख्या|हल)\s*[:\-\.]\s*(.+)$/i;
 
   const valid = [];
   const errors = [];
@@ -1482,7 +1557,7 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
 
       const expMatch = t.match(expLineRegex);
       if (expMatch) {
-        expParts.push(expMatch[1].trim());
+        if (expMatch[1] && expMatch[1].trim()) expParts.push(expMatch[1].trim());
         inExpBlock = true;
         return;
       }
@@ -1541,7 +1616,7 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
       return;
     }
 
-    const explanation = expParts.join(" ").trim();
+    const explanation = expParts.join("\n").trim();
     const qObj = {
       id: uid("q"),
       text: qTextRaw,
