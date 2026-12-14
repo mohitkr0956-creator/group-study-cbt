@@ -289,7 +289,6 @@ function cbtRouteKey(r) {
     case "pyqExam": return `pyqExam:${r.pyqId}`;
     case "blitz": return "blitz";
     case "revQuiz": return "revQuiz";
-    case "tbDirect": return `tbDirect:${r.pyqId}`;
     case "uvViewer": return `uvViewer:${r.source}:${r.pyqId || r.quizId || r.subId || "vault"}:${r.mode}`;
     case "overlay": return `overlay:${r.name}`;
     default: return JSON.stringify(r);
@@ -354,7 +353,7 @@ function cbtRestoreRevQuizFromReload() {
 
 const CBT_NAV_STACK_SESS_KEY = "cbt_nav_stack_v2";
 let cbtSkipNextModalNavRecord = false;
-let cbtDirectOverlayNeedsRearm = null; // null | { kind: 'tb', pyqId } | { kind: 'uv', src }
+let cbtDirectOverlayNeedsRearm = null; // null | { kind: 'uv', src }
 
 function cbtPersistNavStack() {
   if (!currentUser || !Array.isArray(cbtNavStack) || !cbtNavStack.length) return;
@@ -400,10 +399,6 @@ function cbtGetDefaultParentRoute(route) {
     case "pyqExam": return { type: "tab", tab: "history" };
     case "blitz": return { type: "tab", tab: "stats" };
     case "revQuiz": return { type: "tab", tab: "stats" };
-    case "tbDirect":
-      return route.backType === "full"
-        ? { type: "pyqFull", examFilter: route.backKey || "all" }
-        : { type: "pyqSubject", subject: route.backKey || "Polity" };
     case "uvViewer":
       if (route.source === "pyq" && route.pyqId) return { type: "pyqReview", pyqId: route.pyqId, sectionFilter: route.sectionFilter || "all" };
       if (route.source === "personal" && route.quizId) return { type: "personalReview", quizId: route.quizId };
@@ -447,7 +442,7 @@ function cbtGetPersistedSessionRoute() {
 }
 
 function cbtSnapshotCurrentEntry() {
-  if (window.history.state && (window.history.state.cbtUvDirect || window.history.state.cbtTbDirect)) return;
+  if (window.history.state && window.history.state.cbtUvDirect) return;
   const cur = cbtNavStack[cbtNavIdx];
   if (!cur || cur.type === "overlay") return;
   cur.scrollY = cbtGetScrollY();
@@ -515,17 +510,6 @@ function cbtGetActiveExamRoute() {
 function cbtGetCurrentRenderedRoute() {
   const activeExam = cbtGetActiveExamRoute();
   if (activeExam) return activeExam;
-
-  if (typeof cbtTbActive !== "undefined" && cbtTbActive && typeof cbtTbState !== "undefined" && cbtTbState && cbtTbState.pyqId) {
-    return {
-      type: "tbDirect",
-      pyqId: cbtTbState.pyqId,
-      backType: cbtTbState.backType || "chapter",
-      backKey: cbtTbState.backKey || "",
-      idx: cbtTbState.idx || 0,
-      localPicks: { ...(cbtTbState.localPicks || {}) }
-    };
-  }
 
   if (typeof cbtUvActive !== "undefined" && cbtUvActive && typeof cbtUvState !== "undefined" && cbtUvState && !cbtUvState.finished) {
     const u = cbtUvState;
@@ -622,6 +606,18 @@ function cbtGetCurrentRenderedRoute() {
   return tabObj;
 }
 
+function cbtUiBackOr(fallbackFn) {
+  if (typeof haptic === "function") haptic(8);
+  if (cbtNavIdx > 0 && Array.isArray(cbtNavStack) && cbtNavStack[cbtNavIdx - 1] && cbtNavStack[cbtNavIdx - 1].type !== "overlay") {
+    try {
+      window.history.back();
+      return;
+    } catch (_) {}
+  }
+  if (typeof fallbackFn === "function") fallbackFn();
+}
+window.cbtUiBackOr = cbtUiBackOr;
+
 function cbtResetNavRoot(route) {
   const rootRoute = { ...(route || { type: "tab", tab: "create" }), scrollY: 0 };
   const oldIdx = cbtNavIdx;
@@ -633,20 +629,16 @@ function cbtResetNavRoot(route) {
   cbtExamNeedsRearm = false;
   if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
 
+  // P1-6 Fix: If a history.go(-oldIdx) is already in flight, update target root without cancelling it!
+  if (cbtPendingRootReplace) {
+    cbtPendingRootReplace = rootRoute;
+    cbtPersistNavStack();
+    return;
+  }
+
   if (oldIdx > 0) {
     cbtPendingRootReplace = rootRoute;
-    try {
-      window.history.go(-oldIdx);
-      setTimeout(() => {
-        if (cbtPendingRootReplace === rootRoute) {
-          const queued = cbtPendingForwardAfterRoot;
-          cbtPendingRootReplace = null;
-          cbtPendingForwardAfterRoot = null;
-          try { window.history.replaceState({ cbtNav: true, idx: 0, route: rootRoute }, "", cbtBaseUrl()); } catch (_) {}
-          if (queued) cbtNavRecord(queued);
-        }
-      }, 180);
-    } catch (_) { cbtPendingRootReplace = null; }
+    try { window.history.go(-oldIdx); } catch (_) { cbtPendingRootReplace = null; }
   } else {
     cbtPendingRootReplace = null;
     try {
@@ -726,7 +718,7 @@ function cbtRestoreParentStackForDirectOverlay(fallbackParentRoute) {
   cbtExamNeedsRearm = false;
   if (cbtPendingOverlayTimer) { clearTimeout(cbtPendingOverlayTimer); cbtPendingOverlayTimer = null; }
 
-  // Restore in-memory parent nav stack WITHOUT touching window.history (keeps existing cbtTbDirect / cbtUvDirect intact!)
+  // Restore in-memory parent nav stack WITHOUT touching window.history (keeps existing cbtUvDirect intact!)
   if (saved && Array.isArray(saved.stack) && saved.stack.length) {
     cbtNavStack = saved.stack.map((x) => ({ ...x }));
     cbtNavIdx = Math.max(0, Math.min(Number(saved.idx) || 0, cbtNavStack.length - 1));
@@ -873,17 +865,6 @@ function cbtCleanAllModesForRestore(keepExamChrome = false) {
   cbtHideOverlaysSilent();
 }
 
-function cbtGoBackOr(fallbackFn) {
-  if (cbtNavIdx > 0 && cbtNavStack[cbtNavIdx - 1] && cbtNavStack[cbtNavIdx - 1].type !== "overlay") {
-    try {
-      window.history.back();
-      return;
-    } catch (_) {}
-  }
-  if (typeof fallbackFn === "function") fallbackFn();
-}
-window.cbtGoBackOr = cbtGoBackOr;
-
 function cbtSetNavActiveTab(tab) {
   activeTab = tab;
   document.querySelectorAll(".nav-item").forEach((b) => {
@@ -901,7 +882,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
   let asyncPromise = null;
 
   const isFullScreenTarget = Boolean(
-    cbtIsExamRoute(route) || route.type === "tbDirect" || route.type === "uvViewer"
+    cbtIsExamRoute(route) || route.type === "uvViewer"
   );
   try {
     cbtCleanAllModesForRestore(isFullScreenTarget);
@@ -922,7 +903,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
               typeof loadPyqIndex === "function" ? loadPyqIndex(true).catch(() => {}) : Promise.resolve(),
               typeof loadPersonalQuizzes === "function" ? loadPersonalQuizzes(true).catch(() => {}) : Promise.resolve()
             ]).then(() => {
-              if (activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive) && !(typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) && !(typeof cbtUvActive !== "undefined" && cbtUvActive) && !(typeof cbtTbActive !== "undefined" && cbtTbActive)) {
+              if (activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive) && !(typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) && !(typeof cbtUvActive !== "undefined" && cbtUvActive)) {
                 const prevY = cbtGetScrollY();
                 renderHistoryTab();
                 if (prevY > 0) cbtRestoreScroll(prevY);
@@ -1040,26 +1021,6 @@ function cbtRestoreRouteFast(route, opts = {}) {
         break;
       }
 
-      case "tbDirect": {
-        asyncPromise = (async () => {
-          if (typeof cbtOpenPyqDirectPractice === "function" && route.pyqId) {
-            const hadIdx = typeof cbtHydratePyqIndexFromSession === "function" && cbtHydratePyqIndexFromSession();
-            await cbtOpenPyqDirectPractice(route.pyqId, {
-              idx: route.idx || 0,
-              localPicks: route.localPicks || {},
-              forceFresh: !hadIdx && forceFresh,
-              fromRefresh: true
-            });
-            if (hadIdx && forceFresh && typeof loadPyqIndex === "function") loadPyqIndex(true).catch(() => {});
-          } else {
-            setExamChrome(false);
-            cbtSetNavActiveTab("history");
-            renderHistoryTab();
-          }
-        })();
-        break;
-      }
-
       case "uvViewer": {
         asyncPromise = (async () => {
           const restoreIdx = Math.max(0, Number(route.idx) || 0);
@@ -1079,14 +1040,13 @@ function cbtRestoreRouteFast(route, opts = {}) {
 
           if (route.source === "pyq" && route.pyqId && typeof openPyqReviewViewer === "function") {
             const hadIdx = typeof cbtHydratePyqIndexFromSession === "function" && cbtHydratePyqIndexFromSession();
-            const cachedAtt = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts ? pyqIndexCache.attempts[route.pyqId] : null;
-            const needFullAtt = !cachedAtt || Boolean(cachedAtt._summaryOnly);
+            const isSlimPyq = Boolean(typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts && pyqIndexCache.attempts[route.pyqId] && pyqIndexCache.attempts[route.pyqId]._slim);
+            const needFullIdx = !hadIdx || isSlimPyq;
             await Promise.all([
-              !hadIdx && typeof loadPyqIndex === "function" ? loadPyqIndex(forceFresh) : Promise.resolve(),
-              hadIdx && needFullAtt && typeof fetchSinglePyqAttempt === "function" ? fetchSinglePyqAttempt(route.pyqId) : Promise.resolve(),
+              needFullIdx && typeof loadPyqIndex === "function" ? loadPyqIndex(forceFresh || isSlimPyq) : Promise.resolve(),
               typeof fetchPyqQuestions === "function" ? fetchPyqQuestions(route.pyqId, forceFresh) : Promise.resolve()
             ]);
-            if (hadIdx && forceFresh && typeof loadPyqIndex === "function") loadPyqIndex(true).catch(() => {});
+            if (!needFullIdx && forceFresh && typeof loadPyqIndex === "function") loadPyqIndex(true).catch(() => {});
             pyqViewActive = true;
             pyqReviewId = route.pyqId;
             if (route.sectionFilter) pyqReviewSectionFilter = route.sectionFilter;
@@ -1131,6 +1091,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
               renderHistoryTab();
             }
           } else if (route.source === "vault" && typeof openVaultQuickViewer === "function") {
+            cbtSetNavActiveTab("stats");
             if (typeof ensureStatsDataLoaded === "function") {
               await ensureStatsDataLoaded(forceFresh, true);
             } else if (typeof renderStatsTab === "function") {
@@ -1141,7 +1102,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
             if (route.vaultFilter) vaultFilter = route.vaultFilter;
             if (route.vaultSubjectFilter) vaultSubjectFilter = route.vaultSubjectFilter;
             window.__cbtUvFromRefresh = true;
-            try { openVaultQuickViewer(restoreMode); } finally { window.__cbtUvFromRefresh = false; }
+            try { await openVaultQuickViewer(restoreMode); } finally { window.__cbtUvFromRefresh = false; }
             applyUvStateAfterOpen();
           } else {
             setExamChrome(false);
@@ -1277,7 +1238,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
           if (forceFresh && typeof loadPyqIndex === "function") {
             const uidSnap = currentUser.id;
             loadPyqIndex(true).then(() => {
-              if (!currentUser || currentUser.id !== uidSnap || !pyqViewActive || pyqCurrentSubject || pyqReviewId || pyqActiveMeta || (typeof cbtTbActive !== "undefined" && cbtTbActive)) return;
+              if (!currentUser || currentUser.id !== uidSnap || !pyqViewActive || pyqCurrentSubject || pyqReviewId || pyqActiveMeta) return;
               const y = cbtGetScrollY();
               renderPyqFullMocksList();
               cbtRestoreScroll(y);
@@ -1301,7 +1262,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
             const uidSnap = currentUser.id;
             const subSnap = route.subject;
             loadPyqIndex(true).then(() => {
-              if (!currentUser || currentUser.id !== uidSnap || !pyqViewActive || pyqCurrentSubject !== subSnap || pyqReviewId || pyqActiveMeta || (typeof cbtTbActive !== "undefined" && cbtTbActive)) return;
+              if (!currentUser || currentUser.id !== uidSnap || !pyqViewActive || pyqCurrentSubject !== subSnap || pyqReviewId || pyqActiveMeta) return;
               const y = cbtGetScrollY();
               renderPyqSubjectChapterList();
               cbtRestoreScroll(y);
@@ -1322,13 +1283,11 @@ function cbtRestoreRouteFast(route, opts = {}) {
         cbtSetNavActiveTab("history");
         asyncPromise = (async () => {
           const hydrated = forceFresh && typeof cbtHydratePyqIndexFromSession === "function" ? cbtHydratePyqIndexFromSession() : false;
-          const needIdx = !hydrated && (forceFresh || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
-          const cachedAtt = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts ? pyqIndexCache.attempts[route.pyqId] : null;
-          const needFullAtt = hydrated && (!cachedAtt || Boolean(cachedAtt._summaryOnly));
+          const isSlimPyq = Boolean(typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts && pyqIndexCache.attempts[route.pyqId] && pyqIndexCache.attempts[route.pyqId]._slim);
+          const needIdx = isSlimPyq || (!hydrated && (forceFresh || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id));
           const needBank = forceFresh || typeof pyqBankCache === "undefined" || !pyqBankCache[route.pyqId];
           await Promise.all([
-            needIdx && typeof loadPyqIndex === "function" ? loadPyqIndex(forceFresh) : Promise.resolve(),
-            needFullAtt && typeof fetchSinglePyqAttempt === "function" ? fetchSinglePyqAttempt(route.pyqId) : Promise.resolve(),
+            needIdx && typeof loadPyqIndex === "function" ? loadPyqIndex(forceFresh || isSlimPyq) : Promise.resolve(),
             needBank && typeof fetchPyqQuestions === "function" ? fetchPyqQuestions(route.pyqId, forceFresh) : Promise.resolve()
           ]);
           if (typeof renderPyqReviewScreen === "function") {
@@ -1405,7 +1364,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
     if (asyncPromise && typeof asyncPromise.then === "function") {
       return asyncPromise
         .then(() => {
-          if (!cbtIsExamRoute(route) && route.type !== "tbDirect" && route.type !== "uvViewer") {
+          if (!cbtIsExamRoute(route) && route.type !== "uvViewer") {
             cbtRestoreScroll(targetScrollY);
           }
         })
@@ -1414,7 +1373,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
           cbtIsRestoring = false;
         });
     } else {
-      if (!cbtIsExamRoute(route) && route.type !== "tbDirect" && route.type !== "uvViewer") {
+      if (!cbtIsExamRoute(route) && route.type !== "uvViewer") {
         cbtRestoreScroll(targetScrollY);
       }
       cbtIsRestoring = false;
@@ -1450,14 +1409,15 @@ function cbtConfirmExitExamFromBack() {
   cbtSyncBodyModalLock();
   cbtExamBackConfirmOpen = false;
   cbtExamNeedsRearm = false;
-  // P1-4 Fix: Credit solved cards/questions to daily streak when exiting Revision Quiz / Flashcards via Back
-  if (typeof revQuizActive !== "undefined" && revQuizActive && (typeof revQuizFinished === "undefined" || !revQuizFinished)) {
-    if (typeof revQuizStreakCredited !== "undefined" && !revQuizStreakCredited) {
-      const solved = typeof revQuizAnswers === "object" && revQuizAnswers ? Object.keys(revQuizAnswers).length : 0;
+  // P1-4 Fix: Credit solved Leitner Revision / Flashcard streak & flush cloud sync on early Back exit!
+  if (typeof revQuizActive !== "undefined" && revQuizActive) {
+    const isHistPrac = Boolean(typeof revQuizMeta !== "undefined" && revQuizMeta && revQuizMeta.backToSubId);
+    if (!isHistPrac && typeof revQuizStreakCredited !== "undefined" && !revQuizStreakCredited && typeof revQuizAnswers !== "undefined") {
+      const solved = Object.keys(revQuizAnswers || {}).length;
       if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
         recordDailyPracticeProgress(solved);
+        revQuizStreakCredited = true;
       }
-      revQuizStreakCredited = true;
     }
     try { sessionStorage.removeItem("cbt_rev_reload_v1"); } catch (_) {}
     if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
@@ -1611,7 +1571,7 @@ function cbtBindAllNavWrappers() {
       const v2Route = cbtGetPersistedSessionRoute();
       // Restore ANY page on Refresh while keeping browser's user-activated Back stack 100% intact!
       if (v2Route && v2Route.type && v2Route.type !== "overlay") {
-        const isDirectOverlay = v2Route.type === "tbDirect" || v2Route.type === "uvViewer";
+        const isDirectOverlay = v2Route.type === "uvViewer";
         if (isDirectOverlay) {
           cbtRestoreParentStackForDirectOverlay(cbtGetDefaultParentRoute(v2Route));
         } else {
@@ -1667,7 +1627,7 @@ function initRealBackHistoryRouter() {
     }
     if (typeof cbtSaveBlitzReloadSnap === "function") cbtSaveBlitzReloadSnap();
     if (typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
-    if (typeof cbtSaveBulkAuditSession === "function") cbtSaveBulkAuditSession();
+    if (typeof cbtSavePyqAuditSessionSnap === "function") cbtSavePyqAuditSessionSnap();
     cbtSaveRevQuizReloadSnap();
     cbtSnapshotCurrentEntry();
     cbtPersistNavStack();
@@ -1689,9 +1649,7 @@ function initRealBackHistoryRouter() {
       const info = cbtDirectOverlayNeedsRearm;
       cbtDirectOverlayNeedsRearm = null;
       try {
-        if (info.kind === "tb" && typeof cbtTbActive !== "undefined" && cbtTbActive && !(window.history.state && window.history.state.cbtTbDirect)) {
-          window.history.pushState({ cbtTbDirect: true, pyqId: info.pyqId }, "", `#tb_${info.pyqId}`);
-        } else if (info.kind === "uv" && typeof cbtUvActive !== "undefined" && cbtUvActive && !(window.history.state && window.history.state.cbtUvDirect)) {
+        if (info.kind === "uv" && typeof cbtUvActive !== "undefined" && cbtUvActive && !(window.history.state && window.history.state.cbtUvDirect)) {
           window.history.pushState({ cbtUvDirect: true, src: info.src }, "", `#uv_${Date.now()}`);
         }
       } catch (_) {}
@@ -1799,12 +1757,14 @@ function initRealBackHistoryRouter() {
       return;
     }
 
+    // P1-4 Fix: Hardware Back protection for Leitner Revision Quiz & Flashcards!
     if (typeof revQuizActive !== "undefined" && revQuizActive && (typeof revQuizFinished === "undefined" || !revQuizFinished)) {
-      const isFlash = typeof revFlashMode !== "undefined" && revFlashMode;
+      const solvedCnt = typeof revQuizAnswers !== "undefined" && revQuizAnswers ? Object.keys(revQuizAnswers).length : 0;
+      const modeName = typeof revFlashMode !== "undefined" && revFlashMode ? "Flashcards" : "Revision Practice";
       cbtShowExamBackConfirmModal(
-        isFlash
-          ? "Exit Flashcards early? Your completed cards will stay saved in your daily streak & Leitner Box."
-          : "Exit Revision Quiz early? Your solved answers will stay saved in your daily streak & Leitner Box."
+        solvedCnt > 0
+          ? `Exit ${modeName}? Your <b>${solvedCnt} solved</b> questions & daily streak will be saved.`
+          : `Exit ${modeName} and return to My Stats?`
       );
       return;
     }
@@ -1857,10 +1817,9 @@ function cbtCanAutoRefreshView() {
   if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
   if (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) return false;
   if (typeof cbtUvActive !== "undefined" && cbtUvActive) return false;
-  if (typeof cbtTbActive !== "undefined" && cbtTbActive) return false;
 
   const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
-  if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqAudit", "pyqExam", "blitz", "revQuiz", "tbDirect", "uvViewer"].includes(cur.type)) {
+  if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqAudit", "pyqExam", "blitz", "revQuiz", "uvViewer"].includes(cur.type)) {
     return false;
   }
 
@@ -2261,8 +2220,8 @@ function cbtSaveExamShieldNow(flushCloud = false) {
             title: getTestDisplayTitle(sub),
             authorId: examAuthorId,
             qIndex: examQIndex || 0,
+            authorIndices: { ...(examAuthorIndices || {}) },
             screenMode: examScreenMode === "summary" ? "summary" : "runner",
-            examAuthorIndices: { ...(examAuthorIndices || {}) },
             answers: att.answers || {},
             visited: att.visited || {},
             marked: att.marked || {},
@@ -2639,19 +2598,16 @@ function cbtBindExamShieldWrappers() {
             Object.entries(matched.qTimes || {}).forEach(([k, v]) => {
               if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v;
             });
-            if (matched.examAuthorIndices && typeof matched.examAuthorIndices === "object") {
-              examAuthorIndices = { ...matched.examAuthorIndices, ...examAuthorIndices };
+            if (matched.authorIndices && typeof matched.authorIndices === "object") {
+              examAuthorIndices = { ...examAuthorIndices, ...matched.authorIndices };
             }
-            let modeRestored = false;
-            if (matched.screenMode === "summary" && examScreenMode !== "summary") {
-              examScreenMode = "summary";
-              modeRestored = true;
-            }
+            const wantSummary = matched.screenMode === "summary" && examScreenMode !== "summary";
+            if (wantSummary) examScreenMode = "summary";
             if (mergedNew) {
               scheduleAttemptCloudSave(subId);
               renderExamScreen();
               showToast("⚡ Synced all answers from local backup!", "success");
-            } else if (modeRestored) {
+            } else if (wantSummary) {
               renderExamScreen();
             }
           }
