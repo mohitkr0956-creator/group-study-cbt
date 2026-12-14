@@ -13,10 +13,7 @@
    HELPERS (PAID CHECK + HONEST WEB GROUNDING CHECK)
 ========================================================= */
 function cbtP2IsPaidMode() {
-  return Boolean(
-    (typeof cbtIsPaidAiMode === "function" && cbtIsPaidAiMode()) ||
-    (typeof cbtIsPaidAiTier === "function" && cbtIsPaidAiTier())
-  );
+  return false;
 }
 
 function cbtP2IsWebGrounded(resObj) {
@@ -31,8 +28,8 @@ function cbtP2IsWebGrounded(resObj) {
 
 function cbtP2GetPaceMs(apiKeys, isLiteTask = false) {
   const kLen = Array.isArray(apiKeys) ? apiKeys.length : 1;
-  if (isLiteTask) return kLen === 1 ? 700 : 350;
-  return kLen === 1 ? 1200 : 600;
+  if (isLiteTask) return kLen === 1 ? 900 : 450;
+  return kLen === 1 ? 1500 : 800;
 }
 
 /* =========================================================
@@ -100,7 +97,7 @@ ${langRule}
 TRUE BLIND AUDIT RULES:
 1. Solve EVERY question independently using verified NCERT, Standard GK, and official Indian exam facts.
 2. READ EVERY WORD carefully — especially negative words ("नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "सिवाय"), exact years, units, and qualifiers.
-3. Think step-by-step inside "analysis" (18–32 words) BEFORE choosing "status", "correct", and "confidence" (0–100).
+3. Think step-by-step inside "analysis" (12–20 words) BEFORE choosing "status", "correct", and "confidence" (0–100).
 4. CHOOSE STATUS ACCURATELY:
    - "ok": Question is valid and one option in A/B/C/D is clearly correct. Set "correct" to your verified answer and give an honest "confidence" score (0–100). If you are unsure, set confidence < 75 so Pass 2 double-checks it.
    - "bad_question": Question text itself is incomplete, garbled/printing-error, or factually broken. Explain in "whyWrong".
@@ -110,7 +107,7 @@ TRUE BLIND AUDIT RULES:
 5. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Write formulas in clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
 6. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "Write crisp 2–3 bullet Exam Notes (35–48 words) in explanation without citing option letters."}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"analysis":"18-32 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":92,"whyWrong":"","explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
+[{"idx":0,"analysis":"12-20 word concise proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":92,"whyWrong":"","explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
   return { sysPrompt };
 };
@@ -251,8 +248,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
     const adaptiveBatches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      mode === "exp_only" ? 9000 : 7200,
-      mode === "exp_only" ? 20 : 15
+      mode === "exp_only" ? 7500 : 5000,
+      mode === "exp_only" ? 16 : 10
     );
     const concurrency = Math.min(apiKeys.length, 2);
 
@@ -282,7 +279,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
               maxOutputTokens: 32768,
-              timeoutMs: 50000
+              timeoutMs: 65000
             }
           );
           lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -338,7 +335,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
             thinkingLevel: "LOW",
             thinkingBudget: 1024,
             maxOutputTokens: 32768,
-            timeoutMs: 55000
+            timeoutMs: 75000
           }
         );
 
@@ -397,7 +394,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       updateLiveBanner();
       await new Promise((r) => setTimeout(r, 1500));
 
-      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
+      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 4500, 5);
       let judgedCount = 0;
 
       await cbtRunParallelBatches({
@@ -426,7 +423,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
                 thinkingLevel: "MEDIUM",
                 thinkingBudget: 2500,
                 maxOutputTokens: 32768,
-                timeoutMs: 65000
+                timeoutMs: 80000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
@@ -606,8 +603,8 @@ window.runPyqBulkAuditScan = async function () {
     const batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      mode === "exp_only" ? 9000 : 7200,
-      mode === "exp_only" ? 20 : 15
+      mode === "exp_only" ? 7500 : 5000,
+      mode === "exp_only" ? 16 : 10
     );
 
     if (mode === "exp_only") {
@@ -636,7 +633,7 @@ window.runPyqBulkAuditScan = async function () {
               thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
               maxOutputTokens: 32768,
-              timeoutMs: 50000
+              timeoutMs: 65000
             }
           );
           st.usedModel = resObj.usedModel || st.usedModel;
@@ -703,7 +700,7 @@ window.runPyqBulkAuditScan = async function () {
             thinkingLevel: "LOW",
             thinkingBudget: 1024,
             maxOutputTokens: 32768,
-            timeoutMs: 55000
+            timeoutMs: 75000
           }
         );
 
@@ -774,7 +771,7 @@ window.runPyqBulkAuditScan = async function () {
       updateBanner();
       await new Promise((r) => setTimeout(r, 1500));
 
-      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 5500, 6);
+      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 4500, 5);
       let judgedSoFar = 0;
 
       await cbtRunParallelBatches({
@@ -803,7 +800,7 @@ window.runPyqBulkAuditScan = async function () {
                 thinkingLevel: "MEDIUM",
                 thinkingBudget: 2500,
                 maxOutputTokens: 32768,
-                timeoutMs: 65000
+                timeoutMs: 80000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
@@ -927,6 +924,7 @@ window.resumePendingBulkPass1 = async function () {
   }
 
   if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+  if (typeof aiModelCooldown !== "undefined") aiModelCooldown = {};
   const workQueue = st.pendingPass1Work.slice();
   st.pendingPass1Work = [];
   st.lastError = "";
@@ -939,8 +937,8 @@ window.resumePendingBulkPass1 = async function () {
     const batches = cbtBuildAdaptiveBatches(
       workQueue,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      mode === "exp_only" ? 9000 : 7200,
-      mode === "exp_only" ? 20 : 15
+      mode === "exp_only" ? 7500 : 5000,
+      mode === "exp_only" ? 16 : 10
     );
 
     if (mode === "exp_only") {
@@ -958,7 +956,7 @@ window.resumePendingBulkPass1 = async function () {
             thinkingLevel: "MINIMAL",
             thinkingBudget: 1024,
             maxOutputTokens: 32768,
-            timeoutMs: 50000
+            timeoutMs: 65000
           });
           st.usedModel = resObj.usedModel || st.usedModel;
           const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1006,7 +1004,7 @@ window.resumePendingBulkPass1 = async function () {
           thinkingLevel: "LOW",
           thinkingBudget: 1024,
           maxOutputTokens: 32768,
-          timeoutMs: 55000
+          timeoutMs: 75000
         });
         st.usedModel = resObj.usedModel || st.usedModel;
         const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1097,6 +1095,7 @@ window.retryPendingBulkPass2 = async function () {
   }
 
   if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+  if (typeof aiModelCooldown !== "undefined") aiModelCooldown = {};
   const queue = st.pendingPass2Suspects.slice();
   st.pendingPass2Suspects = [];
   st.lastError = "";
@@ -1104,7 +1103,7 @@ window.retryPendingBulkPass2 = async function () {
 
   setLoading(true, `⚖️ Retrying Pass 2 Judge (${queue.length} Qs)...`);
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 4500, 5);
     const existingUids = new Set(st.mismatches.map((x) => x.uid));
     let sawWeb = false;
 
@@ -1123,7 +1122,7 @@ window.retryPendingBulkPass2 = async function () {
             thinkingLevel: "MEDIUM",
             thinkingBudget: 2500,
             maxOutputTokens: 32768,
-            timeoutMs: 65000
+            timeoutMs: 80000
           });
           st.usedModel = jRes.usedModel || st.usedModel;
           if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
@@ -1226,7 +1225,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       thinkingLevel: "HIGH",
       thinkingBudget: 4096,
       maxOutputTokens: 16384,
-      timeoutMs: 55000
+      timeoutMs: 75000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -1317,7 +1316,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       thinkingLevel: "HIGH",
       thinkingBudget: 4096,
       maxOutputTokens: 16384,
-      timeoutMs: 55000
+      timeoutMs: 75000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -1674,7 +1673,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   try {
     const lang = pyqStudio.expLang || "Hindi";
     const modelPref = pyqStudio.expModelPref || "smart";
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 4500, 5);
 
     await cbtRunParallelBatches({
       batches: judgeBatches,
@@ -1690,7 +1689,7 @@ window.reverifyStudioFlaggedOnly = async function () {
           thinkingLevel: "MEDIUM",
           thinkingBudget: 2500,
           maxOutputTokens: 32768,
-          timeoutMs: 65000
+          timeoutMs: 80000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
@@ -1778,7 +1777,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   let sawWeb = false;
 
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 4500, 5);
     await cbtRunParallelBatches({
       batches: judgeBatches,
       concurrency: 1,
@@ -1793,7 +1792,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           thinkingLevel: "MEDIUM",
           thinkingBudget: 2500,
           maxOutputTokens: 32768,
-          timeoutMs: 65000
+          timeoutMs: 80000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
