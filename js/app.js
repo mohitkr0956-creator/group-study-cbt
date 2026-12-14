@@ -569,24 +569,32 @@ async function bootApp() {
             return;
           }
         }
-        await loadCoreData();
+        try {
+          await loadCoreData();
+        } catch (netErr) {
+          console.warn("Cold start load failed (offline/weak network):", netErr);
+        }
         const matched = db.users.find((u) => u.id === fbUser.uid);
         if (matched) {
           currentUser = matched;
           await enterAppScreen(false);
           return;
         }
-        // P1-8 Fix: If offline or empty member list returned, NEVER force sign-out! Show retry notice instead.
+        // P1-8a Fix: Never force sign-out on offline cold-start when members list couldn't load!
         if (!navigator.onLine || db.users.length === 0) {
           document.getElementById("login-screen").classList.remove("active");
           document.getElementById("app-screen").classList.add("active");
-          document.getElementById("main-view").innerHTML = `
-            <div class="card anim-in" style="text-align:center;padding:24px;margin-top:20px;">
-              <h3>📡 Offline / Weak Network</h3>
-              <p class="muted" style="margin:8px 0 14px;">Your session is safe. Connect to the internet and tap Retry.</p>
-              <button type="button" class="btn btn-primary" onclick="window.location.reload()">🔄 Retry Connection</button>
-            </div>`;
-          showToast("Offline — reconnect and tap Retry.", "warn");
+          const mv = document.getElementById("main-view");
+          if (mv) {
+            mv.innerHTML = `
+              <div class="card anim-in" style="text-align:center;padding:24px;margin-top:20px;">
+                <div style="font-size:32px;margin-bottom:8px;">📡</div>
+                <h3 style="margin-bottom:6px;">No Internet Connection</h3>
+                <p class="muted" style="font-size:13px;margin-bottom:14px;">Your login session is safe. Turn on internet and tap Retry.</p>
+                <button type="button" class="btn btn-primary btn-full" onclick="location.reload()">🔄 Retry Connection</button>
+              </div>`;
+          }
+          showToast("Offline — your session is safe. Tap Retry when online.", "warn");
           return;
         }
         localStorage.removeItem("cbt_has_session");
@@ -714,7 +722,7 @@ async function enterAppScreen(fromCache = false) {
     const pendingV2 = typeof cbtGetPersistedSessionRoute === "function" ? cbtGetPersistedSessionRoute() : null;
     const isFullScreenRestore = Boolean(
       pendingV2 &&
-      (cbtIsExamRoute(pendingV2) || pendingV2.type === "tbDirect" || pendingV2.type === "uvViewer")
+      (cbtIsExamRoute(pendingV2) || pendingV2.type === "uvViewer")
     );
     if (isFullScreenRestore) setExamChrome(true);
 
@@ -757,8 +765,7 @@ async function enterAppScreen(fromCache = false) {
           (typeof pyqViewActive !== "undefined" && pyqViewActive) ||
           (typeof pqActiveQuiz !== "undefined" && Boolean(pqActiveQuiz)) ||
           (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) ||
-          (typeof cbtUvActive !== "undefined" && cbtUvActive) ||
-          (typeof cbtTbActive !== "undefined" && cbtTbActive);
+          (typeof cbtUvActive !== "undefined" && cbtUvActive);
         const curStackTop = typeof cbtNavStack !== "undefined" && cbtNavStack && cbtNavStack[cbtNavIdx];
         const isPersonalSub = Boolean(curStackTop && (curStackTop.type === "personalHistory" || curStackTop.type === "personalReview")) || (typeof pqReviewQuizId !== "undefined" && Boolean(pqReviewQuizId));
         if (getCoreSig() !== oldSig && !builderSubjectId && !examSubjectId && !historySubjectId && !isPersonalSub && !isRevOn && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
@@ -919,8 +926,7 @@ async function switchTab(tab) {
       (typeof pyqViewActive !== "undefined" && pyqViewActive) ||
       (typeof pqActiveQuiz !== "undefined" && Boolean(pqActiveQuiz)) ||
       (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) ||
-      (typeof cbtUvActive !== "undefined" && cbtUvActive) ||
-      (typeof cbtTbActive !== "undefined" && cbtTbActive);
+      (typeof cbtUvActive !== "undefined" && cbtUvActive);
     if (activeTab === tab && !builderSubjectId && !examSubjectId && !historySubjectId && !historyFolder && !isRevOn && getCoreSig() !== oldSig && !["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
       if (tab === "create") renderCreateTab();
       if (tab === "live") renderLiveTab();
@@ -1611,37 +1617,42 @@ function renderBuilderView() {
     ${qListHtml}
   `;
 
-  const builderDraftKey = `cbt_builder_draft_v1_${currentUser.id}_${sub.id}`;
-  const clearBuilderFormDraft = () => {
-    try { sessionStorage.removeItem(builderDraftKey); } catch (_) {}
+  const bDraftKey = currentUser ? `cbt_builder_draft_${currentUser.id}_${sub.id}` : "";
+  const clearBuilderDraft = () => {
+    if (!bDraftKey) return;
+    try { sessionStorage.removeItem(bDraftKey); } catch (_) {}
   };
 
-  if (!editingQuestionId && !isLocked) {
+  if (bDraftKey && !editingQuestionId) {
     try {
-      const savedDraft = JSON.parse(sessionStorage.getItem(builderDraftKey) || "null");
-      if (savedDraft && typeof savedDraft === "object") {
-        [["q-text", savedDraft.text], ["opt-A", savedDraft.A], ["opt-B", savedDraft.B], ["opt-C", savedDraft.C], ["opt-D", savedDraft.D], ["q-correct", savedDraft.correct], ["q-topic", savedDraft.topic], ["q-exp", savedDraft.exp]].forEach(([id, val]) => {
-          const el = document.getElementById(id);
-          if (el && val) el.value = val;
-        });
+      const rawD = sessionStorage.getItem(bDraftKey);
+      if (rawD) {
+        const dObj = JSON.parse(rawD);
+        if (dObj && typeof dObj === "object") {
+          const mapD = { "q-text": dObj.text, "opt-A": dObj.A, "opt-B": dObj.B, "opt-C": dObj.C, "opt-D": dObj.D, "q-correct": dObj.correct, "q-topic": dObj.topic, "q-exp": dObj.exp };
+          Object.entries(mapD).forEach(([id, v]) => {
+            const el = document.getElementById(id);
+            if (el && v !== undefined && v !== null && String(v).length > 0) el.value = v;
+          });
+        }
       }
     } catch (_) {}
   }
 
-  let builderDraftTimer = null;
-  const saveBuilderFormDraft = () => {
-    if (editingQuestionId || isLocked) return;
-    if (builderDraftTimer) clearTimeout(builderDraftTimer);
-    builderDraftTimer = setTimeout(() => {
-      builderDraftTimer = null;
+  let bDraftTimer = null;
+  const saveBuilderDraftSoon = () => {
+    if (!bDraftKey || editingQuestionId) return;
+    if (bDraftTimer) clearTimeout(bDraftTimer);
+    bDraftTimer = setTimeout(() => {
+      bDraftTimer = null;
       const g = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
       const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp") };
-      const hasAny = Boolean(payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim());
+      const hasAny = payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim();
       try {
-        if (hasAny) sessionStorage.setItem(builderDraftKey, JSON.stringify(payload));
-        else sessionStorage.removeItem(builderDraftKey);
+        if (hasAny) sessionStorage.setItem(bDraftKey, JSON.stringify(payload));
+        else sessionStorage.removeItem(bDraftKey);
       } catch (_) {}
-    }, 300);
+    }, 280);
   };
 
   ["q-text", "opt-A", "opt-B", "opt-C", "opt-D", "q-exp"].forEach((id) => {
@@ -1652,12 +1663,12 @@ function renderBuilderView() {
       el.style.height = el.scrollHeight + "px";
     };
     grow();
-    el.addEventListener("input", () => { grow(); saveBuilderFormDraft(); });
+    el.addEventListener("input", () => { grow(); saveBuilderDraftSoon(); });
   });
   ["q-correct", "q-topic"].forEach((id) => {
     const el = document.getElementById(id);
-    if (el) el.addEventListener("input", saveBuilderFormDraft);
-    if (el) el.addEventListener("change", saveBuilderFormDraft);
+    if (el) el.addEventListener("input", saveBuilderDraftSoon);
+    if (el) el.addEventListener("change", saveBuilderDraftSoon);
   });
 
   const qForm = document.getElementById("q-form");
@@ -1693,7 +1704,7 @@ function renderBuilderView() {
       setLoading(true, "Saving...");
       try {
         await saveMySetToCloud(sub.id);
-        clearBuilderFormDraft();
+        clearBuilderDraft();
         haptic(12);
         showToast(isEdit ? "Question updated!" : `Question #${mySet.questions.length} saved!`, "success");
         renderBuilderView();
@@ -2923,7 +2934,7 @@ function renderHistoryLeaderboard(canView = true) {
   const single = isSingleTest(sub);
   const ownerId = getTestOwnerId(sub);
 
-  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="cbtGoBackOr(() => openHistoryFolder('${escJs(folderKey)}'))">&larr; Back </button>`;
+  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="cbtUiBackOr(() => openHistoryFolder('${escJs(folderKey)}'))">&larr; Back </button>`;
 
   if (!canView) {
     const isAdminHostLive = single && currentUser.role === "admin" && currentUser.id === ownerId && sub.allowAdminAttempt === false;
@@ -3355,7 +3366,7 @@ function renderHistoryReview() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button type="button" class="btn btn-sm btn-outline" onclick="cbtGoBackOr(() => openHistorySubject('${escJs(sub.id)}'))">&larr; Back</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
       ${!single && historyAuthorFilter !== "all" ? `<button type="button" class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
