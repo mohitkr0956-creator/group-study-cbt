@@ -1,10 +1,16 @@
-const CACHE_NAME = "gapshap-cbt-v2";
+const CACHE_NAME = "gapshap-cbt-v3";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./css/style.css",
   "./js/firebase-config.js",
   "./js/app.js",
+  "./js/ai-engine.js",
+  "./js/premium.js",
+  "./js/pyq.js",
+  "./js/core-patch.js",
+  "./js/phase2-patch.js",
+  "./js/extras.js",
   "./manifest.json",
   "./icon.svg"
 ];
@@ -28,7 +34,7 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const url = new URL(e.request.url);
 
-  // 1. Firebase SDK scripts -> Phone cache se turant load honge
+  // 1. Firebase SDK scripts (versioned immutable CDN) -> Cache-First for instant boot
   if (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/")) {
     e.respondWith(
       caches.match(e.request).then((cached) => {
@@ -45,21 +51,19 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // 2. App files (HTML/CSS/JS) -> Pehle cache se instant open, peeche silent update
+  // 2. App files (HTML/CSS/JS) -> Network-First so new updates apply immediately (zero mixed-JS bug),
+  //    with automatic cache fallback when offline!
   if (url.origin === self.location.origin) {
     e.respondWith(
-      caches.match(e.request).then((cached) => {
-        const netFetch = fetch(e.request)
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((c) => c.put(e.request, copy));
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || netFetch;
-      })
+      fetch(e.request)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(e.request, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(e.request))
     );
   }
 });
