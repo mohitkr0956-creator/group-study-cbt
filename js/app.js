@@ -88,6 +88,7 @@ let activeQuestionId = null;
 let activeQMonoStart = 0;
 let activeQWallStart = 0;
 let activeQBaseSec = 0;
+let activeQRemMs = {};
 let examScreenMode = "runner"; // 'runner' | 'summary' | 'list' | 'filtered'
 let filteredMode = null;       // 'unattempted' | 'marked'
 let filteredQueue = [];
@@ -2021,6 +2022,11 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     haptic(15);
     examSubjectId = subId;
     examAuthorIndices = {};
+    activeQuestionId = null;
+    activeQMonoStart = 0;
+    activeQWallStart = 0;
+    activeQBaseSec = 0;
+    activeQRemMs = {};
     const matchedSet = restoreAuthorId ? sets.find((x) => x.user.id === restoreAuthorId) : null;
     examAuthorId = matchedSet ? matchedSet.user.id : sets[0].user.id;
     const maxIdx = (matchedSet || sets[0]).set.questions.length - 1;
@@ -2040,25 +2046,28 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
   }
 }
 
-function flushLiveQTime(subId, attemptRef = null) {
+function flushLiveQTime(subId, attemptRef = null, isLeaving = false) {
   if (!currentUser || !subId || !activeQuestionId) return;
   const att = attemptRef || getAttempt(subId, currentUser.id);
   if (!att || att.submittedAt) return;
   if (!att.qTimes) att.qTimes = {};
   if (activeQMonoStart > 0) {
     const sub = db.subjects.find((s) => s.id === subId);
-    const maxCap = Math.max(60, ((sub && sub.timeMin) || 60) * 60);
-    const monoD = Math.max(0, Math.floor((performance.now() - activeQMonoStart) / 1000));
+    const maxCapMs = Math.max(60, ((sub && sub.timeMin) || 60) * 60) * 1000;
+    const monoMs = Math.max(0, performance.now() - activeQMonoStart);
     const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-    const wallD = activeQWallStart > 0 ? Math.max(0, Math.floor((nowW - activeQWallStart) / 1000)) : 0;
-    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
-    const nextVal = activeQBaseSec + delta;
+    const rawWallMs = activeQWallStart > 0 ? Math.max(0, nowW - activeQWallStart) : 0;
+    const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+    const elapsedMs = Math.min(maxCapMs, Math.max(monoMs, wallMs));
+    const nextVal = activeQBaseSec + Math.floor(elapsedMs / 1000);
     if (nextVal > (att.qTimes[activeQuestionId] || 0)) {
       att.qTimes[activeQuestionId] = nextVal;
     }
-    activeQBaseSec = att.qTimes[activeQuestionId] || 0;
-    activeQMonoStart = performance.now();
-    activeQWallStart = nowW;
+    if (isLeaving) {
+      activeQRemMs[activeQuestionId] = elapsedMs % 1000;
+      activeQMonoStart = 0;
+      activeQWallStart = 0;
+    }
   }
 }
 
@@ -2080,30 +2089,36 @@ function startExamTimerLoop(sub) {
       return;
     }
     if (el) {
-      el.textContent = formatClock(left);
+      const nextClk = formatClock(left);
+      if (el.textContent !== nextClk) el.textContent = nextClk;
       el.classList.toggle("low", left <= 60);
     }
     if (activeQuestionId && (examScreenMode === "runner" || examScreenMode === "filtered")) {
       if (!attempt.qTimes) attempt.qTimes = {};
       const prevVal = attempt.qTimes[activeQuestionId] || 0;
       if (activeQMonoStart <= 0) {
+        const rem = activeQRemMs[activeQuestionId] || 0;
         activeQBaseSec = prevVal;
-        activeQMonoStart = performance.now();
-        activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+        activeQMonoStart = performance.now() - rem;
+        activeQWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
       }
-      const monoD = Math.max(0, Math.floor((performance.now() - activeQMonoStart) / 1000));
+      const maxCapMs = Math.max(60, (sub.timeMin || 60) * 60) * 1000;
+      const monoMs = Math.max(0, performance.now() - activeQMonoStart);
       const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-      const wallD = activeQWallStart > 0 ? Math.max(0, Math.floor((nowW - activeQWallStart) / 1000)) : 0;
-      const maxCap = Math.max(60, (sub.timeMin || 60) * 60);
-      const curSpent = activeQBaseSec + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+      const rawWallMs = activeQWallStart > 0 ? Math.max(0, nowW - activeQWallStart) : 0;
+      const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+      const curSpent = activeQBaseSec + Math.floor(Math.min(maxCapMs, Math.max(monoMs, wallMs)) / 1000);
       if (curSpent > prevVal) {
         attempt.qTimes[activeQuestionId] = curSpent;
         if (curSpent % 5 === 0) scheduleAttemptCloudSave(sub.id);
       }
       const qEl = document.getElementById("live-q-timer");
-      if (qEl) qEl.textContent = `⏱ ${formatClock(attempt.qTimes[activeQuestionId] || 0)}`;
+      if (qEl) {
+        const qClk = `⏱ ${formatClock(attempt.qTimes[activeQuestionId] || 0)}`;
+        if (qEl.textContent !== qClk) qEl.textContent = qClk;
+      }
     }
-  }, 1000);
+  }, 250);
 }
 
 function getQStatusClass(attempt, qId) {
@@ -2156,7 +2171,7 @@ function renderExamScreen() {
 
   if (examScreenMode === "summary") {
     if (activeQuestionId) {
-      flushLiveQTime(examSubjectId, attempt);
+      flushLiveQTime(examSubjectId, attempt, true);
       scheduleAttemptCloudSave(examSubjectId);
     }
     activeQuestionId = null;
@@ -2167,7 +2182,7 @@ function renderExamScreen() {
   }
   if (examScreenMode === "list") {
     if (activeQuestionId) {
-      flushLiveQTime(examSubjectId, attempt);
+      flushLiveQTime(examSubjectId, attempt, true);
       scheduleAttemptCloudSave(examSubjectId);
     }
     activeQuestionId = null;
@@ -2203,19 +2218,21 @@ function renderExamScreen() {
 
   if (!attempt.qTimes) attempt.qTimes = {};
   if (activeQuestionId && activeQuestionId !== activeQ.id) {
-    flushLiveQTime(examSubjectId, attempt);
+    flushLiveQTime(examSubjectId, attempt, true);
     scheduleAttemptCloudSave(examSubjectId);
+    const rem = activeQRemMs[activeQ.id] || 0;
     activeQuestionId = activeQ.id;
     activeQBaseSec = attempt.qTimes[activeQ.id] || 0;
-    activeQMonoStart = performance.now();
-    activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    activeQMonoStart = performance.now() - rem;
+    activeQWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
   } else if (!activeQuestionId || activeQMonoStart <= 0) {
+    const rem = activeQRemMs[activeQ.id] || 0;
     activeQuestionId = activeQ.id;
     activeQBaseSec = attempt.qTimes[activeQ.id] || 0;
-    activeQMonoStart = performance.now();
-    activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    activeQMonoStart = performance.now() - rem;
+    activeQWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
   } else {
-    flushLiveQTime(examSubjectId, attempt);
+    flushLiveQTime(examSubjectId, attempt, false);
   }
   const qSpentSec = attempt.qTimes[activeQ.id] || 0;
 
@@ -2709,7 +2726,7 @@ async function finalizeSubjectExam(subId, isAuto) {
 
   const sub = db.subjects.find((s) => s.id === subId);
   const attempt = getAttempt(subId, currentUser.id);
-  if (sub && attempt && !attempt.submittedAt) flushLiveQTime(subId, attempt);
+  if (sub && attempt && !attempt.submittedAt) flushLiveQTime(subId, attempt, true);
   activeQuestionId = null;
   activeQMonoStart = 0;
   activeQWallStart = 0;
