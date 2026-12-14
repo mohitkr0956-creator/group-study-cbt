@@ -1519,36 +1519,6 @@ function cbtExBindHooks() {
     window.savePyqToCloud = wrappedSavePyq;
   }
 
-  // Route AI Paid Mode preference to Firebase Cloud Sync (clean localStorage!)
-  if (typeof window.cbtIsPaidAiMode === "function" && !window.cbtIsPaidAiMode.__cbtCloudSynced) {
-    window.cbtIsPaidAiMode = function () {
-      return Boolean(typeof cbtCloudSyncGet === "function" && currentUser && (cbtCloudSyncGet() || {}).paidAiMode);
-    };
-    window.cbtIsPaidAiMode.__cbtCloudSynced = true;
-  }
-  if (typeof window.cbtSetPaidAiMode === "function" && !window.cbtSetPaidAiMode.__cbtCloudSynced) {
-    const origSetPaid = window.cbtSetPaidAiMode;
-    window.cbtSetPaidAiMode = function (enabled) {
-      const on = Boolean(enabled);
-      if (typeof cbtCloudSyncSave === "function" && currentUser) {
-        cbtCloudSyncSave({ paidAiMode: on }, true);
-      }
-      if (typeof origSetPaid === "function") {
-        // Reset model caches cleanly without polluting localStorage
-        try {
-          if (typeof aiLiveModelsCache !== "undefined") aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-          if (typeof aiLiveModelsByKey !== "undefined") aiLiveModelsByKey = {};
-          if (typeof aiKeyModelSupport !== "undefined") aiKeyModelSupport = {};
-          if (typeof aiLastGoodMainModel !== "undefined") aiLastGoodMainModel = "";
-          if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
-          if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
-          if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
-        } catch (_) {}
-      }
-    };
-    window.cbtSetPaidAiMode.__cbtCloudSynced = true;
-  }
-
   // Scorecard button hooks
   if (typeof window.renderHistoryReview === "function" && !window.renderHistoryReview.__cbtExWrapped) {
     const orig = window.renderHistoryReview;
