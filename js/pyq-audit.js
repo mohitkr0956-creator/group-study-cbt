@@ -15,12 +15,14 @@ function renderAdminGoogleSourcesHtml(sources) {
   if (!Array.isArray(sources) || !sources.length) return "";
   const links = sources
     .slice(0, 4)
+    .filter((s) => s && /^https?:\/\//i.test(String(s.uri || "").trim()))
     .map((s) => {
       const safeTitle = esc(String(s.title || "Source").slice(0, 32));
-      const safeUri = esc(String(s.uri || ""));
+      const safeUri = esc(String(s.uri || "").trim());
       return `<a href="${safeUri}" target="_blank" rel="noopener noreferrer" class="q-meta-pill" style="text-decoration:none;background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe;font-size:10.5px;padding:3px 8px;">🌐 ${safeTitle} ↗</a>`;
     })
     .join("");
+  if (!links) return "";
   return `<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px;"><span class="muted" style="font-size:10.5px;font-weight:700;">Google Proof:</span>${links}</div>`;
 }
 
@@ -1001,7 +1003,7 @@ function openAuditEditQuestionModal(uidVal) {
      </div>
      <div class="btn-row">
        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
-       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveAuditEditQuestionModal('${uidVal}')">✓ Update & Mark Ready</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveAuditEditQuestionModal('${escJs(uidVal)}')">✓ Update & Mark Ready</button>
      </div>`
   );
 }
@@ -1449,26 +1451,26 @@ function renderPyqBulkAuditScreen() {
               ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Short Line (Option ${mm.customExpForOpt}):</b> ${esc(mm.customExp)}</div>` : ""}
               ${renderAdminGoogleSourcesHtml(mm.sources)}
               <div class="btn-row" style="margin-top:8px;align-items:center;">
-                <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleAuditQWithGoogle('${mm.uid}')">🌐 Google Verify</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleAuditQWithGoogle('${escJs(mm.uid)}')">🌐 Google Verify</button>
                 ${
                   !isFault && mm.aiCorrect
-                    ? `<button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${mm.uid}', 'ai')">
+                    ? `<button type="button" class="btn btn-sm ${mm.chosenAction === "ai" ? "btn-success" : "btn-outline"}" style="flex:1;" onclick="setAuditMismatchAction('${escJs(mm.uid)}', 'ai')">
                          ${mm.chosenAction === "ai" ? "✓ " : ""}Use AI (${mm.aiCorrect})
                        </button>`
                     : ""
                 }
-                <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${mm.uid}', 'keep')">
+                <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${escJs(mm.uid)}', 'keep')">
                   ${isKeep ? "✓ " : ""}Keep (${mm.oldCorrect})
                 </button>
-                <button type="button" class="btn btn-sm btn-outline" onclick="openAuditEditQuestionModal('${mm.uid}')">✏️ Edit Q</button>
+                <button type="button" class="btn btn-sm btn-outline" onclick="openAuditEditQuestionModal('${escJs(mm.uid)}')">✏️ Edit Q</button>
                 ${
                   isKeep || ["A", "B", "C", "D"].includes(mm.chosenAction)
-                    ? `<button type="button" class="btn btn-sm btn-primary" onclick="rewriteAuditExpForChosenOption('${mm.uid}')">✨ Opt ${targetOpt} Exp</button>`
+                    ? `<button type="button" class="btn btn-sm btn-primary" onclick="rewriteAuditExpForChosenOption('${escJs(mm.uid)}')">✨ Opt ${targetOpt} Exp</button>`
                     : ""
                 }
                 ${
                   isFault
-                    ? `<button type="button" class="btn btn-sm ${isDelete ? "btn-warn" : "btn-danger-outline"}" onclick="markAuditQuestionDeleted('${mm.uid}')">${isDelete ? "↩ Undo Del" : "🗑️ Del Q"}</button>`
+                    ? `<button type="button" class="btn btn-sm ${isDelete ? "btn-warn" : "btn-danger-outline"}" onclick="markAuditQuestionDeleted('${escJs(mm.uid)}')">${isDelete ? "↩ Undo Del" : "🗑️ Del Q"}</button>`
                     : `<select style="width:auto;padding:6px 8px;font-size:12px;border-radius:10px;" onchange="setAuditMismatchAction('${mm.uid}', this.value)">
                          <option value="ai" ${mm.chosenAction === "ai" ? "selected" : ""}>Fix: ${mm.aiCorrect}</option>
                          ${["A", "B", "C", "D"]
