@@ -456,7 +456,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
   const sub = db.subjects.find((s) => s.id === subId);
   const attempt = getAttempt(subId, currentUser.id);
   if (sub && attempt && !attempt.submittedAt && typeof flushLiveQTime === "function") {
-    flushLiveQTime(subId, attempt);
+    flushLiveQTime(subId, attempt, true);
   }
   activeQuestionId = null;
   if (typeof activeQMonoStart !== "undefined") activeQMonoStart = 0;
