@@ -4,8 +4,6 @@
 ========================================================= */
 
 let statsLoadedForUid = null;
-let statsSyncingPyqCount = 0;
-let statsPyqBanksPromise = null;
 let statsScopeFilter = "all";     // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
 let vaultSourceFilter = "all";    // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
 let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | 'NTPC' | ...
@@ -335,23 +333,24 @@ async function saveBulkQuestions() {
    - Strictly excludes Personal Self-Quiz
    - Integrated Interactive Leitner Box (Box 1-4) + Zero Extra Writes
 ========================================================= */
-async function cbtFetchMissingPyqBanksPooled(pyqIds, concurrency = 6) {
-  if (!Array.isArray(pyqIds) || !pyqIds.length || typeof fetchPyqQuestions !== "function") return;
+let statsPyqBanksPending = 0;
+let statsPyqBanksPromise = null;
+
+async function cbtLoadPyqBanksLimited(ids, concurrency = 6) {
+  const queue = Array.from(new Set(ids || []));
+  if (!queue.length || typeof fetchPyqQuestions !== "function") return;
   let cursor = 0;
-  const workerCount = Math.min(concurrency, pyqIds.length);
-  const workers = [];
-  for (let w = 0; w < workerCount; w++) {
-    workers.push((async () => {
-      while (cursor < pyqIds.length) {
-        const pid = pyqIds[cursor++];
-        try { await fetchPyqQuestions(pid, false); } catch (_) {}
-      }
-    })());
-  }
+  const workerCount = Math.min(concurrency, queue.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < queue.length) {
+      const pid = queue[cursor++];
+      await fetchPyqQuestions(pid, false).catch(() => []);
+    }
+  });
   await Promise.all(workers);
 }
 
-function getMissingAttemptedPyqBankIds() {
+function cbtGetMissingAttemptedPyqBankIds() {
   if (typeof pyqIndexCache === "undefined" || !pyqIndexCache || !pyqIndexCache.attempts) return [];
   const attemptedPyqIds = Object.values(pyqIndexCache.attempts)
     .filter((a) => a && a.pyqId && a.lastAttempt && a.lastAttempt.result)
@@ -361,17 +360,16 @@ function getMissingAttemptedPyqBankIds() {
   );
 }
 
-// Pure headless data loader (used by Vault Viewer refresh too — ZERO DOM flash & ZERO duplicate fetches!)
-async function ensureStatsDataLoaded(forceReload = false, waitForPyqBanks = false) {
-  if (!currentUser) return false;
+// P1-6 & P1-11: Pure data loader (zero DOM flash when called from Vault uvViewer refresh!)
+async function ensureStatsDataLoaded(forceReload = false, awaitMissingBanks = false) {
+  if (!currentUser) return { fetchedPrimary: false };
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
-  const hasSummaryOnly = typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts && Object.values(pyqIndexCache.attempts).some((a) => a && a._summaryOnly);
   const needGroupLoad = forceReload || statsLoadedForUid !== currentUser.id;
   const needPyqIndexLoad =
     typeof loadPyqIndex === "function" &&
-    (forceReload || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id || hasSummaryOnly);
+    (forceReload || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id || Boolean(pyqIndexCache._hasSlimAttempts));
   const needCloudSync =
     typeof cbtCloudSyncLoad === "function" &&
     (forceReload || typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
@@ -405,7 +403,7 @@ async function ensureStatsDataLoaded(forceReload = false, waitForPyqBanks = fals
   }
 
   if (needPyqIndexLoad) {
-    tasks.push(loadPyqIndex(forceReload || hasSummaryOnly));
+    tasks.push(loadPyqIndex(forceReload));
     fetchedPrimary = true;
   }
   if (needCloudSync) {
@@ -416,13 +414,19 @@ async function ensureStatsDataLoaded(forceReload = false, waitForPyqBanks = fals
   if (tasks.length) await Promise.all(tasks);
   statsLoadedForUid = currentUser.id;
 
-  if (waitForPyqBanks) {
-    const missing = getMissingAttemptedPyqBankIds();
+  if (awaitMissingBanks) {
+    const missing = cbtGetMissingAttemptedPyqBankIds();
     if (missing.length) {
-      await cbtFetchMissingPyqBanksPooled(missing, 6);
+      statsPyqBanksPending = missing.length;
+      const p = cbtLoadPyqBanksLimited(missing, 6).finally(() => {
+        if (statsPyqBanksPromise === p) statsPyqBanksPromise = null;
+        statsPyqBanksPending = cbtGetMissingAttemptedPyqBankIds().length;
+      });
+      statsPyqBanksPromise = p;
+      await p;
     }
   }
-  return fetchedPrimary;
+  return { fetchedPrimary };
 }
 
 async function renderStatsTab(forceReload = false) {
@@ -440,6 +444,7 @@ async function renderStatsTab(forceReload = false) {
       (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.uid === currentUser.id));
 
   if (hasWarmCache) {
+    statsPyqBanksPending = cbtGetMissingAttemptedPyqBankIds().length;
     renderStatsDashboard();
   }
 
@@ -453,7 +458,8 @@ async function renderStatsTab(forceReload = false) {
 
   let fetchedPrimary = false;
   try {
-    fetchedPrimary = await ensureStatsDataLoaded(forceReload, false);
+    const res = await ensureStatsDataLoaded(forceReload, false);
+    fetchedPrimary = Boolean(res && res.fetchedPrimary);
   } catch (err) {
     console.error(err);
     if (forceReload) showToast("Network error while syncing stats.", "warn");
@@ -461,10 +467,10 @@ async function renderStatsTab(forceReload = false) {
     if (forceReload) setLoading(false);
   }
 
-  const missingPyqBanks = getMissingAttemptedPyqBankIds();
-  statsSyncingPyqCount = missingPyqBanks.length;
+  const missingPyqBanks = cbtGetMissingAttemptedPyqBankIds();
+  statsPyqBanksPending = missingPyqBanks.length;
 
-  if (canSilentlyRefreshStats() && (!hasWarmCache || fetchedPrimary || forceReload || missingPyqBanks.length > 0)) {
+  if (canSilentlyRefreshStats() && (!hasWarmCache || fetchedPrimary || forceReload)) {
     const prevScrollY = hasWarmCache ? (window.scrollY || 0) : 0;
     renderStatsDashboard();
     if (prevScrollY > 0) {
@@ -472,15 +478,14 @@ async function renderStatsTab(forceReload = false) {
     }
   }
 
-  // Concurrency-capped (6) background PYQ bank sync with live Vault pill update (P1-11)
   if (missingPyqBanks.length) {
     const uidSnap = currentUser.id;
-    const syncJob = cbtFetchMissingPyqBanksPooled(missingPyqBanks, 6).finally(() => {
-      if (statsPyqBanksPromise === syncJob) statsPyqBanksPromise = null;
-      statsSyncingPyqCount = 0;
+    const p = cbtLoadPyqBanksLimited(missingPyqBanks, 6).finally(() => {
+      if (statsPyqBanksPromise === p) statsPyqBanksPromise = null;
+      statsPyqBanksPending = cbtGetMissingAttemptedPyqBankIds().length;
     });
-    statsPyqBanksPromise = syncJob;
-    syncJob.then(() => {
+    statsPyqBanksPromise = p;
+    p.then(() => {
       if (!currentUser || currentUser.id !== uidSnap || !canSilentlyRefreshStats()) return;
       const savedY = window.scrollY || 0;
       renderStatsDashboard();
@@ -829,11 +834,18 @@ function getVaultFilterLabel() {
   return "Mistakes + ★";
 }
 
-async function openVaultQuickViewer(mode = "practice") {
-  if (statsPyqBanksPromise) {
-    setLoading(true, "Syncing PYQ chapters...");
-    try { await statsPyqBanksPromise; } finally { setLoading(false); }
+async function cbtWaitForPendingVaultBanks() {
+  if (!statsPyqBanksPromise) return;
+  setLoading(true, "Loading remaining chapters...");
+  try {
+    await statsPyqBanksPromise;
+  } finally {
+    setLoading(false);
   }
+}
+
+async function openVaultQuickViewer(mode = "practice") {
+  await cbtWaitForPendingVaultBanks();
   const bundle = getFilteredVaultBundle();
   const list = bundle.filteredVault;
   if (!list.length) {
@@ -967,7 +979,9 @@ function buildStatsVaultInnerHtml(data) {
   return `
     <div id="vault-section-anchor" class="section-title">
       <span>Mistake Notebook & ★ Star Vault</span>
-      <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${statsSyncingPyqCount > 0 ? `⏳ Syncing ${statsSyncingPyqCount} ch...` : `${totalVaultCount} Qs Ready`}</span>
+      <span class="cat-mini-pill" style="background:${statsPyqBanksPending > 0 ? "#fef3c7" : "var(--primary-soft)"};color:${statsPyqBanksPending > 0 ? "#b45309" : "var(--primary)"};">
+        ${statsPyqBanksPending > 0 ? `⏳ Syncing ${statsPyqBanksPending} ch...` : `${totalVaultCount} Qs Ready`}
+      </span>
     </div>
 
     <div class="card vault-ctrl-card">
@@ -1010,19 +1024,19 @@ function buildStatsVaultInnerHtml(data) {
       ${activeBoxBannerHtml}
 
       <div class="vault-launch-panel">
-        <button type="button" class="btn btn-success btn-full" ${totalVaultCount || statsSyncingPyqCount ? "" : "disabled"} onclick="openVaultQuickViewer('practice')">
-          ${statsSyncingPyqCount > 0 && !totalVaultCount ? `⏳ Syncing ${statsSyncingPyqCount} Chapters...` : `🎯 Practice ${esc(getVaultFilterLabel())} (${totalVaultCount} Qs)`}
+        <button type="button" class="btn btn-success btn-full" ${(totalVaultCount || statsPyqBanksPending > 0) ? "" : "disabled"} onclick="openVaultQuickViewer('practice')">
+          ${statsPyqBanksPending > 0 && !totalVaultCount ? `⏳ Loading ${statsPyqBanksPending} chapters...` : `🎯 Practice ${esc(getVaultFilterLabel())} (${totalVaultCount} Qs)`}
         </button>
         <div class="vault-action-row" style="margin-top:7px;padding-top:0;border-top:none;">
-          <button type="button" class="btn btn-sm btn-primary" ${totalVaultCount || statsSyncingPyqCount ? "" : "disabled"} onclick="openVaultQuickViewer('solution')">
+          <button type="button" class="btn btn-sm btn-primary" ${(totalVaultCount || statsPyqBanksPending > 0) ? "" : "disabled"} onclick="openVaultQuickViewer('solution')">
             👁 View Solutions (${totalVaultCount})
           </button>
-          <button type="button" class="btn btn-sm btn-purple" ${totalVaultCount || statsSyncingPyqCount ? "" : "disabled"} onclick="startVaultFlashcards()">
+          <button type="button" class="btn btn-sm btn-purple" ${(totalVaultCount || statsPyqBanksPending > 0) ? "" : "disabled"} onclick="startVaultFlashcards()">
             ⚡ Flashcards (${Math.min(totalVaultCount, 30)})
           </button>
         </div>
         <div class="uv-panel-hint" style="margin-top:7px;">
-          ${statsSyncingPyqCount > 0 ? "Syncing your attempted PYQ chapters in background — tap anytime to launch." : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : "No questions in this filter — try another filter above."}
+          ${statsPyqBanksPending > 0 ? `Syncing ${statsPyqBanksPending} attempted chapters in background — tap anytime to load immediately.` : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : "No questions in this filter — try another filter above."}
         </div>
       </div>
     </div>`;
@@ -1271,10 +1285,7 @@ function renderStatsDashboard() {
    3. MINI REVISION & HISTORY RE-ATTEMPT PRACTICE QUIZ
 ========================================================= */
 async function startRevisionQuiz() {
-  if (statsPyqBanksPromise) {
-    setLoading(true, "Syncing PYQ chapters...");
-    try { await statsPyqBanksPromise; } finally { setLoading(false); }
-  }
+  await cbtWaitForPendingVaultBanks();
   const data = collectMyVaultAndStats();
   const lMap = cbtLeitnerLoadMap();
   const isSkippedMode = vaultFilter === "skipped";
@@ -1483,29 +1494,27 @@ function cbtFlashNextCard() {
 }
 
 function exitRevisionQuiz() {
-  if (!revQuizStreakCredited) {
-    const solved = Object.keys(revQuizAnswers || {}).length;
+  const isHistPrac = Boolean(revQuizMeta && revQuizMeta.backToSubId);
+  if (!isHistPrac && !revQuizStreakCredited && revQuizAnswers) {
+    const solved = Object.keys(revQuizAnswers).length;
     if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
       recordDailyPracticeProgress(solved);
+      revQuizStreakCredited = true;
     }
-    revQuizStreakCredited = true;
   }
-  try { sessionStorage.removeItem("cbt_rev_reload_v1"); } catch (_) {}
   revQuizActive = false;
   revFlashMode = false;
   revFlashFlipped = false;
+  try { sessionStorage.removeItem("cbt_rev_reload_v1"); } catch (_) {}
   if (typeof setExamChrome === "function") setExamChrome(false);
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
 
-  if (revQuizMeta && revQuizMeta.backToSubId) {
-    openHistorySubject(revQuizMeta.backToSubId);
-    return;
-  }
-
+  // P1-4 Fix: Pop revQuiz from cbtNavStack & browser history cleanly (zero #s1 leak!)
   if (
     typeof cbtNavIdx === "number" &&
     cbtNavIdx > 0 &&
     typeof cbtNavStack !== "undefined" &&
+    Array.isArray(cbtNavStack) &&
     cbtNavStack[cbtNavIdx] &&
     cbtNavStack[cbtNavIdx].type === "revQuiz" &&
     cbtNavStack[cbtNavIdx - 1]
@@ -1522,7 +1531,12 @@ function exitRevisionQuiz() {
       return;
     }
   }
-  renderStatsDashboard();
+
+  if (revQuizMeta && revQuizMeta.backToSubId) {
+    openHistorySubject(revQuizMeta.backToSubId);
+  } else {
+    renderStatsDashboard();
+  }
 }
 
 function finishRevisionQuizNow() {
@@ -1681,10 +1695,7 @@ function pickRevisionOpt(uidKey, opt) {
    - Locked cards par safe practice-only mode (no early unlock)
 ========================================================= */
 async function startVaultFlashcards(retryItems = null) {
-  if (!Array.isArray(retryItems) && statsPyqBanksPromise) {
-    setLoading(true, "Syncing PYQ chapters...");
-    try { await statsPyqBanksPromise; } finally { setLoading(false); }
-  }
+  if (!Array.isArray(retryItems)) await cbtWaitForPendingVaultBanks();
   const lMap = cbtLeitnerLoadMap();
   const isSkippedMode = vaultFilter === "skipped" || vaultFilter === "right";
   let pool = [];
