@@ -113,9 +113,10 @@ window.cbtCleanMathText = function (str) {
     if (inner !== trimmed && /^\d/.test(trimmed)) return full;
     if (/[+\-*/]$/.test(trimmed)) return full;
 
-    const hasMathOp = /[\\^_=<>+*/]/.test(trimmed);
+    const hasMathOp = /[\\^_=<>+*/]/.test(trimmed) || /\S\s*-\s*\S/.test(trimmed);
     const isShortSym = /^[a-zA-Z][a-zA-Z0-9\s.,°()-]{0,16}$/.test(trimmed);
-    if (hasMathOp || isShortSym) {
+    const isSignedNum = /^[+-]?\d+(?:\.\d+)?$/.test(trimmed);
+    if (hasMathOp || isShortSym || isSignedNum) {
       return prefix + cbtConvertLatexChunkSafe(trimmed, true);
     }
     return full;
@@ -450,11 +451,16 @@ if (typeof window.selectPqAnswer === "function") {
 ========================================================= */
 window.finalizeSubjectExam = async function (subId, isAuto) {
   stopAllTimers();
-  activeQuestionId = null;
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
 
   const sub = db.subjects.find((s) => s.id === subId);
   const attempt = getAttempt(subId, currentUser.id);
+  if (sub && attempt && !attempt.submittedAt && typeof flushLiveQTime === "function") {
+    flushLiveQTime(subId, attempt);
+  }
+  activeQuestionId = null;
+  if (typeof activeQMonoStart !== "undefined") activeQMonoStart = 0;
+  if (typeof activeQWallStart !== "undefined") activeQWallStart = 0;
   if (!sub || !attempt || attempt.submittedAt || attempt._submitting) return;
   attempt._submitting = true;
 
@@ -473,7 +479,8 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
       }
     });
     const aMax = round2(aTotal * sub.marksPerQ);
-    const aMarks = round2(aCor * sub.marksPerQ - aWrg * sub.negMark);
+    const aDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(aWrg, sub.negMark) : (Math.abs(sub.negMark - 0.33) < 0.005 ? aWrg / 3 : aWrg * sub.negMark);
+    const aMarks = round2(aCor * sub.marksPerQ - aDeduct);
     byAuthor.push({
       authorId: user.id,
       authorName: user.name,
@@ -493,7 +500,8 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
   });
 
   const maxMarks = round2(totalQ * sub.marksPerQ);
-  const marks = round2(correct * sub.marksPerQ - wrong * sub.negMark);
+  const totalDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(wrong, sub.negMark) : (Math.abs(sub.negMark - 0.33) < 0.005 ? wrong / 3 : wrong * sub.negMark);
+  const marks = round2(correct * sub.marksPerQ - totalDeduct);
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
 
   attempt.submittedAt = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
