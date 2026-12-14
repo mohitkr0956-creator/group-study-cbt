@@ -29,14 +29,11 @@ function cbtExLoadPrefs() {
   try {
     localStorage.removeItem(CBT_PREF_FONT_KEY);
     document.documentElement.style.removeProperty("--cbt-font-scale");
+    const fastTheme = localStorage.getItem("cbt_theme_fast");
+    if (fastTheme === "dark" || fastTheme === "light") cbtExTheme = fastTheme;
   } catch (_) {}
 
-  try {
-    const fast = localStorage.getItem("cbt_theme_fast_v1");
-    if (fast === "dark" || fast === "light") cbtExTheme = fast;
-  } catch (_) {}
-
-  if (typeof cbtCloudSyncGet === "function" && currentUser && typeof cbtCloudSync !== "undefined" && cbtCloudSync.loaded) {
+  if (typeof cbtCloudSyncGet === "function" && currentUser) {
     const cloudTheme = (cbtCloudSyncGet() || {}).theme;
     if (cloudTheme === "dark" || cloudTheme === "light") {
       cbtExTheme = cloudTheme;
@@ -48,7 +45,7 @@ function cbtExLoadPrefs() {
 function cbtExApplyTheme(mode, persist = true) {
   cbtExTheme = mode === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", cbtExTheme);
-  try { localStorage.setItem("cbt_theme_fast_v1", cbtExTheme); } catch (_) {}
+  try { localStorage.setItem("cbt_theme_fast", cbtExTheme); } catch (_) {}
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute("content", cbtExTheme === "dark" ? "#090d16" : "#0b1120");
@@ -1021,7 +1018,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
       (typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
     const needPyqIdx =
       typeof loadPyqIndex === "function" &&
-      (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id);
+      (typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id || Boolean(pyqIndexCache._hasSlimAttempts));
 
     if (needCloudSync || needPyqIdx) {
       setBtnBusy(true);
@@ -1496,6 +1493,21 @@ function cbtRenderBlitzScreen() {
 function cbtExBindHooks() {
   cbtExInjectTopbarControls();
 
+  // P1-8b Fix: Ensure phase2-patch.js savePyqToCloud always refreshes PYQ session cache & RAM meta timestamp!
+  if (typeof window.savePyqToCloud === "function" && !window.savePyqToCloud.__cbtSessWrapped) {
+    const origSavePyq = window.savePyqToCloud;
+    const wrappedSavePyq = async function (metaObj, questionsArr, ...rest) {
+      const res = await origSavePyq.call(this, metaObj, questionsArr, ...rest);
+      if (metaObj && metaObj.id && typeof pyqBankCacheMetaTs !== "undefined") {
+        pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
+      }
+      if (typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
+      return res;
+    };
+    wrappedSavePyq.__cbtSessWrapped = true;
+    window.savePyqToCloud = wrappedSavePyq;
+  }
+
   // Route AI Paid Mode preference to Firebase Cloud Sync (clean localStorage!)
   if (typeof window.cbtIsPaidAiMode === "function" && !window.cbtIsPaidAiMode.__cbtCloudSynced) {
     window.cbtIsPaidAiMode = function () {
@@ -1596,11 +1608,10 @@ function cbtExBindHooks() {
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
     window.stopAllTimers = function (...args) {
-      const wasOverlayExam = cbtBlitzActive || cbtTbActive || cbtUvActive;
+      const wasOverlayExam = cbtBlitzActive || cbtUvActive;
       if (typeof cbtFinishPendingSwipeNow === "function") cbtFinishPendingSwipeNow();
       cbtStopBlitzMode();
-      cbtTbActive = false;
-      if (cbtUvActive) {
+          if (cbtUvActive) {
         cbtUvFlushCloudIfNeeded();
         cbtUvActive = false;
         cbtUvState = null;
@@ -1746,13 +1757,9 @@ function cbtExRenamePaletteButtons() {
 }
 
 /* =========================================================
-   7. DIRECT-TAP QUICK PRACTICE EXPERIENCE (ATTEMPTED PYQ CARDS)
-   - Tap directly on any completed PYQ Chapter / Full Mock card
-   - Top horizontal ROUND numbers: Right = Green, Wrong = Red, Skip = Normal
-   - All 4 options start BLANK -> 1 tap shows Right/Wrong + Short Line
-   - 0% impact on official exam score, attempts, or My Stats
+   7. HORIZONTAL NUMBER-CHIP STRIP HELPERS (USED BY UNIVERSAL VIEWER)
+   (Dead Direct-Tap Quick Practice code cleaned up in P0-6)
 ========================================================= */
-let cbtTbActive = false; // Kept false for legacy guard compatibility
 
 function cbtTbScrollChipIntoView(barEl, smooth = false) {
   if (!barEl) return;
@@ -1833,8 +1840,6 @@ function cbtTbBindDesktopStripScroll(barEl) {
     true
   );
 }
-
-// (Dead cbtTb* Direct-Tap Quick Practice subsystem removed cleanly — Universal Viewer Practice Mode handles 1-by-1 practice)
 
 /* =========================================================
    8. UNIVERSAL NATIVE-FEEL QUESTION SLIDER (ALL 7 EXAM MODES)
@@ -2568,8 +2573,6 @@ function cbtExInitSmartSwipe() {
   mainView.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
 }
 
-// (Removed dead cbtTbDirect popstate listener — Universal Viewer handles its own Back navigation)
-
 /* =========================================================
    9. UNIVERSAL 1-BY-1 QUESTION VIEWER (ULTRA-CLEAN)
    - Exact same clean compact layout as PYQ Subject Direct Practice
@@ -2624,7 +2627,6 @@ function cbtOpenUniversalViewer(opts = {}) {
   }
 
   if (typeof haptic === "function") haptic(12);
-  cbtTbActive = false;
   cbtStopBlitzMode();
 
   cbtUvActive = true;
@@ -3410,21 +3412,6 @@ function cbtFormatExpHtml(rawExp, label = "Exam Notes") {
 
 window.cbtFormatExpHtml = cbtFormatExpHtml;
 
-
-// P1-8b Fix: Ensure savePyqToCloud (even when overridden by phase2-patch.js) ALWAYS syncs PYQ session cache & updatedAt ts
-if (typeof window.savePyqToCloud === "function" && !window.savePyqToCloud.__cbtSessSyncWrapped) {
-  const origSavePyqCloud = window.savePyqToCloud;
-  const wrappedSavePyqCloud = async function (metaObj, questionsArr, ...rest) {
-    const res = await origSavePyqCloud.call(this, metaObj, questionsArr, ...rest);
-    if (metaObj && metaObj.id && typeof pyqBankCacheMetaTs !== "undefined") {
-      pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
-    }
-    if (typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
-    return res;
-  };
-  wrappedSavePyqCloud.__cbtSessSyncWrapped = true;
-  window.savePyqToCloud = wrappedSavePyqCloud;
-}
 
 cbtExLoadPrefs();
 if (document.readyState === "loading") {
