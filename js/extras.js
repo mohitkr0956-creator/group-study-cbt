@@ -674,7 +674,7 @@ function cbtStopBlitzMode() {
 }
 
 function cbtSaveBlitzReloadSnap() {
-  if (!currentUser || !cbtBlitzActive || !cbtBlitzRun || cbtBlitzRun.finished) {
+  if (!currentUser || !cbtBlitzActive || !cbtBlitzRun) {
     try { sessionStorage.removeItem("cbt_blitz_reload_v1"); } catch (_) {}
     return;
   }
@@ -689,6 +689,9 @@ function cbtSaveBlitzReloadSnap() {
         answers: cbtBlitzRun.answers || {},
         startedAt: cbtBlitzRun.startedAt,
         durationSec: cbtBlitzRun.durationSec || 360,
+        finished: Boolean(cbtBlitzRun.finished),
+        result: cbtBlitzRun.result || null,
+        originTab: cbtBlitzRun.originTab || (activeTab === "history" ? "history" : "stats"),
         sourceLabel: cbtBlitzRun.sourceLabel || "Smart Mix"
       })
     );
@@ -709,6 +712,9 @@ function cbtRestoreBlitzFromReload() {
     if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
     if (typeof stopPyqMode === "function") stopPyqMode();
 
+    const originTab = snap.originTab === "history" ? "history" : "stats";
+    if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(originTab);
+
     cbtBlitzActive = true;
     cbtBlitzRun = {
       questions: snap.questions,
@@ -716,10 +722,19 @@ function cbtRestoreBlitzFromReload() {
       answers: { ...(snap.answers || {}) },
       startedAt: snap.startedAt || (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()),
       durationSec: snap.durationSec || 360,
-      finished: false,
-      result: null,
+      finished: Boolean(snap.finished && snap.result),
+      result: snap.finished && snap.result ? snap.result : null,
+      originTab,
       sourceLabel: snap.sourceLabel || "Smart Mix"
     };
+
+    // Finished Blitz Result + Quick Solution Review -> restore cleanly with normal topbar/nav & exact answers!
+    if (cbtBlitzRun.finished && cbtBlitzRun.result) {
+      cbtSaveBlitzReloadSnap();
+      setExamChrome(false);
+      cbtRenderBlitzScreen();
+      return true;
+    }
 
     const nowInit = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
     const elapsed = Math.max(0, Math.floor((nowInit - cbtBlitzRun.startedAt) / 1000));
@@ -1121,6 +1136,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
   if (typeof stopPyqMode === "function") stopPyqMode();
   cbtStopBlitzMode();
 
+  const blitzOriginTab = activeTab === "history" ? "history" : "stats";
   cbtBlitzActive = true;
   cbtBlitzRun = {
     questions: picked,
@@ -1130,12 +1146,13 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     durationSec: 360,
     finished: false,
     result: null,
+    originTab: blitzOriginTab,
     sourceLabel: `Smart Mix (${newCnt} New + ${repCnt} Repeat)`
   };
 
   cbtSaveBlitzReloadSnap();
   if (typeof cbtNavRecord === "function") {
-    cbtNavRecord({ type: "blitz" });
+    cbtNavRecord({ type: "blitz", finished: false, originTab: blitzOriginTab });
   } else {
     try { window.history.pushState({ cbtBlitz: true }, "", "#blitz"); } catch (_) {}
   }
@@ -1228,6 +1245,7 @@ function cbtBlitzToggleStar(qIdx, btnEl = null) {
 }
 
 function cbtExitDailyBlitz(fromBackConfirm = false) {
+  const blitzBackTab = (cbtBlitzRun && cbtBlitzRun.originTab) || (activeTab === "history" ? "history" : "stats");
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   cbtStopBlitzMode();
   if (typeof setExamChrome === "function") setExamChrome(false);
@@ -1236,7 +1254,7 @@ function cbtExitDailyBlitz(fromBackConfirm = false) {
     const targetRoute =
       typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack) && cbtNavStack[cbtNavIdx]
         ? cbtNavStack[cbtNavIdx]
-        : { type: "tab", tab: activeTab || "stats" };
+        : { type: "tab", tab: blitzBackTab };
     if (typeof cbtPersistSessionRoute === "function") cbtPersistSessionRoute(targetRoute);
     if (typeof cbtPersistNavStack === "function") cbtPersistNavStack();
     if (typeof cbtRestoreRouteFast === "function") {
@@ -1261,7 +1279,7 @@ function cbtExitDailyBlitz(fromBackConfirm = false) {
     }
   }
 
-  switchTab(activeTab || "stats");
+  switchTab(blitzBackTab || "stats");
 }
 
 function cbtFinishDailyBlitz(isAuto = false) {
@@ -1290,7 +1308,10 @@ function cbtFinishDailyBlitz(isAuto = false) {
 
   cbtBlitzRun.finished = true;
   cbtBlitzRun.result = { totalQ, attempted, correct, wrong, skipped, percent, accuracy, timeSec };
-  try { sessionStorage.removeItem("cbt_blitz_reload_v1"); } catch (_) {}
+  cbtSaveBlitzReloadSnap();
+  if (typeof cbtPersistSessionRoute === "function") {
+    cbtPersistSessionRoute({ type: "blitz", finished: true, originTab: cbtBlitzRun.originTab || (activeTab === "history" ? "history" : "stats") });
+  }
 
   // Save Smart Blitz session history to Firebase Cloud Sync (1 single write)
   if (typeof cbtCloudSyncGet === "function" && typeof cbtCloudSyncSave === "function") {
@@ -2632,6 +2653,9 @@ function cbtOpenUniversalViewer(opts = {}) {
 
   window.scrollTo({ top: 0, behavior: "instant" });
   cbtUvRenderScreen();
+  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
+  }
   return true;
 }
 
@@ -2719,6 +2743,12 @@ function cbtCloseUniversalViewer(fromPopstate = false) {
   }
 }
 
+function cbtUvPersistRouteNow() {
+  if (cbtUvActive && cbtUvState && typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
+  }
+}
+
 function cbtUvJumpTo(idx) {
   if (!cbtUvActive || !cbtUvState) return;
   if (idx < 0 || idx >= cbtUvState.items.length) return;
@@ -2726,6 +2756,7 @@ function cbtUvJumpTo(idx) {
   cbtUvState.idx = idx;
   cbtUvState.finished = false;
   cbtUvRenderScreen();
+  cbtUvPersistRouteNow();
 }
 
 function cbtUvPrev() {
@@ -2734,6 +2765,7 @@ function cbtUvPrev() {
   cbtUvState.idx--;
   if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
   cbtUvRenderScreen();
+  cbtUvPersistRouteNow();
 }
 
 function cbtUvNext() {
@@ -2742,6 +2774,7 @@ function cbtUvNext() {
     cbtUvState.idx++;
     if ((window.scrollY || 0) > 12) window.scrollTo({ top: 0, behavior: "instant" });
     cbtUvRenderScreen();
+    cbtUvPersistRouteNow();
   } else if (cbtUvState.mode === "practice" && cbtUvState.showFinishSummary) {
     cbtUvFinishPractice();
   }
@@ -2753,6 +2786,7 @@ function cbtUvPickOption(uidKey, opt) {
   if (typeof haptic === "function") haptic(12);
 
   cbtUvState.localPicks[uidKey] = opt;
+  cbtUvPersistRouteNow();
 
   const item = cbtUvState.items[cbtUvState.idx];
   // Vault Practice ONLY: safely update Leitner Box if card is currently Due (locked cards stay untouched!)
@@ -2831,6 +2865,7 @@ function cbtUvFinishPractice() {
   if (typeof haptic === "function") haptic(18);
   window.scrollTo({ top: 0, behavior: "instant" });
   cbtUvRenderScreen();
+  cbtUvPersistRouteNow();
 }
 
 function cbtUvRetryPracticeWrong() {
