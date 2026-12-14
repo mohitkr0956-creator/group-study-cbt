@@ -524,20 +524,24 @@ let cbtCoreCacheTimer = null;
 
 function getCoreSig() {
   const uSig = db.users.map((u) => `${u.id}:${u.name}:${u.role}`).join("|");
-  const sSig = db.subjects.map((s) => `${s.id}:${s.status}:${s.title}:${s.startTimeMs || 0}`).join("|");
-  const stKeys = Object.keys(db.setStatuses);
-  let stSum = 0;
-  for (let i = 0; i < stKeys.length; i++) {
-    const v = db.setStatuses[stKeys[i]];
-    if (v) stSum += (v.count || 0) + (v.status === "submitted" ? 1000 : 0) + ((v.updatedAt || 0) % 100000);
-  }
-  const attKeys = Object.keys(db.attemptStatuses);
-  let attSub = 0;
-  for (let i = 0; i < attKeys.length; i++) {
-    const v = db.attemptStatuses[attKeys[i]];
-    if (v && v.submitted) attSub++;
-  }
-  return `${uSig}#${sSig}#${stKeys.length}:${stSum}#${attKeys.length}:${attSub}`;
+  const sSig = db.subjects
+    .map((s) => `${s.id}:${s.status}:${s.title}:${s.startTimeMs || 0}:${s.targetQ || 0}:${s.timeMin || 0}:${s.updatedAt || 0}`)
+    .join("|");
+  const stSig = Object.keys(db.setStatuses)
+    .sort()
+    .map((k) => {
+      const v = db.setStatuses[k];
+      return v ? `${k}:${v.status || ""}:${v.count || 0}:${v.updatedAt || 0}` : k;
+    })
+    .join("|");
+  const attSig = Object.keys(db.attemptStatuses)
+    .sort()
+    .map((k) => {
+      const v = db.attemptStatuses[k];
+      return v ? `${k}:${v.submitted ? 1 : 0}:${v.submittedAt || 0}` : k;
+    })
+    .join("|");
+  return `${uSig}#${sSig}#${stSig}#${attSig}`;
 }
 
 function saveCoreCache() {
@@ -1135,125 +1139,20 @@ function setCreateFormMode(mode) {
   renderCreateTab();
 }
 
-function renderCreateTab() {
-  cbtSetNavActiveTab("create");
-  const view = document.getElementById("main-view");
-  const isAdmin = currentUser.role === "admin";
-  updateLiveNavDot();
-
-  const draftSubjects = db.subjects.filter((s) => s.status === "draft");
+function buildCreateLiveNoticeHtml() {
   const liveCount = db.subjects.filter((s) => s.status === "live").length;
-
-
-  const liveNotice = liveCount > 0
+  return liveCount > 0
     ? `<div class="live-notice-bar anim-in" onclick="switchTab('live')">
          <span>⚡ ${liveCount} ${liveCount === 1 ? "Test is" : "Tests are"} Live right now</span>
          <span>Open Live &rarr;</span>
        </div>`
     : "";
+}
 
-  let adminForm = "";
-  if (isAdmin) {
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const isSingle = createFormMode === "single";
-
-    const subjectSelectOptions = `
-      <optgroup label="Core GK Subjects">
-        ${CORE_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
-      </optgroup>
-      <optgroup label="Other Subjects">
-        ${EXTRA_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
-      </optgroup>`;
-
-    adminForm = `
-      <div class="card anim-in">
-        <div class="section-title" style="margin-top:0;">+ Create Test (Admin)</div>
-
-        <div class="mode-toggle-grid">
-          <button type="button" class="mode-toggle-btn ${!isSingle ? "active" : ""}" onclick="setCreateFormMode('group')">
-            <div class="mode-toggle-title">👥 Group Test</div>
-            <div class="mode-toggle-sub">All members add their own sets → Group Folder</div>
-          </button>
-          <button type="button" class="mode-toggle-btn ${isSingle ? "active" : ""}" onclick="setCreateFormMode('single')">
-            <div class="mode-toggle-title">👤 Single Test</div>
-            <div class="mode-toggle-sub">Created by Admin only → Group Tests (👑 Badge)</div>
-          </button>
-        </div>
-
-        <form id="create-subject-form">
-          ${
-            isSingle
-              ? `<div class="grid-2">
-                   <div class="form-group">
-                     <label>Select Subject (Topic Badge)</label>
-                     <select id="sub-category" required>${subjectSelectOptions}</select>
-                   </div>
-                   <div class="form-group">
-                     <label>Chapter / Test Name</label>
-                     <input type="text" id="sub-title" placeholder="e.g., Indian Constitution" required />
-                   </div>
-                 </div>`
-              : `<div class="form-group">
-                   <label>Group Test Heading</label>
-                   <input type="text" id="sub-title" placeholder="e.g., Full GK Mix - Test 1" required />
-                 </div>`
-          }
-
-          <div class="grid-2">
-            <div class="form-group">
-              <label>${isSingle ? "Total Questions Target" : "Questions per Member"}</label>
-              <input type="number" id="sub-qcount" value="25" min="1" max="200" required />
-            </div>
-            <div class="form-group">
-              <label>Total Exam Time (Min)</label>
-              <input type="number" id="sub-time" value="${isSingle ? 20 : 60}" min="1" max="300" required />
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="form-group">
-              <label>Marks per Correct Answer</label>
-              <input type="number" id="sub-marks" value="1" step="0.5" min="0.5" required />
-            </div>
-            <div class="form-group">
-              <label>Negative Marking</label>
-              <select id="sub-neg">
-                <option value="0">No Negative (0)</option>
-                <option value="0.25">-0.25 per wrong (1/4 of 1m)</option>
-                <option value="0.33">-1/3 per wrong (exact 0.333)</option>
-                <option value="0.5">-0.50 per wrong (1/2 of 1m)</option>
-                <option value="1">-1.00 per wrong</option>
-              </select>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="form-group">
-              <label>Exam Date</label>
-              <input type="date" id="sub-exam-date" value="${todayStr}" required />
-            </div>
-            <div class="form-group">
-              <label>Test Start Time Lock (Optional)</label>
-              <input type="datetime-local" id="sub-start-time" />
-            </div>
-          </div>
-
-          ${
-            isSingle
-              ? `<label class="single-opt-check">
-                   <input type="checkbox" id="sub-admin-attempt" checked />
-                   <span>Allow Admin to attempt this test (join the leaderboard)</span>
-                 </label>`
-              : ""
-          }
-
-          <button type="submit" class="btn btn-primary btn-full">
-            ${isSingle ? "Create Single Subject Test" : "Create Group Test"}
-          </button>
-        </form>
-      </div>`;
-  }
-
-  const listHtml = draftSubjects.length
+function buildCreateDraftListHtml() {
+  const isAdmin = currentUser && currentUser.role === "admin";
+  const draftSubjects = db.subjects.filter((s) => s.status === "draft");
+  return draftSubjects.length
     ? draftSubjects
         .slice()
         .reverse()
@@ -1361,10 +1260,134 @@ function renderCreateTab() {
         })
         .join("")
     : `<div class="card muted anim-in">No draft tests right now. Find active exams in <b>Live Test</b> and completed tests in <b>All Test</b>.</div>`;
+}
+
+function refreshCreateTabDynamicSlots() {
+  if (!currentUser || activeTab !== "create" || builderSubjectId || examSubjectId) return false;
+  const noticeSlot = document.getElementById("create-live-notice-slot");
+  const listSlot = document.getElementById("create-draft-list-slot");
+  if (!noticeSlot || !listSlot) return false;
+  noticeSlot.innerHTML = buildCreateLiveNoticeHtml();
+  listSlot.innerHTML = buildCreateDraftListHtml();
+  return true;
+}
+
+function renderCreateTab() {
+  cbtSetNavActiveTab("create");
+  const view = document.getElementById("main-view");
+  const isAdmin = currentUser.role === "admin";
+  updateLiveNavDot();
+
+  let adminForm = "";
+  if (isAdmin) {
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const isSingle = createFormMode === "single";
+
+    const subjectSelectOptions = `
+      <optgroup label="Core GK Subjects">
+        ${CORE_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+      </optgroup>
+      <optgroup label="Other Subjects">
+        ${EXTRA_SUBJECTS.map((s) => `<option value="${esc(s.key)}">${s.icon} ${esc(s.key)}</option>`).join("")}
+      </optgroup>`;
+
+    adminForm = `
+      <div class="card anim-in">
+        <div class="section-title" style="margin-top:0;">+ Create Test (Admin)</div>
+
+        <div class="mode-toggle-grid">
+          <button type="button" class="mode-toggle-btn ${!isSingle ? "active" : ""}" onclick="setCreateFormMode('group')">
+            <div class="mode-toggle-title">👥 Group Test</div>
+            <div class="mode-toggle-sub">All members add their own sets → Group Folder</div>
+          </button>
+          <button type="button" class="mode-toggle-btn ${isSingle ? "active" : ""}" onclick="setCreateFormMode('single')">
+            <div class="mode-toggle-title">👤 Single Test</div>
+            <div class="mode-toggle-sub">Created by Admin only → Group Tests (👑 Badge)</div>
+          </button>
+        </div>
+
+        <form id="create-subject-form">
+          ${
+            isSingle
+              ? `<div class="grid-2">
+                   <div class="form-group">
+                     <label>Select Subject (Topic Badge)</label>
+                     <select id="sub-category" required>${subjectSelectOptions}</select>
+                   </div>
+                   <div class="form-group">
+                     <label>Chapter / Test Name</label>
+                     <input type="text" id="sub-title" placeholder="e.g., Indian Constitution" required />
+                   </div>
+                 </div>`
+              : `<div class="form-group">
+                   <label>Group Test Heading</label>
+                   <input type="text" id="sub-title" placeholder="e.g., Full GK Mix - Test 1" required />
+                 </div>`
+          }
+
+          <div class="grid-2">
+            <div class="form-group">
+              <label>${isSingle ? "Total Questions Target" : "Questions per Member"}</label>
+              <input type="number" id="sub-qcount" value="25" min="1" max="200" required />
+            </div>
+            <div class="form-group">
+              <label>Total Exam Time (Min)</label>
+              <input type="number" id="sub-time" value="${isSingle ? 20 : 60}" min="1" max="300" required />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label>Marks per Correct Answer</label>
+              <input type="number" id="sub-marks" value="1" step="0.5" min="0.5" required />
+            </div>
+            <div class="form-group">
+              <label>Negative Marking</label>
+              <select id="sub-neg">
+                <option value="0">No Negative (0)</option>
+                <option value="0.25">-0.25 per wrong (1/4 of 1m)</option>
+                <option value="0.33">-1/3 per wrong (exact 0.333)</option>
+                <option value="0.5">-0.50 per wrong (1/2 of 1m)</option>
+                <option value="1">-1.00 per wrong</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="form-group">
+              <label>Exam Date</label>
+              <input type="date" id="sub-exam-date" value="${todayStr}" required />
+            </div>
+            <div class="form-group">
+              <label>Test Start Time Lock (Optional)</label>
+              <input type="datetime-local" id="sub-start-time" />
+            </div>
+          </div>
+
+          ${
+            isSingle
+              ? `<label class="single-opt-check">
+                   <input type="checkbox" id="sub-admin-attempt" checked />
+                   <span>Allow Admin to attempt this test (join the leaderboard)</span>
+                 </label>`
+              : ""
+          }
+
+          <button type="submit" class="btn btn-primary btn-full">
+            ${isSingle ? "Create Single Subject Test" : "Create Group Test"}
+          </button>
+        </form>
+      </div>`;
+  }
 
   const personalCard = typeof renderPersonalLauncherCardHtml === "function" ? renderPersonalLauncherCardHtml() : "";
   const pyqAdminCard = isAdmin && typeof renderPyqAdminLauncherHtml === "function" ? renderPyqAdminLauncherHtml() : "";
-  view.innerHTML = liveNotice + adminForm + pyqAdminCard + personalCard + `<div class="section-title">Draft Tests (Question Entry)</div>` + listHtml;
+  view.innerHTML =
+    `<div id="create-live-notice-slot">${buildCreateLiveNoticeHtml()}</div>` +
+    adminForm +
+    pyqAdminCard +
+    personalCard +
+    `<div class="section-title">Draft Tests (Question Entry)</div>` +
+    `<div id="create-draft-list-slot">${buildCreateDraftListHtml()}</div>`;
 
   const form = document.getElementById("create-subject-form");
   if (form) {
