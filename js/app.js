@@ -387,9 +387,34 @@ async function fetchLiveExamData(subId) {
   await Promise.all([...setPromises, attPromise]);
 }
 
+function cbtSyncLiveActivePack(subId) {
+  if (!currentUser || !subId || typeof cbtSaveActiveExamPack !== "function") return;
+  const key = `${subId}_${currentUser.id}`;
+  const att = db.attempts[key];
+  if (!att || att.submittedAt) return;
+  const sets = getEligibleSetsForUser(subId, currentUser.id);
+  if (!sets.length) return;
+  const setsByKey = {};
+  sets.forEach(({ user, set }) => { setsByKey[`${subId}_${user.id}`] = set; });
+  const cleanAtt = { ...att };
+  delete cleanAtt._submitting;
+  delete cleanAtt._monoStart;
+  delete cleanAtt._baseElapsed;
+  delete cleanAtt._maxElapsed;
+  cbtSaveActiveExamPack("live", subId, { setsByKey, attempt: cleanAtt });
+}
+
 function scheduleAttemptCloudSave(subId) {
+  if (!currentUser || !subId) return;
+  const liveKey = `${subId}_${currentUser.id}`;
+  const liveAtt = db.attempts[liveKey];
+  if (liveAtt && !liveAtt.submittedAt) {
+    liveAtt.updatedAt = Date.now();
+    cbtSyncLiveActivePack(subId);
+  }
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
   attemptSaveTimer = setTimeout(async () => {
+    if (!currentUser) return;
     const key = `${subId}_${currentUser.id}`;
     const att = db.attempts[key];
     if (!att || att.submittedAt) return;
@@ -399,7 +424,8 @@ function scheduleAttemptCloudSave(subId) {
       delete cleanAtt._monoStart;
       delete cleanAtt._baseElapsed;
       delete cleanAtt._maxElapsed;
-      await fs.collection("attempts").doc(key).set(cleanAtt, { merge: true });
+      // Full .set(cleanAtt) (not merge:true) so Cleared answers and Un-starred flags delete cleanly in Firestore!
+      await fs.collection("attempts").doc(key).set(cleanAtt);
     } catch (err) {
       console.error("Auto-save warning:", err);
     }
@@ -1825,15 +1851,18 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     if (!usedInstantLive) {
       await fetchLiveExamData(subId);
     } else {
-      // Silently verify cloud attempt status in background without blocking refresh!
+      // P0-1 Fix: Silently verify ONLY submittedAt from cloud without overwriting active RAM db.attempts[key] or detaching timer closure!
       const uidSnap = currentUser.id;
-      fetchLiveExamData(subId)
-        .then(() => {
+      fs.collection("attempts").doc(key).get()
+        .then((doc) => {
           if (!currentUser || currentUser.id !== uidSnap || examSubjectId !== subId) return;
-          const freshAtt = db.attempts[key];
-          if (freshAtt && freshAtt.submittedAt) {
-            stopAllTimers();
-            jumpToMyResult(subId);
+          if (doc.exists) {
+            const remoteData = doc.data();
+            if (remoteData && remoteData.submittedAt) {
+              db.attempts[key] = remoteData;
+              stopAllTimers();
+              jumpToMyResult(subId);
+            }
           }
         })
         .catch(() => {});
@@ -1872,6 +1901,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
         visited: {},
         marked: {},
         qTimes: {},
+        updatedAt: nowMs,
         result: null
       };
       await fs.collection("attempts").doc(key).set(db.attempts[key]);
@@ -2616,8 +2646,13 @@ async function finalizeSubjectExam(subId, isAuto) {
   } catch (err) {
     console.error(err);
     attempt.submittedAt = null;
+    attempt.result = null;
     attempt._submitting = false;
     showToast("Submission failed! Check your internet and try again.", "warn");
+    if (examSubjectId === subId && sub && getRemainingSeconds(sub, attempt) > 0) {
+      startExamTimerLoop(sub);
+      renderExamScreen();
+    }
   } finally {
     setLoading(false);
   }
@@ -3490,7 +3525,7 @@ function cbtBindPersonalQuizAntiCheat() {
         return res;
       } catch (err) {
         if (typeof pqRun !== "undefined" && pqRun) pqRun._submitting = false;
-        throw err;
+        return;
       }
     };
     wrappedFinPq.__cbtClockWrapped = true;
@@ -4212,7 +4247,9 @@ function cbtRestoreRouteFast(route, opts = {}) {
               typeof loadPersonalQuizzes === "function" ? loadPersonalQuizzes(true).catch(() => {}) : Promise.resolve()
             ]).then(() => {
               if (activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive) && !(typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) && !(typeof cbtUvActive !== "undefined" && cbtUvActive) && !(typeof cbtTbActive !== "undefined" && cbtTbActive)) {
+                const prevY = cbtGetScrollY();
                 renderHistoryTab();
+                if (prevY > 0) cbtRestoreScroll(prevY);
               }
             });
           }
@@ -5539,14 +5576,15 @@ function cbtSaveExamShieldNow(flushCloud = false) {
             answeredCount: c.answered || Object.keys(att.answers || {}).length
           })
         );
+        cbtSyncLiveActivePack(sub.id);
         if (flushCloud && typeof fs !== "undefined" && fs) {
           const key = `${sub.id}_${currentUser.id}`;
-          const cleanAtt = { ...att };
+          const cleanAtt = { ...att, updatedAt: Date.now() };
           delete cleanAtt._submitting;
           delete cleanAtt._monoStart;
           delete cleanAtt._baseElapsed;
           delete cleanAtt._maxElapsed;
-          fs.collection("attempts").doc(key).set(cleanAtt, { merge: true }).catch(() => {});
+          fs.collection("attempts").doc(key).set(cleanAtt).catch(() => {});
         }
       }
     }
@@ -5845,9 +5883,17 @@ function cbtBindExamShieldWrappers() {
           await fetchLiveExamData(subId);
           const att = getAttempt(subId, currentUser.id);
           if (att && !att.submittedAt) {
-            Object.entries(matched.answers || {}).forEach(([k, v]) => { if (!att.answers[k] && v) att.answers[k] = v; });
+            const localTs = Number(matched.savedAt) || 0;
+            const cloudTs = Number(att.updatedAt) || 0;
+            if (localTs > cloudTs) {
+              att.answers = { ...(matched.answers || {}) };
+              att.marked = { ...(matched.marked || {}) };
+              att.updatedAt = localTs;
+            } else {
+              Object.entries(matched.answers || {}).forEach(([k, v]) => { if (!att.answers[k] && v) att.answers[k] = v; });
+              Object.entries(matched.marked || {}).forEach(([k, v]) => { if (v && !att.marked[k]) att.marked[k] = true; });
+            }
             Object.entries(matched.visited || {}).forEach(([k, v]) => { if (v) att.visited[k] = true; });
-            Object.entries(matched.marked || {}).forEach(([k, v]) => { if (v && !att.marked[k]) att.marked[k] = true; });
             if (!att.qTimes) att.qTimes = {};
             Object.entries(matched.qTimes || {}).forEach(([k, v]) => { if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v; });
             cbtAnchorExamClock(`live_${subId}`, att, matched.maxElapsedSec || 0);
@@ -5866,15 +5912,30 @@ function cbtBindExamShieldWrappers() {
           const att = getAttempt(subId, currentUser.id);
           if (att && !att.submittedAt) {
             cbtAnchorExamClock(`live_${subId}`, att, matched.maxElapsedSec || 0);
+            const localTs = Number(matched.savedAt) || 0;
+            const cloudTs = Number(att.updatedAt) || 0;
             let mergedNew = false;
-            Object.entries(matched.answers || {}).forEach(([k, v]) => {
-              if (!att.answers[k] && v) { att.answers[k] = v; mergedNew = true; }
-            });
+
+            if (localTs > cloudTs) {
+              const nextAns = { ...(matched.answers || {}) };
+              const nextMrk = { ...(matched.marked || {}) };
+              if (JSON.stringify(att.answers || {}) !== JSON.stringify(nextAns) || JSON.stringify(att.marked || {}) !== JSON.stringify(nextMrk)) {
+                att.answers = nextAns;
+                att.marked = nextMrk;
+                att.updatedAt = localTs;
+                mergedNew = true;
+              }
+            } else {
+              Object.entries(matched.answers || {}).forEach(([k, v]) => {
+                if (!att.answers[k] && v) { att.answers[k] = v; mergedNew = true; }
+              });
+              Object.entries(matched.marked || {}).forEach(([k, v]) => {
+                if (v && !att.marked[k]) { att.marked[k] = true; mergedNew = true; }
+              });
+            }
+
             Object.entries(matched.visited || {}).forEach(([k, v]) => {
               if (v) att.visited[k] = true;
-            });
-            Object.entries(matched.marked || {}).forEach(([k, v]) => {
-              if (v && !att.marked[k]) { att.marked[k] = true; mergedNew = true; }
             });
             if (!att.qTimes) att.qTimes = {};
             Object.entries(matched.qTimes || {}).forEach(([k, v]) => {
@@ -6023,6 +6084,7 @@ let cbtCloudSync = {
   uid: "",
   loaded: false,
   dirty: false,
+  pendingPatch: null,
   loadingPromise: null,
   saveTimer: null,
   data: {
@@ -6054,6 +6116,7 @@ function cbtCloudSyncGet() {
     cbtCloudSync.uid = currentUser.id;
     cbtCloudSync.loaded = false;
     cbtCloudSync.dirty = false;
+    cbtCloudSync.pendingPatch = null;
     cbtCloudSync.data = cbtCloudSyncDefaultData();
   }
   return cbtCloudSync.data;
@@ -6197,7 +6260,11 @@ function cbtCloudSyncApplyAfterLoad() {
     const isUv = typeof cbtUvActive !== "undefined" && cbtUvActive;
     if (!isRev && !isBlitz && !isUv) {
       if (typeof renderStatsDashboard === "function") {
-        try { renderStatsDashboard(); } catch (_) {}
+        try {
+          const prevY = cbtGetScrollY();
+          renderStatsDashboard();
+          if (prevY > 0) cbtRestoreScroll(prevY);
+        } catch (_) {}
       } else if (typeof renderPyqStatsWidget === "function") {
         renderPyqStatsWidget("pyq-stats-widget");
       }
@@ -6248,11 +6315,27 @@ async function cbtCloudSyncLoad(force = false) {
       const { migrated, legacyKeysToClean } = cbtCloudSyncMergeLegacyLocal(uidVal, base);
       delete base._hasCloudTheme;
 
-      const clean = cbtCloudSyncTrimData(base);
+      let clean = cbtCloudSyncTrimData(base);
+      let hadPending = false;
+      if (cbtCloudSync.pendingPatch && typeof cbtCloudSync.pendingPatch === "object") {
+        const pp = cbtCloudSync.pendingPatch;
+        cbtCloudSync.pendingPatch = null;
+        if (pp.leitner) clean.leitner = { ...clean.leitner, ...pp.leitner };
+        if (pp.stars) clean.stars = { ...clean.stars, ...pp.stars };
+        if (pp.daily) clean.daily = { ...clean.daily, ...pp.daily };
+        if (pp.blitz) clean.blitz = pp.blitz;
+        if (pp.theme !== undefined) clean.theme = pp.theme;
+        if (pp.personalAiKey !== undefined) clean.personalAiKey = pp.personalAiKey;
+        if (pp.paidAiMode !== undefined) clean.paidAiMode = pp.paidAiMode;
+        clean = cbtCloudSyncTrimData(clean);
+        hadPending = true;
+      }
+
       cbtCloudSync.data = clean;
       cbtCloudSync.loaded = true;
 
-      if (migrated) {
+      if (migrated || hadPending) {
+        cbtCloudSync.dirty = false;
         await ref.set({ ...clean, updatedAt: Date.now() }, { merge: true });
         legacyKeysToClean.forEach((k) => {
           try { localStorage.removeItem(k); } catch (_) {}
@@ -6281,7 +6364,8 @@ async function cbtCloudSyncFlushNow() {
     clearTimeout(cbtCloudSync.saveTimer);
     cbtCloudSync.saveTimer = null;
   }
-  if (!currentUser || !fs || !cbtCloudSync.dirty) return;
+  // P1-7 Fix: NEVER flush default empty object to Firestore before initial cloud load finishes!
+  if (!currentUser || !fs || !cbtCloudSync.dirty || !cbtCloudSync.loaded) return;
   const uidVal = currentUser.id;
   if (cbtCloudSync.uid !== uidVal) return;
 
@@ -6313,6 +6397,25 @@ function cbtCloudSyncSave(partial, immediate = false) {
     if (partial.paidAiMode !== undefined) cur.paidAiMode = Boolean(partial.paidAiMode);
   }
   cbtCloudSync.data = cbtCloudSyncTrimData(cur);
+
+  // P1-7 Fix: Queue ONLY changed fields if cloud sync hasn't finished initial load yet!
+  if (!cbtCloudSync.loaded) {
+    if (!cbtCloudSync.pendingPatch) cbtCloudSync.pendingPatch = {};
+    const pp = cbtCloudSync.pendingPatch;
+    if (partial && typeof partial === "object") {
+      if (partial.leitner !== undefined) pp.leitner = { ...(pp.leitner || {}), ...partial.leitner };
+      if (partial.stars !== undefined) pp.stars = { ...(pp.stars || {}), ...partial.stars };
+      if (partial.daily !== undefined) pp.daily = { ...(pp.daily || {}), ...partial.daily };
+      if (partial.blitz !== undefined) pp.blitz = partial.blitz;
+      if (partial.theme !== undefined) pp.theme = partial.theme === "dark" ? "dark" : "light";
+      if (partial.personalAiKey !== undefined) pp.personalAiKey = String(partial.personalAiKey || "");
+      if (partial.paidAiMode !== undefined) pp.paidAiMode = Boolean(partial.paidAiMode);
+    }
+    cbtCloudSync.dirty = true;
+    cbtCloudSyncLoad(false).catch(() => {});
+    return;
+  }
+
   cbtCloudSync.dirty = true;
 
   if (immediate) {
@@ -6334,6 +6437,7 @@ function cbtCloudSyncReset() {
   cbtCloudSync.uid = "";
   cbtCloudSync.loaded = false;
   cbtCloudSync.dirty = false;
+  cbtCloudSync.pendingPatch = null;
   cbtCloudSync.loadingPromise = null;
   cbtCloudSync.data = cbtCloudSyncDefaultData();
 }
