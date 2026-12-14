@@ -30,6 +30,7 @@ const PYQ_SUBJECT_LIST = [
 let pyqViewActive = false;
 let pyqIndexCache = { uid: "", metas: [], attempts: {} };
 let pyqBankCache = {}; // pyqId -> questions[]
+let pyqBankCacheMetaTs = {}; // pyqId -> meta.updatedAt timestamp
 
 // Browser & Review State
 let pyqCurrentFullFilter = "all";
@@ -153,6 +154,7 @@ function resetPyqCache() {
   pyqIndexCache = { uid: "", metas: [], attempts: {} };
   try { sessionStorage.removeItem("cbt_pyq_idx_sess_v1"); } catch (_) {}
   pyqBankCache = {};
+  pyqBankCacheMetaTs = {};
   pyqReviewId = null;
   pyqCurrentSubject = null;
 }
@@ -208,11 +210,54 @@ const CBT_PYQ_IDX_SESS_KEY = "cbt_pyq_idx_sess_v1";
 function cbtSavePyqIndexSessionCache() {
   if (!currentUser || !pyqIndexCache || pyqIndexCache.uid !== currentUser.id) return;
   try {
+    // P1-9 Fix: Keep full attempt ONLY for active pyqReviewId + 3 most recent attempts; strip heavy answers/qTimes on older ones to prevent 5MB sessionStorage overflow!
+    const allAttEntries = Object.entries(pyqIndexCache.attempts || {});
+    const recentIds = new Set(
+      allAttEntries
+        .slice()
+        .sort((a, b) => ((b[1] && b[1].lastSubmittedAt) || 0) - ((a[1] && a[1].lastSubmittedAt) || 0))
+        .slice(0, 3)
+        .map(([k]) => k)
+    );
+    if (pyqReviewId) recentIds.add(pyqReviewId);
+
+    const slimAttempts = {};
+    allAttEntries.forEach(([k, a]) => {
+      if (!a || typeof a !== "object") return;
+      if (recentIds.has(k) && !a._summaryOnly) {
+        slimAttempts[k] = a;
+      } else {
+        const la = a.lastAttempt || null;
+        slimAttempts[k] = {
+          ...a,
+          _summaryOnly: true,
+          lastAttempt: la ? { startedAt: la.startedAt || 0, submittedAt: la.submittedAt || 0, result: la.result || null } : null
+        };
+      }
+    });
+
     sessionStorage.setItem(
       CBT_PYQ_IDX_SESS_KEY,
-      JSON.stringify({ uid: currentUser.id, savedAt: Date.now(), metas: pyqIndexCache.metas, attempts: pyqIndexCache.attempts })
+      JSON.stringify({ uid: currentUser.id, savedAt: Date.now(), metas: pyqIndexCache.metas, attempts: slimAttempts })
     );
   } catch (_) {}
+}
+
+async function fetchSinglePyqAttempt(pyqId) {
+  if (!currentUser || !pyqId) return null;
+  try {
+    const doc = await fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").doc(pyqId).get();
+    if (!doc.exists) return null;
+    const data = doc.data();
+    if (pyqIndexCache && pyqIndexCache.uid === currentUser.id) {
+      pyqIndexCache.attempts[pyqId] = data;
+      cbtSavePyqIndexSessionCache();
+    }
+    return data;
+  } catch (err) {
+    console.warn("Single PYQ attempt load warning:", err);
+    return null;
+  }
 }
 
 function cbtHydratePyqIndexFromSession() {
@@ -268,18 +313,28 @@ async function loadPyqIndex(force = false) {
 }
 
 async function fetchPyqQuestions(pyqId, force = false) {
-  if (!force && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
-  if (!force && pyqBankLoadPromises[pyqId]) return pyqBankLoadPromises[pyqId];
+  const metaObj = pyqIndexCache && Array.isArray(pyqIndexCache.metas)
+    ? pyqIndexCache.metas.find((m) => m.id === pyqId)
+    : null;
+  const metaUpdatedAt = Number(metaObj && metaObj.updatedAt) || 0;
+  const cachedTs = Number(pyqBankCacheMetaTs[pyqId]) || 0;
+  const isStale = Boolean(metaUpdatedAt && cachedTs && metaUpdatedAt > cachedTs);
+
+  if (!force && !isStale && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
+  if (!force && !isStale && pyqBankLoadPromises[pyqId]) return pyqBankLoadPromises[pyqId];
 
   const req = (async () => {
     try {
       const doc = await fs.collection("pyqBank").doc(pyqId).get();
       if (!doc.exists) {
         pyqBankCache[pyqId] = [];
+        pyqBankCacheMetaTs[pyqId] = metaUpdatedAt || Date.now();
         return [];
       }
-      const qs = Array.isArray(doc.data().questions) ? doc.data().questions : [];
+      const d = doc.data() || {};
+      const qs = Array.isArray(d.questions) ? d.questions : [];
       pyqBankCache[pyqId] = qs;
+      pyqBankCacheMetaTs[pyqId] = Math.max(metaUpdatedAt, Number(d.updatedAt) || 0) || Date.now();
       return qs;
     } finally {
       delete pyqBankLoadPromises[pyqId];
@@ -320,6 +375,7 @@ async function savePyqToCloud(metaObj, questionsArr) {
   await batch.commit();
 
   pyqBankCache[metaObj.id] = cleanQuestions;
+  pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
   if (pyqIndexCache.uid === currentUser.id) {
     const idx = pyqIndexCache.metas.findIndex((m) => m.id === metaObj.id);
     if (idx !== -1) pyqIndexCache.metas[idx] = metaObj;
@@ -335,6 +391,7 @@ async function deletePyqFromCloud(pyqId) {
   await batch.commit();
 
   delete pyqBankCache[pyqId];
+  delete pyqBankCacheMetaTs[pyqId];
   if (pyqIndexCache.uid === currentUser.id) {
     pyqIndexCache.metas = pyqIndexCache.metas.filter((m) => m.id !== pyqId);
     cbtSavePyqIndexSessionCache();
@@ -1599,14 +1656,21 @@ async function openPyqReview(pyqId) {
   historySubjectId = null;
   historyInspectUserId = null;
   if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  const cachedAtt = pyqIndexCache && pyqIndexCache.attempts ? pyqIndexCache.attempts[pyqId] : null;
+  const needFullAtt = Boolean(cachedAtt && cachedAtt._summaryOnly);
   const needLoad =
     !currentUser ||
     pyqIndexCache.uid !== currentUser.id ||
+    needFullAtt ||
     !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
   if (needLoad) setLoading(true, "Loading private analysis...");
   try {
     if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
-    await fetchPyqQuestions(pyqId);
+    const curAtt = pyqIndexCache && pyqIndexCache.attempts ? pyqIndexCache.attempts[pyqId] : null;
+    await Promise.all([
+      curAtt && curAtt._summaryOnly ? fetchSinglePyqAttempt(pyqId) : Promise.resolve(),
+      fetchPyqQuestions(pyqId)
+    ]);
     pyqViewActive = true;
     pyqReviewId = pyqId;
     pyqReviewSectionFilter = "all";
@@ -1692,6 +1756,8 @@ function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = 
       source: "pyq",
       title: `${secPrefix}${meta.title}`,
       mode: isPractice ? "practice" : "solution",
+      initialStatusFilter: finalFilter,
+      itemsAlreadyFiltered: true,
       preserveOrigChips: true,
       showFinishSummary: false,
       startIdx,
@@ -1845,7 +1911,7 @@ function renderPyqReviewScreen() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-      <button type="button" class="btn btn-sm btn-outline" onclick="${backAction}">&larr; Back</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtGoBackOr(() => { ${backAction}; })">&larr; Back</button>
       <button type="button" class="btn btn-sm btn-outline" onclick="openPyqReadMode('${meta.id}')">📖 Read</button>
     </div>
 
