@@ -1,27 +1,24 @@
 /* =========================================================
-   UNIFIED AI ENGINE v2.2 (js/ai-engine.js)
-   - Live Verified Stack:
-     Tier-1/Judge: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
+   UNIFIED AI ENGINE v2.3 (js/ai-engine.js) — 4 HYDROGEN FIRST
+   - Clean Priority Stack (Zero Paid Toggle Clutter):
+     Tier-1 & Judge: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
      Lite/Short-Line: gemini-3.5-flash-lite -> gemini-3.1-flash-lite
-     Optional Paid Mode: Unlocks gemini-4-neon, gemini-4-carbon & Paid Search
      Legacy Free Search: gemini-2.5-flash-lite (only if supported by key)
-   - Native thinkingLevel + includeThoughts:false + 65,536 Output Cap
-   - Fixed HTTP 400 Bad Request (removed empty enum "", clean schema/search retry)
-   - Zero Key-Killer Bug on Free-Tier Google Search 429/400/403
-   - Multi-Key Parallel Discovery + Per-(Model, Key) Health Maps
-   - Safe PDF Upload Cap (Max 1 PDF <= 25 MB raw)
+   - Strict #1 Priority: gemini-4-hydrogen always stays #1 (backup never hijacks it)
+   - Per-(Model, Key) Cooldowns (no global timeout lock blocking other API keys)
+   - Native thinkingLevel + includeThoughts:false + Crisp Timeouts
+   - Fixed HTTP 400 Bad Request + Safe PDF Upload Cap (Max 1 PDF <= 25 MB)
    - Anti-Guess Randomizer with Explanation Option-Letter Guard
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
-const CBT_AI_PAID_MODE_KEY = "cbt_ai_paid_mode_v1";
 
 // Live model discovery cache & per-(model::keyIdx) health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
 let aiLiveModelsByKey = {};      // key -> Set(modelNames)
 let aiKeyModelSupport = {};      // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
-let aiModelCooldown = {};        // backward-compat map
+let aiModelCooldown = {};        // 404-only global model skip map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
 let aiThinkLevelModels = {};     // dynamic override map
@@ -30,22 +27,17 @@ let aiNoIncludeThoughts = {};    // model -> true if includeThoughts rejected
 let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
 let aiNoSearchModels = {};       // `${model}::${keyIdx}` -> true if google_search rejected
 
+// Compat stubs (Paid toggle removed; always standard 4-Hydrogen Free-Tier stack)
 function cbtIsPaidAiMode() {
-  try {
-    return localStorage.getItem(CBT_AI_PAID_MODE_KEY) === "1";
-  } catch (_) {
-    return false;
-  }
+  return false;
 }
 
-function cbtSetPaidAiMode(enabled) {
-  try {
-    localStorage.setItem(CBT_AI_PAID_MODE_KEY, enabled ? "1" : "0");
-  } catch (_) {}
+function cbtSetPaidAiMode() {
   aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
   aiLiveModelsByKey = {};
   aiKeyModelSupport = {};
   aiLastGoodMainModel = "";
+  aiModelCooldown = {};
   aiModelKeyCooldown = {};
   aiModelKeyDailyDead = {};
   aiNoSearchModels = {};
@@ -177,8 +169,8 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const isPaid = typeof opts.allowPaid === "boolean" ? opts.allowPaid : cbtIsPaidAiMode();
-  const cacheSig = `${isPaid ? "paid" : "free"}::${keys.join("|")}`;
+  const isPaid = false;
+  const cacheSig = `std::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -193,21 +185,13 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     return aiLiveModelsCache;
   }
 
-  const fallback = isPaid
-    ? {
-        key: cacheSig,
-        tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
-        judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash"],
-        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-        searchFree: []
-      }
-    : {
-        key: cacheSig,
-        tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-        judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-        searchFree: []
-      };
+  const fallback = {
+    key: cacheSig,
+    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+    tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    searchFree: []
+  };
 
   if (!keys.length) return fallback;
 
@@ -418,7 +402,7 @@ async function cbtCallGeminiUnified({
   thinkingBudget = 2048,
   temperature = 0.15,
   maxOutputTokens = 65536,
-  timeoutMs = 60000,
+  timeoutMs = 75000,
   keyStartOffset = 0,
   onModelSwitch = null
 }) {
@@ -436,13 +420,9 @@ async function cbtCallGeminiUnified({
 
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
 
-  const mainOrdered = [];
-  if (!useJudgeTier && !isShortLineTask && aiLastGoodMainModel && primaryPool.includes(aiLastGoodMainModel)) {
-    mainOrdered.push(aiLastGoodMainModel);
-  }
-  primaryPool.forEach((m) => {
-    if (!mainOrdered.includes(m)) mainOrdered.push(m);
-  });
+  // Strict priority order: gemini-4-hydrogen ALWAYS tried #1 first whenever healthy!
+  // (Backup models like 3.8-flash never permanently hijack #1 after a temporary 20s cooldown.)
+  const mainOrdered = primaryPool.slice();
 
   const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
 
@@ -482,7 +462,7 @@ async function cbtCallGeminiUnified({
     const isGemini25 = /^gemini-2\.5/i.test(model);
     const skipTemperature = /^gemini-(4|3\.)/i.test(model);
 
-    const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
+    const safeMaxOut = Math.min(65536, Math.max(8192, Number(maxOutputTokens) || 32768));
     const genCfg = { maxOutputTokens: safeMaxOut };
 
     if (!skipTemperature && typeof temperature === "number") {
@@ -720,20 +700,20 @@ async function cbtCallGeminiUnified({
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
           attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
+          if (res.status === 404) {
+            aiModelCooldown[model] = Date.now() + 180000;
+            break;
+          }
+          if (res.status === 503 || res.status === 500 || res.status === 400) {
             if (res.status === 503) saw503 = true;
-            aiModelCooldown[model] = Date.now() + (res.status === 404 ? 180000 : 40000);
-            aiModelKeyCooldown[pk] = Date.now() + 25000;
-            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
+            aiModelKeyCooldown[pk] = Date.now() + 22000;
             break;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
             attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-            aiModelCooldown[model] = Date.now() + 45000;
-            aiModelKeyCooldown[pk] = Date.now() + 45000;
-            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
+            aiModelKeyCooldown[pk] = Date.now() + 25000;
           } else {
             attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
           }
@@ -1100,7 +1080,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     thinkingBudget: 1024,
     temperature: 0.45,
     maxOutputTokens: 32768,
-    timeoutMs: 65000,
+    timeoutMs: 95000,
     onModelSwitch
   });
 
@@ -1153,7 +1133,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 4096,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 65536,
-    timeoutMs: opts.timeoutMs || 60000,
+    timeoutMs: opts.timeoutMs || 75000,
     keyStartOffset,
     onModelSwitch
   });
