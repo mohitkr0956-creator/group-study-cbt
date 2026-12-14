@@ -1,4 +1,4 @@
-const CACHE_NAME = "gapshap-cbt-v7";
+const CACHE_NAME = "gapshap-cbt-v9";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -35,7 +35,13 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
-  const url = new URL(e.request.url);
+  let url;
+  try {
+    url = new URL(e.request.url);
+  } catch (_) {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
 
   // 1. Firebase SDK scripts (versioned immutable CDN) -> Cache-First for instant boot
   if (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/")) {
@@ -54,14 +60,11 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-// 2. App files (HTML/CSS/JS) -> Network-First with instant update revalidation
+  // 2. App files (HTML/CSS/JS) -> Network-First so new updates apply immediately (zero mixed-JS bug),
+  //    with automatic cache + offline navigation fallback!
   if (url.origin === self.location.origin) {
-    const req = e.request.mode === "navigate"
-      ? e.request
-      : new Request(e.request.url, { cache: "no-cache" });
-
     e.respondWith(
-      fetch(req)
+      fetch(e.request)
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
@@ -70,8 +73,11 @@ self.addEventListener("fetch", (e) => {
           return res;
         })
         .catch(() =>
-          caches.match(e.request, { ignoreSearch: true })
-            .then((hit) => hit || (e.request.mode === "navigate" ? caches.match("./index.html") : undefined))
+          caches.match(e.request).then((cached) => {
+            if (cached) return cached;
+            if (e.request.mode === "navigate") return caches.match("./index.html");
+            return cached;
+          })
         )
     );
   }
