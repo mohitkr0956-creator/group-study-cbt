@@ -576,6 +576,19 @@ async function bootApp() {
           await enterAppScreen(false);
           return;
         }
+        // P1-8 Fix: If offline or empty member list returned, NEVER force sign-out! Show retry notice instead.
+        if (!navigator.onLine || db.users.length === 0) {
+          document.getElementById("login-screen").classList.remove("active");
+          document.getElementById("app-screen").classList.add("active");
+          document.getElementById("main-view").innerHTML = `
+            <div class="card anim-in" style="text-align:center;padding:24px;margin-top:20px;">
+              <h3>📡 Offline / Weak Network</h3>
+              <p class="muted" style="margin:8px 0 14px;">Your session is safe. Connect to the internet and tap Retry.</p>
+              <button type="button" class="btn btn-primary" onclick="window.location.reload()">🔄 Retry Connection</button>
+            </div>`;
+          showToast("Offline — reconnect and tap Retry.", "warn");
+          return;
+        }
         localStorage.removeItem("cbt_has_session");
         localStorage.removeItem("cbt_core_cache");
         clearSavedRoute();
@@ -1598,6 +1611,39 @@ function renderBuilderView() {
     ${qListHtml}
   `;
 
+  const builderDraftKey = `cbt_builder_draft_v1_${currentUser.id}_${sub.id}`;
+  const clearBuilderFormDraft = () => {
+    try { sessionStorage.removeItem(builderDraftKey); } catch (_) {}
+  };
+
+  if (!editingQuestionId && !isLocked) {
+    try {
+      const savedDraft = JSON.parse(sessionStorage.getItem(builderDraftKey) || "null");
+      if (savedDraft && typeof savedDraft === "object") {
+        [["q-text", savedDraft.text], ["opt-A", savedDraft.A], ["opt-B", savedDraft.B], ["opt-C", savedDraft.C], ["opt-D", savedDraft.D], ["q-correct", savedDraft.correct], ["q-topic", savedDraft.topic], ["q-exp", savedDraft.exp]].forEach(([id, val]) => {
+          const el = document.getElementById(id);
+          if (el && val) el.value = val;
+        });
+      }
+    } catch (_) {}
+  }
+
+  let builderDraftTimer = null;
+  const saveBuilderFormDraft = () => {
+    if (editingQuestionId || isLocked) return;
+    if (builderDraftTimer) clearTimeout(builderDraftTimer);
+    builderDraftTimer = setTimeout(() => {
+      builderDraftTimer = null;
+      const g = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
+      const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp") };
+      const hasAny = Boolean(payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim());
+      try {
+        if (hasAny) sessionStorage.setItem(builderDraftKey, JSON.stringify(payload));
+        else sessionStorage.removeItem(builderDraftKey);
+      } catch (_) {}
+    }, 300);
+  };
+
   ["q-text", "opt-A", "opt-B", "opt-C", "opt-D", "q-exp"].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -1606,7 +1652,12 @@ function renderBuilderView() {
       el.style.height = el.scrollHeight + "px";
     };
     grow();
-    el.addEventListener("input", grow);
+    el.addEventListener("input", () => { grow(); saveBuilderFormDraft(); });
+  });
+  ["q-correct", "q-topic"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", saveBuilderFormDraft);
+    if (el) el.addEventListener("change", saveBuilderFormDraft);
   });
 
   const qForm = document.getElementById("q-form");
@@ -1642,6 +1693,7 @@ function renderBuilderView() {
       setLoading(true, "Saving...");
       try {
         await saveMySetToCloud(sub.id);
+        clearBuilderFormDraft();
         haptic(12);
         showToast(isEdit ? "Question updated!" : `Question #${mySet.questions.length} saved!`, "success");
         renderBuilderView();
@@ -2837,7 +2889,9 @@ async function openHistorySubject(subId) {
 
   const isLiveSynced = typeof cbtLiveReady !== "undefined" && cbtLiveReady && currentUser && cbtLiveUid === currentUser.id;
   const subUsers = Object.values(db.attemptStatuses).filter((st) => st.subjectId === subId && st.submitted).map((st) => st.userId);
-  const allAttsWarm = sub && sub.status === "completed" && subUsers.length > 0 && subUsers.every((u) => Boolean(db.attempts[`${subId}_${u}`]));
+  const subAuthors = Object.values(db.setStatuses).filter((st) => st.subjectId === subId && st.status === "submitted" && st.count > 0).map((st) => st.authorId);
+  const allSetsWarm = subAuthors.length > 0 && subAuthors.every((aid) => Boolean(db.sets[`${subId}_${aid}`]));
+  const allAttsWarm = sub && sub.status === "completed" && subUsers.length > 0 && subUsers.every((u) => Boolean(db.attempts[`${subId}_${u}`])) && allSetsWarm;
 
   if (allAttsWarm && isLiveSynced) {
     renderHistoryLeaderboard(true);
@@ -2869,7 +2923,7 @@ function renderHistoryLeaderboard(canView = true) {
   const single = isSingleTest(sub);
   const ownerId = getTestOwnerId(sub);
 
-  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="openHistoryFolder('${esc(folderKey)}')">&larr; Back </button>`;
+  const backBtnHtml = `<button class="btn btn-sm btn-outline" onclick="cbtGoBackOr(() => openHistoryFolder('${escJs(folderKey)}'))">&larr; Back </button>`;
 
   if (!canView) {
     const isAdminHostLive = single && currentUser.role === "admin" && currentUser.id === ownerId && sub.allowAdminAttempt === false;
@@ -3106,6 +3160,8 @@ function openHistoryReviewViewer(mode = "solution", statusFilter = "all") {
       source: "group",
       title: titleText,
       mode: finalMode,
+      initialStatusFilter: finalFilter,
+      itemsAlreadyFiltered: true,
       preserveOrigChips: true,
       showFinishSummary: false,
       items,
@@ -3299,7 +3355,7 @@ function renderHistoryReview() {
 
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${sub.id}')">&larr; Ranking</button>
+      <button type="button" class="btn btn-sm btn-outline" onclick="cbtGoBackOr(() => openHistorySubject('${escJs(sub.id)}'))">&larr; Back</button>
       ${!single && historyAuthorFilter !== "all" ? `<button type="button" class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
     </div>
 
