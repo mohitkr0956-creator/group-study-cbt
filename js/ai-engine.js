@@ -396,8 +396,7 @@ async function prepareMediaPartsForAi(files) {
 function cbtResolveThinkingLevel(thinkingLevel, thinkingBudget) {
   if (thinkingLevel) {
     const up = String(thinkingLevel).trim().toUpperCase();
-    if (["LOW", "MEDIUM", "HIGH", "XHIGH"].includes(up)) return up;
-    if (up === "MINIMAL") return "LOW";
+    if (["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"].includes(up)) return up;
   }
   if (typeof thinkingBudget !== "number" || thinkingBudget <= 0) return "";
   if (thinkingBudget <= 1024) return "LOW";
@@ -431,7 +430,7 @@ async function cbtCallGeminiUnified({
     (responseSchema && responseSchema === CBT_AI_SCHEMAS.shortLineOnly && !useGoogleSearch && !useJudgeTier)
   );
   const resolvedLevel = cbtResolveThinkingLevel(
-    thinkingLevel || (isShortLineTask ? "LOW" : ""),
+    thinkingLevel || (isShortLineTask ? "MINIMAL" : ""),
     thinkingBudget
   );
 
@@ -480,11 +479,12 @@ async function cbtCallGeminiUnified({
     const isGemini4 = /^gemini-4/i.test(model);
     const isGemini3 = /^gemini-3/i.test(model);
     const isGemini25 = /^gemini-2\.5/i.test(model);
+    const skipTemperature = /^gemini-(4|3\.6|3\.5)/i.test(model);
 
     const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
     const genCfg = { maxOutputTokens: safeMaxOut };
 
-    if (!isGemini4 && typeof temperature === "number") {
+    if (!skipTemperature && typeof temperature === "number") {
       genCfg.temperature = temperature;
     }
 
@@ -500,6 +500,9 @@ async function cbtCallGeminiUnified({
         let lvl = resolvedLevel;
         if (lvl === "XHIGH" && !/^gemini-4-(hydrogen|neon)/i.test(model)) {
           lvl = "HIGH";
+        }
+        if (lvl === "MINIMAL" && isGemini4) {
+          lvl = "LOW";
         }
         if (lvl) {
           genCfg.thinkingConfig = { thinkingLevel: lvl };
@@ -669,9 +672,9 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
+            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
             aiModelKeyCooldown[pk] = Date.now() + 18000;
-            break;
+            continue;
           }
 
           const errData = await res.json().catch(() => ({}));
@@ -714,22 +717,22 @@ async function cbtCallGeminiUnified({
           }
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
+          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
           if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
             if (res.status === 503) saw503 = true;
             aiModelKeyCooldown[pk] = Date.now() + 25000;
             if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
-            break;
+            continue;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            attemptLogs.push(`${model}: Timeout`);
+            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
             aiModelKeyCooldown[pk] = Date.now() + 30000;
           } else {
-            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
+            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
           }
-          break;
+          continue;
         }
       }
     }
@@ -821,6 +824,9 @@ async function cbtRunParallelBatches({
   const failedItems = [];
 
   const worker = async (wIdx) => {
+    if (wIdx > 0 && !shouldAbort()) {
+      await new Promise((r) => setTimeout(r, wIdx * 600));
+    }
     while (queue.length > 0 && !shouldAbort()) {
       const job = queue.shift();
       if (!job) break;
@@ -836,8 +842,8 @@ async function cbtRunParallelBatches({
         if (!isRateLimit && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
           const mid = Math.ceil(job.items.length / 2);
           queue.unshift(
-            { items: job.items.slice(mid), batchIdx: job.batchIdx, depth: job.depth + 1 },
-            { items: job.items.slice(0, mid), batchIdx: job.batchIdx, depth: job.depth + 1 }
+            { items: job.items.slice(mid), batchIdx: job.batchIdx + 2, depth: job.depth + 1 },
+            { items: job.items.slice(0, mid), batchIdx: job.batchIdx + 1, depth: job.depth + 1 }
           );
           continue;
         }
@@ -1163,14 +1169,14 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
 function cbtHasLetterRefOption(opts) {
   const vals = [opts.A, opts.B, opts.C, opts.D].map((v) => String(v || ""));
   return vals.some((v) =>
-    /(?:\bboth\s*\(?[a-d]\)?|\beither\s*\(?[a-d]\)?|\bneither\s*\(?[a-d]\)?|\boption\s*[a-d]\b|\b[a-d]\s*(?:and|&|or)\s*[a-d]\b|[a-d]\s*(?:और|तथा|एवं|या)\s*[a-d]|उपर्युक्त\s*दोनों|उपरोक्त\s*दोनों)/i.test(v)
+    /(?:\b(?:both|either|neither)\s*[\(\[]?[a-d][\)\]]?\b|\boption\s*[\(\[]?[a-d][\)\]]?\b|(?:^|[\s,\(\[])[\(\[]?[a-d][\)\]]?\s*(?:and|&|or|और|तथा|एवं|व|या)\s*[\(\[]?[a-d][\)\]]?(?=[\s.,;:\)\]]|$)|(?:विकल्प|कथन)\s*[\(\[]?[a-d][\)\]]?|उपर्युक्त\s*दोनों|उपरोक्त\s*दोनों)/i.test(v)
   );
 }
 
 function cbtHasExplanationLetterRef(expText) {
   const s = String(expText || "");
   if (!s) return false;
-  return /(?:\b(?:option|opt\.?|choice|answer)\s*[\(\[]?[A-D][\)\]]?\b|(?:विकल्प|ऑप्शन|उत्तर)\s*[\(\[]?[A-D][\)\]]?)/i.test(s);
+  return /(?:\b(?:option|opt\.?|choice|answer)\s*[\(\[]?[A-D][\)\]]?\b|\b(?:both|either|neither)\s*[\(\[]?[A-D][\)\]]?\s*(?:and|&|or)\s*[\(\[]?[A-D][\)\]]?|(?:विकल्प|ऑप्शन|उत्तर|कथन)\s*[\(\[]?[A-D][\)\]]?(?=[\s.,;:\)\]]|$)|[\(\[]?[A-D][\)\]]\s*(?:और|तथा|एवं|व|या|and|&|or)\s*[\(\[]?[A-D][\)\]])/i.test(s);
 }
 
 function cbtIsFixedTailOption(val) {
@@ -1219,6 +1225,10 @@ function cbtRandomizeGeneratedQuiz(questions, opts = {}) {
     if (!q || !q.options || !allKeys.includes(q.correct)) return q;
     const o = q.options;
     if (cbtHasLetterRefOption(o) || cbtHasExplanationLetterRef(q.explanation)) return q;
+
+    // P1-17 Fix: If "All/None of the above" appears in A, B, or C (e.g. C="All of the above", D="None of the above"),
+    // NEVER shuffle options so their relative position stays 100% accurate!
+    if (cbtIsFixedTailOption(o.A) || cbtIsFixedTailOption(o.B) || cbtIsFixedTailOption(o.C)) return q;
 
     const tailFixedD = cbtIsFixedTailOption(o.D);
     if (tailFixedD && q.correct === "D") {
