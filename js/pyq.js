@@ -53,6 +53,45 @@ let pyqStudio = null;
 let pyqStudioFiles = [];
 let pyqBulkQueue = [];
 let pyqWrongRetryMap = {};
+const CBT_PYQ_WRONG_RETRY_KEY = "cbt_pyq_wrong_retry_v1";
+let pyqWrongRetryActiveSnap = null;
+
+function cbtSavePyqWrongRetrySnap() {
+  if (!currentUser || !pyqWrongRetryActiveSnap || !pyqWrongRetryActiveSnap.meta) {
+    try { sessionStorage.removeItem(CBT_PYQ_WRONG_RETRY_KEY); } catch (_) {}
+    return;
+  }
+  try {
+    sessionStorage.setItem(
+      CBT_PYQ_WRONG_RETRY_KEY,
+      JSON.stringify({ uid: currentUser.id, savedAt: Date.now(), snap: pyqWrongRetryActiveSnap })
+    );
+  } catch (_) {}
+}
+
+function cbtClearPyqWrongRetrySnap() {
+  pyqWrongRetryActiveSnap = null;
+  try { sessionStorage.removeItem(CBT_PYQ_WRONG_RETRY_KEY); } catch (_) {}
+}
+
+function cbtRestorePyqWrongRetryFromReload() {
+  if (!currentUser) return false;
+  try {
+    const raw = sessionStorage.getItem(CBT_PYQ_WRONG_RETRY_KEY);
+    if (!raw) return false;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.uid !== currentUser.id || !obj.snap || !obj.snap.meta) {
+      sessionStorage.removeItem(CBT_PYQ_WRONG_RETRY_KEY);
+      return false;
+    }
+    pyqViewActive = true;
+    if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+    renderPyqWrongRetrySummary(obj.snap);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 let pyqStudioVisibleLimit = 25;
 let pyqDraftSaveTimer = null;
 let pyqAuditState = null;
@@ -545,6 +584,11 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
   historySubjectId = null;
   historyInspectUserId = null;
   if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  pyqReadState = null;
+  if (typeof pyqStudio !== "undefined") pyqStudio = null;
+  if (typeof pyqAuditState !== "undefined") pyqAuditState = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  cbtClearPyqWrongRetrySnap();
   pyqCurrentSubject = null;
   pyqReviewId = null;
   pyqViewActive = true;
@@ -715,6 +759,11 @@ async function openPyqSubjectView(subjectKey, force = false) {
   historySubjectId = null;
   historyInspectUserId = null;
   if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  pyqReadState = null;
+  if (typeof pyqStudio !== "undefined") pyqStudio = null;
+  if (typeof pyqAuditState !== "undefined") pyqAuditState = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  cbtClearPyqWrongRetrySnap();
   pyqReviewId = null;
   pyqViewActive = true;
   pyqCurrentSubject = subjectKey;
@@ -890,7 +939,10 @@ async function startPyqExam(pyqId, opts = {}) {
     }
 
     let qs = allQs;
-    const isWrongRetry = Array.isArray(opts.wrongOnlyIds) && opts.wrongOnlyIds.length > 0;
+    cbtClearPyqWrongRetrySnap();
+  pyqReadState = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  const isWrongRetry = Array.isArray(opts.wrongOnlyIds) && opts.wrongOnlyIds.length > 0;
     if (isWrongRetry) {
       const idSet = new Set(opts.wrongOnlyIds);
       qs = allQs.filter((q) => idSet.has(q.id));
@@ -1693,7 +1745,13 @@ function startPyqWrongRetry(pyqId) {
 }
 
 function renderPyqWrongRetrySummary(snap) {
+  pyqWrongRetryActiveSnap = snap;
   pyqWrongRetryMap[snap.meta.id] = snap.wrongIds || [];
+  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
+  cbtSavePyqWrongRetrySnap();
+  if (typeof cbtPersistSessionRoute === "function") {
+    cbtPersistSessionRoute({ type: "pyqWrongRetry", pyqId: snap.meta.id });
+  }
   document.getElementById("main-view").innerHTML = `
     <div class="card hero-result-card anim-in">
       <h3>🔁 Wrong Questions Retry Complete!</h3>
@@ -1724,6 +1782,9 @@ async function openPyqReview(pyqId) {
   historySubjectId = null;
   historyInspectUserId = null;
   if (typeof pqReviewQuizId !== "undefined") pqReviewQuizId = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  pyqReadState = null;
+  cbtClearPyqWrongRetrySnap();
   const isSlimAtt = Boolean(pyqIndexCache.attempts && pyqIndexCache.attempts[pyqId] && pyqIndexCache.attempts[pyqId]._slim);
   const needIdx = !currentUser || pyqIndexCache.uid !== currentUser.id || isSlimAtt;
   const needLoad = needIdx || !Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId);
@@ -2053,6 +2114,8 @@ async function openPyqReadMode(pyqId) {
   historyFolder = null;
   historySubjectId = null;
   historyInspectUserId = null;
+  if (typeof pqHistoryViewActive !== "undefined") pqHistoryViewActive = false;
+  cbtClearPyqWrongRetrySnap();
   const needLoad =
     !currentUser ||
     pyqIndexCache.uid !== currentUser.id ||
