@@ -2370,14 +2370,15 @@ function cbtSnapBackCards(curCard, neighbor, dir, stage, stride, prevStageMinH) 
 }
 
 function cbtExInitSmartSwipe() {
-  const mainView = document.getElementById("main-view");
-  if (!mainView || mainView.__cbtSwipeBound) return;
-  mainView.__cbtSwipeBound = true;
+  if (document.__cbtSwipeBound) return;
+  document.__cbtSwipeBound = true;
 
-  const ignoreSelector = ".cbt-qstrip-bar, .friend-strip, .quick-bar, .result-switcher, .stats-chart-wrap, .pyq-exam-chip-row, input, textarea, select";
+  // Ignore top header, bottom action footer (Clear / Prev / Next), strips, modals & inputs
+  // so swiping ANYWHERE on the card OR in the empty space right above the bottom footer works!
+  const ignoreSelector = ".exam-header, .exam-footer, .cbt-uv-strip-wrap, .review-banner, #app-topbar, #bottom-nav, #modal-overlay, #palette-overlay, #loader-overlay, .cbt-qstrip-bar, .friend-strip, .quick-bar, .result-switcher, .stats-chart-wrap, .pyq-exam-chip-row, input, textarea, select";
 
   // Capture-phase stray-click guard right after a horizontal swipe
-  mainView.addEventListener(
+  document.addEventListener(
     "click",
     (ev) => {
       if (Date.now() < cbtSwipeSuppressClickUntil) {
@@ -2388,7 +2389,7 @@ function cbtExInitSmartSwipe() {
     true
   );
 
-  mainView.addEventListener(
+  document.addEventListener(
     "touchstart",
     (ev) => {
       cbtSwipeState.active = false;
@@ -2434,7 +2435,7 @@ function cbtExInitSmartSwipe() {
   );
 
   // 100% passive touchmove -> native 60fps vertical scroll + true 1:1 live-neighbor ViewPager drag!
-  mainView.addEventListener(
+  document.addEventListener(
     "touchmove",
     (ev) => {
       if (!cbtSwipeState.active || cbtSwipeState.verticalLocked || !ev.touches || ev.touches.length !== 1) return;
@@ -2567,8 +2568,8 @@ function cbtExInitSmartSwipe() {
     }
   };
 
-  mainView.addEventListener("touchend", (ev) => handleSwipeEnd(ev, false), { passive: true });
-  mainView.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
+  document.addEventListener("touchend", (ev) => handleSwipeEnd(ev, false), { passive: true });
+  document.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
 }
 
 /* =========================================================
