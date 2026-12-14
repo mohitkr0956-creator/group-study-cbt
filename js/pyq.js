@@ -1549,7 +1549,10 @@ async function finalizePyqExam(isAuto) {
   } catch (err) {
     console.error(err);
     if (pyqRun) pyqRun._submitting = false;
-    showToast("Save failed! Check your Firestore rules.", "warn");
+    showToast("Save failed! Check your internet and try again.", "warn");
+    if (pyqActiveMeta && pyqRun && getPyqRemainingSec() > 0) {
+      startPyqExamTimer();
+    }
   } finally {
     setLoading(false);
   }
@@ -5611,7 +5614,30 @@ async function savePyqBulkAuditFixes() {
         statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Saving Chapter ${i + 1}/${idsToSave.length}: <b>${esc(meta.title)}</b>...</div>`;
       }
 
-      const updatedMeta = { ...meta, totalQ: bank.length, updatedAt: Date.now() };
+      let nextSectionsMeta = Array.isArray(meta.sectionsMeta) ? meta.sectionsMeta : [];
+      if (meta.type === "full" && !meta.isMixed) {
+        const secOrder = [];
+        const secCounts = new Map();
+        nextSectionsMeta.forEach((s) => {
+          if (s && s.name && !secCounts.has(s.name)) {
+            secOrder.push(s.name);
+            secCounts.set(s.name, 0);
+          }
+        });
+        const fallbackSec = secOrder[0] || "General";
+        bank.forEach((q) => {
+          const sName = String((q && q.section) || fallbackSec).trim() || fallbackSec;
+          if (!secCounts.has(sName)) {
+            secOrder.push(sName);
+            secCounts.set(sName, 0);
+          }
+          secCounts.set(sName, (secCounts.get(sName) || 0) + 1);
+        });
+        nextSectionsMeta = secOrder
+          .map((name) => ({ name, count: secCounts.get(name) || 0 }))
+          .filter((s) => s.count > 0);
+      }
+      const updatedMeta = { ...meta, totalQ: bank.length, sectionsMeta: nextSectionsMeta, updatedAt: Date.now() };
       await savePyqToCloud(updatedMeta, bank);
       savedChapters++;
     }
