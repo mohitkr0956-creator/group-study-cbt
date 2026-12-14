@@ -3003,9 +3003,9 @@ function initExamShieldEngine() {
   if (cbtShieldInitDone) return;
   cbtShieldInitDone = true;
 
-  // Prevent accidental backdrop-click dismissal ONLY on the Unfinished Exam Resume Alert popup
+  // Prevent accidental backdrop-click dismissal on ALL popups/modals (must use ×, Cancel, or Back)
   document.addEventListener("click", (ev) => {
-    if (cbtShieldActiveModalSnap && ev.target && ev.target.id === "modal-overlay") {
+    if (ev.target && ev.target.id === "modal-overlay") {
       ev.stopImmediatePropagation();
       ev.preventDefault();
     }
