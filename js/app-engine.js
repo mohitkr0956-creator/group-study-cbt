@@ -3183,6 +3183,29 @@ function cbtAttachEngineAuthListeners() {
   });
 }
 
+// Offline -> Online Auto-Sync Recovery (zero UI clutter, zero data loss)
+window.addEventListener("offline", () => {
+  if (typeof showToast === "function") {
+    showToast("📡 Offline — your progress is saved locally", "warn");
+  }
+});
+
+window.addEventListener("online", () => {
+  if (!currentUser) return;
+  if (typeof showToast === "function") {
+    showToast("🌐 Back online — syncing saved progress...", "success");
+  }
+  cbtSyncServerTimeOffset(true).then(() => {
+    if (typeof cbtEnforceActiveExamTimeoutsNow === "function") cbtEnforceActiveExamTimeoutsNow();
+  }).catch(() => {});
+  if (cbtCloudSync.dirty) {
+    cbtCloudSyncFlushNow().catch(() => {});
+  }
+  if (typeof examSubjectId !== "undefined" && examSubjectId && typeof scheduleAttemptCloudSave === "function") {
+    scheduleAttemptCloudSave(examSubjectId);
+  }
+});
+
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => {
     if (typeof bootApp === "function") bootApp();
