@@ -1804,12 +1804,25 @@ if (document.readyState === "loading") {
 window.addEventListener("load", cbtBindAllNavWrappers);
 
 /* =========================================================
-   3. REAL-TIME AUTO-SYNC (BINA REFRESH KE LIVE DATA UPDATE)
+   3. REAL-TIME AUTO-SYNC (ALL FRIENDS + ADMIN • ZERO REFRESH)
+   - Live listeners on: subjects, setStatus, attemptStatus,
+     members, and pyqMeta
+   - Surgical Create-tab draft slot updates (never wipes Admin form!)
+   - Live Group Leaderboard auto-updates when any friend submits
+   - Live PYQ Hub / Full Mocks / Chapters auto-updates on Admin upload
+   - Deferred flush on modal close & instant resume sync after background
 ========================================================= */
 let cbtLiveUnsubs = [];
 let cbtLiveUid = "";
 let cbtLiveReady = false;
+let cbtLiveSetStReady = false;
+let cbtLivePyqReady = false;
 let cbtLiveRenderTimer = null;
+let cbtLivePyqRenderTimer = null;
+let cbtRealtimePendingCore = false;
+let cbtRealtimePendingPyq = false;
+let cbtLiveLeaderboardBusy = false;
+let cbtHiddenAtMs = 0;
 let cbtLastFocusSyncMs = 0;
 
 function stopRealtimeCoreSync() {
@@ -1819,51 +1832,192 @@ function stopRealtimeCoreSync() {
   cbtLiveUnsubs = [];
   cbtLiveUid = "";
   cbtLiveReady = false;
-  if (cbtLiveRenderTimer) {
-    clearTimeout(cbtLiveRenderTimer);
-    cbtLiveRenderTimer = null;
-  }
+  cbtLiveSetStReady = false;
+  cbtLivePyqReady = false;
+  cbtRealtimePendingCore = false;
+  cbtRealtimePendingPyq = false;
+  if (cbtLiveRenderTimer) { clearTimeout(cbtLiveRenderTimer); cbtLiveRenderTimer = null; }
+  if (cbtLivePyqRenderTimer) { clearTimeout(cbtLivePyqRenderTimer); cbtLivePyqRenderTimer = null; }
 }
 
-function cbtCanAutoRefreshView() {
-  if (!currentUser) return false;
-  if (builderSubjectId || examSubjectId || historySubjectId) return false;
-  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz) return false;
-  if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return false;
-  if (typeof pyqViewActive !== "undefined" && pyqViewActive) return false;
-  if (typeof revQuizActive !== "undefined" && revQuizActive) return false;
-  if (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) return false;
-  if (typeof cbtUvActive !== "undefined" && cbtUvActive) return false;
+function cbtIsAnyModalOrActiveExamOpen() {
+  if (examSubjectId) return true;
+  if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz) return true;
+  if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta) return true;
+  if (typeof revQuizActive !== "undefined" && revQuizActive) return true;
+  if (typeof cbtBlitzActive !== "undefined" && cbtBlitzActive) return true;
+  if (typeof cbtUvActive !== "undefined" && cbtUvActive) return true;
+  const mod = document.getElementById("modal-overlay");
+  if (mod && !mod.classList.contains("hidden")) return true;
+  const pal = document.getElementById("palette-overlay");
+  if (pal && !pal.classList.contains("hidden")) return true;
+  return false;
+}
 
+function cbtIsSafeToRefreshPyqViews() {
+  if (!currentUser || cbtIsAnyModalOrActiveExamOpen()) return false;
+  if (builderSubjectId || historySubjectId) return false;
+  if (typeof pyqStudio !== "undefined" && pyqStudio) return false;
+  if (typeof pyqAuditState !== "undefined" && pyqAuditState) return false;
+  if (typeof pyqReadState !== "undefined" && pyqReadState) return false;
+  if (typeof pyqReviewId !== "undefined" && pyqReviewId) return false;
+  if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return false;
   const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
-  if (cur && ["personalHistory", "personalReview", "pqExam", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqAudit", "pyqExam", "blitz", "revQuiz", "uvViewer"].includes(cur.type)) {
+  if (cur && ["personalHistory", "personalReview", "pyqStudio", "pyqAudit", "pyqRead", "pyqReview"].includes(cur.type)) {
     return false;
   }
-
-  const mod = document.getElementById("modal-overlay");
-  if (mod && !mod.classList.contains("hidden")) return false;
-  const pal = document.getElementById("palette-overlay");
-  if (pal && !pal.classList.contains("hidden")) return false;
-
-  const tag = document.activeElement ? document.activeElement.tagName : "";
-  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return false;
-
-  const titleEl = document.getElementById("sub-title");
-  if (activeTab === "create" && titleEl && titleEl.value.trim()) return false;
-
   return true;
+}
+
+function cbtRefreshLiveLeaderboardInBackground(subId) {
+  if (!currentUser || !subId || cbtLiveLeaderboardBusy) return;
+  if (historySubjectId !== subId || historyInspectUserId) return;
+  if (cbtIsAnyModalOrActiveExamOpen()) return;
+  cbtLiveLeaderboardBusy = true;
+  fetchHistorySubjectData(subId)
+    .then((unlocked) => {
+      if (!currentUser || historySubjectId !== subId || historyInspectUserId || cbtIsAnyModalOrActiveExamOpen()) return;
+      const savedY = cbtGetScrollY();
+      renderHistoryLeaderboard(unlocked);
+      if (savedY > 0) cbtRestoreScroll(savedY);
+    })
+    .catch(() => {})
+    .finally(() => {
+      cbtLiveLeaderboardBusy = false;
+    });
+}
+
+function cbtApplyRealtimeCoreRefreshNow() {
+  if (!currentUser) return;
+  updateLiveNavDot();
+
+  // If user is inside an active exam, modal, palette, or overlay -> defer cleanly until it closes
+  if (cbtIsAnyModalOrActiveExamOpen()) {
+    cbtRealtimePendingCore = true;
+    return;
+  }
+
+  // 1. Inside Question Builder: if Admin published or deleted this draft, notify immediately
+  if (builderSubjectId) {
+    const bSub = db.subjects.find((s) => s.id === builderSubjectId);
+    if (!bSub || bSub.status !== "draft") {
+      showToast(bSub && bSub.status === "live" ? `⚡ "${bSub.title}" is now Live!` : "This draft test was closed.", "warn");
+    }
+    return;
+  }
+
+  // 2. Group / Admin Test Ranking (Leaderboard) -> Live auto-reload when friends submit or Admin completes/fixes key!
+  if (historySubjectId) {
+    if (!historyInspectUserId) {
+      cbtRealtimePendingCore = false;
+      cbtRefreshLiveLeaderboardInBackground(historySubjectId);
+    }
+    return;
+  }
+
+  // Skip personal / PYQ sub-views (handled by PYQ sync)
+  if (typeof pyqViewActive !== "undefined" && pyqViewActive) return;
+  if (typeof pqReviewQuizId !== "undefined" && pqReviewQuizId) return;
+  const cur = cbtNavStack && cbtNavStack[cbtNavIdx];
+  if (cur && ["personalHistory", "personalReview", "pyqSubject", "pyqFull", "pyqReview", "pyqRead", "pyqStudio", "pyqAudit"].includes(cur.type)) {
+    return;
+  }
+
+  // 3. Create Tab -> Surgically update ONLY Live Notice & Draft Cards (works EVEN while Admin is typing in form!)
+  if (activeTab === "create") {
+    cbtRealtimePendingCore = false;
+    if (typeof refreshCreateTabDynamicSlots === "function" && refreshCreateTabDynamicSlots()) {
+      return;
+    }
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    const titleEl = document.getElementById("sub-title");
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || (titleEl && titleEl.value.trim())) {
+      cbtRealtimePendingCore = true;
+      return;
+    }
+    const savedY = cbtGetScrollY();
+    renderCreateTab();
+    if (savedY > 0) cbtRestoreScroll(savedY);
+    return;
+  }
+
+  // 4. Live Tab -> Auto-update Live exams, Ready/Submitted counts & status immediately
+  if (activeTab === "live") {
+    cbtRealtimePendingCore = false;
+    const savedY = cbtGetScrollY();
+    renderLiveTab();
+    if (savedY > 0) cbtRestoreScroll(savedY);
+    return;
+  }
+
+  // 5. All Tests Hub / Group & Admin Tests Folder -> Auto-update counts & newly completed tests
+  if (activeTab === "history") {
+    cbtRealtimePendingCore = false;
+    const savedY = cbtGetScrollY();
+    renderHistoryTab();
+    if (savedY > 0) cbtRestoreScroll(savedY);
+  }
 }
 
 function scheduleRealtimeViewRefresh() {
   if (cbtLiveRenderTimer) clearTimeout(cbtLiveRenderTimer);
   cbtLiveRenderTimer = setTimeout(() => {
     cbtLiveRenderTimer = null;
-    updateLiveNavDot();
-    if (!cbtCanAutoRefreshView()) return;
-    if (activeTab === "create") renderCreateTab();
-    else if (activeTab === "live") renderLiveTab();
-    else if (activeTab === "history") renderHistoryTab();
-  }, 180);
+    cbtApplyRealtimeCoreRefreshNow();
+  }, 140);
+}
+
+function cbtApplyRealtimePyqRefreshNow() {
+  if (!currentUser) return;
+  if (!cbtIsSafeToRefreshPyqViews()) {
+    cbtRealtimePendingPyq = true;
+    return;
+  }
+  cbtRealtimePendingPyq = false;
+
+  // A. All Tests Hub (update ONLY PYQ Full Mocks + Subject Folders slots in-place!)
+  if (activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive)) {
+    const fullBox = document.getElementById("alltests-pyq-full-slot");
+    const subBox = document.getElementById("alltests-pyq-subjects-slot");
+    if (fullBox && typeof buildPyqFullMocksHubHtml === "function") fullBox.innerHTML = buildPyqFullMocksHubHtml(false);
+    if (subBox && typeof buildPyqSubjectsHubHtml === "function") subBox.innerHTML = buildPyqSubjectsHubHtml(false);
+    return;
+  }
+
+  // B. PYQ Full Mocks Browser
+  if (typeof pyqViewActive !== "undefined" && pyqViewActive && !pyqCurrentSubject && !pyqReviewId && typeof renderPyqFullMocksList === "function") {
+    const savedY = cbtGetScrollY();
+    renderPyqFullMocksList();
+    if (savedY > 0) cbtRestoreScroll(savedY);
+    return;
+  }
+
+  // C. PYQ Subject Chapter List
+  if (typeof pyqViewActive !== "undefined" && pyqViewActive && pyqCurrentSubject && !pyqReviewId && typeof renderPyqSubjectChapterList === "function") {
+    const savedY = cbtGetScrollY();
+    renderPyqSubjectChapterList();
+    if (savedY > 0) cbtRestoreScroll(savedY);
+  }
+}
+
+function scheduleRealtimePyqRefresh() {
+  if (cbtLivePyqRenderTimer) clearTimeout(cbtLivePyqRenderTimer);
+  cbtLivePyqRenderTimer = setTimeout(() => {
+    cbtLivePyqRenderTimer = null;
+    cbtApplyRealtimePyqRefreshNow();
+  }, 160);
+}
+
+function cbtFlushDeferredRealtimeIfIdle() {
+  if (!currentUser || cbtIsAnyModalOrActiveExamOpen()) return;
+  if (cbtRealtimePendingCore) cbtApplyRealtimeCoreRefreshNow();
+  if (cbtRealtimePendingPyq) cbtApplyRealtimePyqRefreshNow();
+}
+
+function cbtGetPyqMetasSig(metas) {
+  return (Array.isArray(metas) ? metas : [])
+    .map((m) => `${m.id}:${m.title || ""}:${m.totalQ || 0}:${m.updatedAt || 0}:${m.subject || ""}:${m.examType || ""}`)
+    .join("|");
 }
 
 function startRealtimeCoreSync() {
@@ -1872,17 +2026,61 @@ function startRealtimeCoreSync() {
   stopRealtimeCoreSync();
   cbtLiveUid = currentUser.id;
 
+  // 1. MEMBERS (Add / Rename / Remove friends auto-syncs on everyone's phone!)
+  const unsubMem = fs.collection("members").orderBy("createdAt", "asc").onSnapshot(
+    (snap) => {
+      if (!currentUser) return;
+      const prevSig = getCoreSig();
+      db.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const freshMe = db.users.find((u) => u.id === currentUser.id);
+      if (!freshMe) {
+        const outBtn = document.getElementById("btn-logout");
+        if (outBtn) outBtn.click();
+        return;
+      }
+      currentUser = freshMe;
+      const ub = document.getElementById("user-badge");
+      if (ub) ub.textContent = `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
+      const fm = document.getElementById("btn-manage-users");
+      if (fm) fm.classList.toggle("hidden", currentUser.role !== "admin");
+      if (getCoreSig() !== prevSig) {
+        saveCoreCache();
+        scheduleRealtimeViewRefresh();
+      }
+    },
+    (err) => console.warn("Live members sync:", err)
+  );
+
+  // 2. SUBJECTS (Group & Admin Direct Tests: Created / Live / Completed / Deleted / Answer Key Fixed)
   const unsubSub = fs.collection("subjects").orderBy("createdAt", "asc").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
-      const prevLiveIds = new Set(db.subjects.filter((s) => s.status === "live").map((s) => s.id));
+      const prevMap = new Map(db.subjects.map((s) => [s.id, s]));
       db.subjects = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
       if (cbtLiveReady) {
-        const newlyLive = db.subjects.find((s) => s.status === "live" && !prevLiveIds.has(s.id));
+        const newlyLive = db.subjects.find((s) => {
+          const old = prevMap.get(s.id);
+          return s.status === "live" && (!old || old.status !== "live");
+        });
         if (newlyLive && activeTab !== "live" && !examSubjectId) {
           haptic(18);
           showToast(`⚡ "${newlyLive.title}" is now Live!`, "success");
+        }
+        const newlyDone = db.subjects.find((s) => {
+          const old = prevMap.get(s.id);
+          return s.status === "completed" && old && old.status !== "completed";
+        });
+        if (newlyDone && !examSubjectId) {
+          showToast(`🏁 "${newlyDone.title}" completed — Ranking unlocked!`, "success");
+        }
+        // Invalidate stale stats cache if Admin fixed an Answer Key (updatedAt bumped)
+        const keyFixed = db.subjects.find((s) => {
+          const old = prevMap.get(s.id);
+          return old && (Number(s.updatedAt) || 0) > (Number(old.updatedAt) || 0);
+        });
+        if (keyFixed && typeof statsLoadedForUid !== "undefined") {
+          statsLoadedForUid = null;
         }
       }
 
@@ -1897,12 +2095,27 @@ function startRealtimeCoreSync() {
     (err) => console.warn("Live subjects sync:", err)
   );
 
+  // 3. SET STATUS (Every Friend's Draft Question Count & Final Ready Lock!)
   const unsubSetSt = fs.collection("setStatus").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
+      const prevMap = db.setStatuses || {};
       const nextMap = {};
       snap.forEach((d) => { nextMap[d.id] = d.data(); });
       db.setStatuses = nextMap;
+
+      if (cbtLiveSetStReady && currentUser && !examSubjectId) {
+        Object.entries(nextMap).forEach(([k, v]) => {
+          if (!v || v.authorId === currentUser.id) return;
+          const old = prevMap[k];
+          if (v.status === "submitted" && (!old || old.status !== "submitted")) {
+            const friendName = getUser(v.authorId).name.split(" ")[0];
+            showToast(`✅ ${friendName} locked their set (${v.count || 0} Qs Ready)!`, "success");
+          }
+        });
+      }
+      cbtLiveSetStReady = true;
+
       if (getCoreSig() !== prevSig) {
         saveCoreCache();
         scheduleRealtimeViewRefresh();
@@ -1911,6 +2124,7 @@ function startRealtimeCoreSync() {
     (err) => console.warn("Live setStatus sync:", err)
   );
 
+  // 4. ATTEMPT STATUS (Every Friend's Exam Submission -> Live Counts + Live Ranking!)
   const unsubAttSt = fs.collection("attemptStatus").onSnapshot(
     (snap) => {
       const prevSig = getCoreSig();
@@ -1925,7 +2139,57 @@ function startRealtimeCoreSync() {
     (err) => console.warn("Live attemptStatus sync:", err)
   );
 
-  cbtLiveUnsubs = [unsubSub, unsubSetSt, unsubAttSt];
+  // 5. PYQ META (Admin Chapter PYQs & Full Mocks: Upload / Edit / AI Audit / Delete auto-syncs to all friends!)
+  const unsubPyqMeta = fs.collection("pyqMeta").orderBy("createdAt", "asc").onSnapshot(
+    (snap) => {
+      if (!currentUser || typeof pyqIndexCache === "undefined") return;
+      const nextMetas = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const prevMetas = Array.isArray(pyqIndexCache.metas) ? pyqIndexCache.metas : [];
+      const prevSig = cbtGetPyqMetasSig(prevMetas);
+      const nextSig = cbtGetPyqMetasSig(nextMetas);
+
+      if (cbtLivePyqReady && prevSig !== nextSig) {
+        const prevIds = new Set(prevMetas.map((m) => m.id));
+        const nextIds = new Set(nextMetas.map((m) => m.id));
+
+        // Clear RAM question cache for any edited or deleted PYQ so friends always get fresh questions/answers
+        if (typeof pyqBankCache !== "undefined") {
+          prevMetas.forEach((oldM) => {
+            if (!nextIds.has(oldM.id)) {
+              delete pyqBankCache[oldM.id];
+              if (typeof pyqBankCacheMetaTs !== "undefined") delete pyqBankCacheMetaTs[oldM.id];
+            }
+          });
+          nextMetas.forEach((m) => {
+            const cachedTs = typeof pyqBankCacheMetaTs !== "undefined" ? (Number(pyqBankCacheMetaTs[m.id]) || 0) : 0;
+            if (cachedTs > 0 && (Number(m.updatedAt) || 0) > cachedTs) {
+              delete pyqBankCache[m.id];
+            }
+          });
+        }
+
+        // Notify non-admin friends gently when Admin uploads a new PYQ Chapter/Set
+        if (currentUser.role !== "admin" && !cbtIsAnyModalOrActiveExamOpen()) {
+          const added = nextMetas.find((m) => !prevIds.has(m.id));
+          if (added) {
+            showToast(`📚 New PYQ added: "${added.title}"`, "success");
+          }
+        }
+      }
+
+      pyqIndexCache.metas = nextMetas;
+      if (pyqIndexCache.uid === currentUser.id && typeof cbtSavePyqIndexSessionCache === "function") {
+        cbtSavePyqIndexSessionCache();
+      }
+      if (prevSig !== nextSig) {
+        scheduleRealtimePyqRefresh();
+      }
+      cbtLivePyqReady = true;
+    },
+    (err) => console.warn("Live pyqMeta sync:", err)
+  );
+
+  cbtLiveUnsubs = [unsubMem, unsubSub, unsubSetSt, unsubAttSt, unsubPyqMeta];
 }
 
 if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtLiveWrapped) {
@@ -1939,14 +2203,52 @@ if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtL
   window.enterAppScreen = wrappedEnter;
 }
 
+// Flush deferred realtime UI updates right after any modal/palette closes
+["closeModal", "closePaletteDrawer"].forEach((fnName) => {
+  const origFn = window[fnName];
+  if (typeof origFn === "function" && !origFn.__cbtRtFlushWrapped) {
+    const wrapped = function (...args) {
+      const r = origFn.apply(this, args);
+      setTimeout(cbtFlushDeferredRealtimeIfIdle, 60);
+      return r;
+    };
+    wrapped.__cbtWrapped = origFn.__cbtWrapped;
+    wrapped.__cbtBlitzWrapped = origFn.__cbtBlitzWrapped;
+    wrapped.__cbtRtFlushWrapped = true;
+    window[fnName] = wrapped;
+  }
+});
+
 /* Logout cleanup handled by cbtAttachEngineAuthListeners() */
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden || !currentUser) return;
+  if (document.hidden) {
+    cbtHiddenAtMs = Date.now();
+    return;
+  }
+  if (!currentUser) return;
   const now = Date.now();
-  if (now - cbtLastFocusSyncMs < 300000) return;
+  const awayMs = cbtHiddenAtMs > 0 ? now - cbtHiddenAtMs : 0;
+  cbtHiddenAtMs = 0;
+
+  // Ensure live listeners stay attached & flush any deferred update on returning from WhatsApp/background
+  if (!cbtLiveUnsubs.length || cbtLiveUid !== currentUser.id) {
+    startRealtimeCoreSync();
+  }
+  cbtFlushDeferredRealtimeIfIdle();
+
+  // If away >= 15s (mobile sleep can briefly stall WebSockets), silently verify fresh core metadata
+  if (awayMs >= 15000 && !cbtIsAnyModalOrActiveExamOpen()) {
+    const oldSig = getCoreSig();
+    loadCoreData()
+      .then(() => {
+        if (currentUser && getCoreSig() !== oldSig) scheduleRealtimeViewRefresh();
+      })
+      .catch(() => {});
+  }
+
+  if (now - cbtLastFocusSyncMs < 180000) return;
   cbtLastFocusSyncMs = now;
-  // Silent background refresh without wiping RAM cache (0 spinner flash!)
   if (typeof loadPyqIndex === "function" && !pyqViewActive && !examSubjectId) {
     loadPyqIndex(true).catch(() => {});
   }
@@ -2701,9 +3003,9 @@ function initExamShieldEngine() {
   if (cbtShieldInitDone) return;
   cbtShieldInitDone = true;
 
-  // Prevent accidental backdrop-click dismissal ONLY on the Unfinished Exam Resume Alert popup
+  // Prevent accidental backdrop-click dismissal on ALL popups/modals (must use ×, Cancel, or Back)
   document.addEventListener("click", (ev) => {
-    if (cbtShieldActiveModalSnap && ev.target && ev.target.id === "modal-overlay") {
+    if (ev.target && ev.target.id === "modal-overlay") {
       ev.stopImmediatePropagation();
       ev.preventDefault();
     }
@@ -3203,6 +3505,11 @@ window.addEventListener("online", () => {
   }
   if (typeof examSubjectId !== "undefined" && examSubjectId && typeof scheduleAttemptCloudSave === "function") {
     scheduleAttemptCloudSave(examSubjectId);
+  } else if (typeof loadCoreData === "function") {
+    const oldSig = getCoreSig();
+    loadCoreData().then(() => {
+      if (currentUser && getCoreSig() !== oldSig) scheduleRealtimeViewRefresh();
+    }).catch(() => {});
   }
 });
 
