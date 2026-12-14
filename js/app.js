@@ -85,6 +85,9 @@ let examAuthorId = null;
 let examQIndex = 0;
 let examAuthorIndices = {}; // Har friend ke last question number ki memory
 let activeQuestionId = null;
+let activeQMonoStart = 0;
+let activeQWallStart = 0;
+let activeQBaseSec = 0;
 let examScreenMode = "runner"; // 'runner' | 'summary' | 'list' | 'filtered'
 let filteredMode = null;       // 'unattempted' | 'marked'
 let filteredQueue = [];
@@ -124,6 +127,16 @@ function esc(str = "") {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function escJs(str = "") {
+  return String(str == null ? "" : str)
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, " ");
 }
 
 function uid(prefix = "id") {
@@ -193,6 +206,14 @@ function hasSubmittedStatus(subjectId, userId) {
 
 function round2(n) {
   return Math.round(n * 100) / 100;
+}
+
+function cbtCalcNegDeduction(wrong, negMark) {
+  const w = Number(wrong) || 0;
+  const nm = Number(negMark) || 0;
+  if (w <= 0 || nm <= 0) return 0;
+  if (Math.abs(nm - 0.33) < 0.005) return w / 3;
+  return w * nm;
 }
 
 function stopAllTimers() {
@@ -1197,10 +1218,10 @@ function renderCreateTab() {
               <label>Negative Marking</label>
               <select id="sub-neg">
                 <option value="0">No Negative (0)</option>
-                <option value="0.25">1/4 (-0.25)</option>
-                <option value="0.33">1/3 (-0.33)</option>
-                <option value="0.5">1/2 (-0.50)</option>
-                <option value="1">Full (-1.00)</option>
+                <option value="0.25">-0.25 per wrong (1/4 of 1m)</option>
+                <option value="0.33">-1/3 per wrong (exact 0.333)</option>
+                <option value="0.5">-0.50 per wrong (1/2 of 1m)</option>
+                <option value="1">-1.00 per wrong</option>
               </select>
             </div>
           </div>
@@ -1515,8 +1536,8 @@ function renderBuilderView() {
               ${
                 !isLocked
                   ? `<div style="display:flex;gap:6px;flex-shrink:0;">
-                       <button class="btn btn-sm btn-outline" onclick="editDraftQ('${q.id}')">Edit</button>
-                       <button class="btn btn-sm btn-danger-outline" onclick="deleteDraftQ('${q.id}')">Del</button>
+                       <button class="btn btn-sm btn-outline" onclick="editDraftQ('${escJs(q.id)}')">Edit</button>
+                       <button class="btn btn-sm btn-danger-outline" onclick="deleteDraftQ('${escJs(q.id)}')">Del</button>
                      </div>`
                   : ""
               }
@@ -1692,11 +1713,12 @@ function renderBuilderView() {
       if (topicVal) qData.topic = topicVal;
       if (expVal) qData.explanation = expVal;
 
-      const isEdit = Boolean(editingQuestionId);
+      const prevQuestions = mySet.questions.slice();
+      const prevEditId = editingQuestionId;
+      const isEdit = Boolean(prevEditId);
       if (isEdit) {
-        const idx = mySet.questions.findIndex((q) => q.id === editingQuestionId);
+        const idx = mySet.questions.findIndex((q) => q.id === prevEditId);
         if (idx !== -1) mySet.questions[idx] = qData;
-        editingQuestionId = null;
       } else {
         mySet.questions.push(qData);
       }
@@ -1704,11 +1726,14 @@ function renderBuilderView() {
       setLoading(true, "Saving...");
       try {
         await saveMySetToCloud(sub.id);
+        editingQuestionId = null;
         clearBuilderDraft();
         haptic(12);
         showToast(isEdit ? "Question updated!" : `Question #${mySet.questions.length} saved!`, "success");
         renderBuilderView();
       } catch (err) {
+        mySet.questions = prevQuestions;
+        editingQuestionId = prevEditId;
         showToast("Save failed! Check if the test is already live.", "warn");
       } finally {
         setLoading(false);
@@ -1722,6 +1747,7 @@ function cancelEditQ() { editingQuestionId = null; renderBuilderView(); }
 
 async function deleteDraftQ(qId) {
   const mySet = getSet(builderSubjectId, currentUser.id);
+  const prevQuestions = mySet.questions.slice();
   mySet.questions = mySet.questions.filter((q) => q.id !== qId);
   setLoading(true, "Deleting...");
   try {
@@ -1729,6 +1755,7 @@ async function deleteDraftQ(qId) {
     showToast("Question deleted");
     renderBuilderView();
   } catch (err) {
+    mySet.questions = prevQuestions;
     showToast("Delete failed.", "warn");
   } finally {
     setLoading(false);
@@ -1738,6 +1765,7 @@ async function deleteDraftQ(qId) {
 async function toggleMySetReady(makeReady) {
   const sub = db.subjects.find((s) => s.id === builderSubjectId);
   const mySet = getSet(builderSubjectId, currentUser.id);
+  const prevStatus = mySet.status;
   if (makeReady) {
     if (mySet.questions.length === 0) { showToast("Add at least 1 question first.", "warn"); return; }
     if (mySet.questions.length < sub.targetQ) {
@@ -1755,6 +1783,7 @@ async function toggleMySetReady(makeReady) {
     showToast(makeReady ? "Set locked as Final Ready!" : "Set unlocked for editing", makeReady ? "success" : "default");
     renderBuilderView();
   } catch (err) {
+    mySet.status = prevStatus;
     showToast("Update failed.", "warn");
   } finally {
     setLoading(false);
@@ -2011,6 +2040,28 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
   }
 }
 
+function flushLiveQTime(subId, attemptRef = null) {
+  if (!currentUser || !subId || !activeQuestionId) return;
+  const att = attemptRef || getAttempt(subId, currentUser.id);
+  if (!att || att.submittedAt) return;
+  if (!att.qTimes) att.qTimes = {};
+  if (activeQMonoStart > 0) {
+    const sub = db.subjects.find((s) => s.id === subId);
+    const maxCap = Math.max(60, ((sub && sub.timeMin) || 60) * 60);
+    const monoD = Math.max(0, Math.floor((performance.now() - activeQMonoStart) / 1000));
+    const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    const wallD = activeQWallStart > 0 ? Math.max(0, Math.floor((nowW - activeQWallStart) / 1000)) : 0;
+    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+    const nextVal = activeQBaseSec + delta;
+    if (nextVal > (att.qTimes[activeQuestionId] || 0)) {
+      att.qTimes[activeQuestionId] = nextVal;
+    }
+    activeQBaseSec = att.qTimes[activeQuestionId] || 0;
+    activeQMonoStart = performance.now();
+    activeQWallStart = nowW;
+  }
+}
+
 function startExamTimerLoop(sub) {
   stopAllTimers();
   const attempt = getAttempt(sub.id, currentUser.id);
@@ -2034,12 +2085,23 @@ function startExamTimerLoop(sub) {
     }
     if (activeQuestionId && (examScreenMode === "runner" || examScreenMode === "filtered")) {
       if (!attempt.qTimes) attempt.qTimes = {};
-      attempt.qTimes[activeQuestionId] = (attempt.qTimes[activeQuestionId] || 0) + 1;
-      const qEl = document.getElementById("live-q-timer");
-      if (qEl) qEl.textContent = `⏱ ${formatClock(attempt.qTimes[activeQuestionId])}`;
-      if (attempt.qTimes[activeQuestionId] % 5 === 0) {
-        scheduleAttemptCloudSave(sub.id);
+      const prevVal = attempt.qTimes[activeQuestionId] || 0;
+      if (activeQMonoStart <= 0) {
+        activeQBaseSec = prevVal;
+        activeQMonoStart = performance.now();
+        activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
       }
+      const monoD = Math.max(0, Math.floor((performance.now() - activeQMonoStart) / 1000));
+      const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+      const wallD = activeQWallStart > 0 ? Math.max(0, Math.floor((nowW - activeQWallStart) / 1000)) : 0;
+      const maxCap = Math.max(60, (sub.timeMin || 60) * 60);
+      const curSpent = activeQBaseSec + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+      if (curSpent > prevVal) {
+        attempt.qTimes[activeQuestionId] = curSpent;
+        if (curSpent % 5 === 0) scheduleAttemptCloudSave(sub.id);
+      }
+      const qEl = document.getElementById("live-q-timer");
+      if (qEl) qEl.textContent = `⏱ ${formatClock(attempt.qTimes[activeQuestionId] || 0)}`;
     }
   }, 1000);
 }
@@ -2093,14 +2155,24 @@ function renderExamScreen() {
   if (!sub || !attempt) return switchTab("live");
 
   if (examScreenMode === "summary") {
-    if (activeQuestionId) scheduleAttemptCloudSave(examSubjectId);
+    if (activeQuestionId) {
+      flushLiveQTime(examSubjectId, attempt);
+      scheduleAttemptCloudSave(examSubjectId);
+    }
     activeQuestionId = null;
+    activeQMonoStart = 0;
+    activeQWallStart = 0;
     renderExamSummaryView(sub, attempt);
     return;
   }
   if (examScreenMode === "list") {
-    if (activeQuestionId) scheduleAttemptCloudSave(examSubjectId);
+    if (activeQuestionId) {
+      flushLiveQTime(examSubjectId, attempt);
+      scheduleAttemptCloudSave(examSubjectId);
+    }
     activeQuestionId = null;
+    activeQMonoStart = 0;
+    activeQWallStart = 0;
     renderFilteredListView(sub, attempt);
     return;
   }
@@ -2129,12 +2201,22 @@ function renderExamScreen() {
     isLast = friendIdx === sets.length - 1 && examQIndex === currentSetObj.set.questions.length - 1;
   }
 
-  if (activeQuestionId && activeQuestionId !== activeQ.id) {
-    scheduleAttemptCloudSave(examSubjectId);
-  }
-  activeQuestionId = activeQ.id;
-
   if (!attempt.qTimes) attempt.qTimes = {};
+  if (activeQuestionId && activeQuestionId !== activeQ.id) {
+    flushLiveQTime(examSubjectId, attempt);
+    scheduleAttemptCloudSave(examSubjectId);
+    activeQuestionId = activeQ.id;
+    activeQBaseSec = attempt.qTimes[activeQ.id] || 0;
+    activeQMonoStart = performance.now();
+    activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  } else if (!activeQuestionId || activeQMonoStart <= 0) {
+    activeQuestionId = activeQ.id;
+    activeQBaseSec = attempt.qTimes[activeQ.id] || 0;
+    activeQMonoStart = performance.now();
+    activeQWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  } else {
+    flushLiveQTime(examSubjectId, attempt);
+  }
   const qSpentSec = attempt.qTimes[activeQ.id] || 0;
 
   if (!attempt.visited[activeQ.id]) {
@@ -2176,7 +2258,7 @@ function renderExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${activeQ.id}', '${k}')">
+      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -2204,7 +2286,7 @@ function renderExamScreen() {
                   : `<span class="muted" style="margin-left:8px;font-size:12px;">By ${esc(activeAuthor.name)}</span>`
               }
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${activeQ.id}')">
+            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -2216,7 +2298,7 @@ function renderExamScreen() {
       </div>
 
       <div class="exam-footer">
-        <button class="btn btn-sm btn-outline" onclick="clearAnswer('${activeQ.id}')">Clear</button>
+        <button class="btn btn-sm btn-outline" onclick="clearAnswer('${escJs(activeQ.id)}')">Clear</button>
         <button class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="${prevFn}">&larr; Prev</button>
         <div class="exam-footer-right">
           <button class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="${nextFn}">${nextLabel} &rarr;</button>
@@ -2623,11 +2705,14 @@ function confirmFinalSubmit(subId) {
 
 async function finalizeSubjectExam(subId, isAuto) {
   stopAllTimers();
-  activeQuestionId = null;
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
 
   const sub = db.subjects.find((s) => s.id === subId);
   const attempt = getAttempt(subId, currentUser.id);
+  if (sub && attempt && !attempt.submittedAt) flushLiveQTime(subId, attempt);
+  activeQuestionId = null;
+  activeQMonoStart = 0;
+  activeQWallStart = 0;
   if (!attempt || attempt.submittedAt || attempt._submitting) return;
   attempt._submitting = true;
 
@@ -2646,7 +2731,7 @@ async function finalizeSubjectExam(subId, isAuto) {
       }
     });
     const aMax = round2(aTotal * sub.marksPerQ);
-    const aMarks = round2(aCor * sub.marksPerQ - aWrg * sub.negMark);
+    const aMarks = round2(aCor * sub.marksPerQ - cbtCalcNegDeduction(aWrg, sub.negMark));
     byAuthor.push({
       authorId: user.id,
       authorName: user.name,
@@ -2666,7 +2751,7 @@ async function finalizeSubjectExam(subId, isAuto) {
   });
 
   const maxMarks = round2(totalQ * sub.marksPerQ);
-  const marks = round2(correct * sub.marksPerQ - wrong * sub.negMark);
+  const marks = round2(correct * sub.marksPerQ - cbtCalcNegDeduction(wrong, sub.negMark));
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
 
   attempt.submittedAt = Date.now();
@@ -2958,10 +3043,40 @@ function renderHistoryLeaderboard(canView = true) {
     return;
   }
 
+  const getAttTotalTimeSec = (att) => {
+    if (!att) return Infinity;
+    if (att.qTimes && typeof att.qTimes === "object") {
+      const s = Object.values(att.qTimes).reduce((acc, v) => acc + (Number(v) || 0), 0);
+      if (s > 0) return s;
+    }
+    if (att.submittedAt && att.startedAt && att.submittedAt >= att.startedAt) {
+      return Math.floor((att.submittedAt - att.startedAt) / 1000);
+    }
+    return Infinity;
+  };
+
   const submittedList = db.users
     .map((u) => ({ user: u, attempt: getAttempt(sub.id, u.id) }))
-    .filter((x) => x.attempt && x.attempt.submittedAt)
-    .sort((a, b) => b.attempt.result.marks - a.attempt.result.marks);
+    .filter((x) => x.attempt && x.attempt.submittedAt && x.attempt.result)
+    .sort((a, b) => {
+      const ra = a.attempt.result;
+      const rb = b.attempt.result;
+      // 1. Marks / Number (Highest first)
+      if ((rb.marks || 0) !== (ra.marks || 0)) return (rb.marks || 0) - (ra.marks || 0);
+      // 2. Percent (Highest first)
+      if ((rb.percent || 0) !== (ra.percent || 0)) return (rb.percent || 0) - (ra.percent || 0);
+      // 3. Accuracy (Highest first)
+      const accA = ra.attempted > 0 ? ra.correct / ra.attempted : 0;
+      const accB = rb.attempted > 0 ? rb.correct / rb.attempted : 0;
+      if (Math.abs(accB - accA) > 0.0001) return accB - accA;
+      // 4. Fewer Wrong (Lowest first)
+      if ((ra.wrong || 0) !== (rb.wrong || 0)) return (ra.wrong || 0) - (rb.wrong || 0);
+      // 5. Faster Total Time (Lowest first)
+      const tA = getAttTotalTimeSec(a.attempt);
+      const tB = getAttTotalTimeSec(b.attempt);
+      if (tA !== tB) return tA - tB;
+      return (a.attempt.submittedAt || 0) - (b.attempt.submittedAt || 0);
+    });
 
   const pending = db.users.filter((u) => {
     if (single && sub.allowAdminAttempt === false && u.id === ownerId) return false;
@@ -3108,11 +3223,11 @@ function buildHistoryReviewViewerItems(sub, targetUser, attempt, mode = "solutio
           <div class="q-meta-strip">
             ${!single ? `<span class="q-meta-pill pill-author">✍️ Set by <b>${esc(author.name.split(" ")[0])}</b></span>` : ""}
             ${timedSolvers.length > 0 ? `<span class="q-meta-pill pill-avg-time">📊 Avg: <b>${formatQTime(avgSec)}</b></span>` : ""}
-            <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${sub.id}', '${author.id}', '${q.id}')">
+            <button type="button" class="q-meta-pill pill-solved-btn" onclick="openQuestionSolversModal('${escJs(sub.id)}', '${escJs(author.id)}', '${escJs(q.id)}')">
               ✓ <b>${rightSolversCount}/${eligibleSolvers.length}</b> Right <span class="pill-arrow">↗</span>
             </button>
             ${speedTagHtml}
-            ${currentUser && currentUser.role === "admin" && typeof openFixAnswerKeyModal === "function" ? `<button type="button" class="q-meta-pill" style="background:#fffbeb;color:#b45309;border-color:#fcd34d;cursor:pointer;font-weight:800;" onclick="openFixAnswerKeyModal('${sub.id}', '${author.id}', '${q.id}')">🔧 Fix Ans</button>` : ""}
+            ${currentUser && currentUser.role === "admin" && typeof openFixAnswerKeyModal === "function" ? `<button type="button" class="q-meta-pill" style="background:#fffbeb;color:#b45309;border-color:#fcd34d;cursor:pointer;font-weight:800;" onclick="openFixAnswerKeyModal('${escJs(sub.id)}', '${escJs(author.id)}', '${escJs(q.id)}')">🔧 Fix Ans</button>` : ""}
           </div>`;
       }
 
