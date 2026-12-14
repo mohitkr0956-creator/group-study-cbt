@@ -1392,6 +1392,7 @@ async function startRevisionQuiz() {
     backToSubId: null,
     isSkippedMode
   };
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
   haptic(15);
   if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
@@ -1471,6 +1472,7 @@ function startTestReattemptPractice(subId) {
     title: `Re-Attempt Practice • ${sub.title}`,
     backToSubId: subId
   };
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
   haptic(15);
   if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
   renderRevisionQuiz();
@@ -1512,6 +1514,7 @@ function cbtFlashNextCard() {
   if (revQuizIdx < revQuizItems.length - 1) {
     revQuizIdx++;
     revFlashFlipped = cbtIsFlashCardFlipped(revQuizItems[revQuizIdx]);
+    if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
     if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
     renderVaultFlashcardScreen();
   } else {
@@ -1576,6 +1579,10 @@ function finishRevisionQuizNow() {
     revQuizStreakCredited = true;
   }
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
+  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
+  }
   renderRevisionQuiz();
 }
 
@@ -1734,6 +1741,7 @@ function pickRevisionOpt(uidKey, opt) {
     }
   }
   revQuizAnswers[uidKey] = opt;
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
   renderRevisionQuiz();
 }
 
@@ -1804,8 +1812,9 @@ async function startVaultFlashcards(retryItems = null) {
     isSkippedMode
   };
 
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
   if (typeof cbtNavRecord === "function") {
-    cbtNavRecord({ type: "revQuiz" });
+    cbtNavRecord({ type: "revQuiz", finished: false });
   }
   haptic(14);
   if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
@@ -1819,6 +1828,7 @@ function flipVaultFlashcard() {
   haptic(10);
   revFlashFlippedMap[item.uidKey] = true;
   revFlashFlipped = true;
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
   renderVaultFlashcardScreen();
 }
 
@@ -1839,6 +1849,7 @@ function rateVaultFlashcard(remembered) {
   if (revQuizIdx < revQuizItems.length - 1) {
     revQuizIdx++;
     revFlashFlipped = cbtIsFlashCardFlipped(revQuizItems[revQuizIdx]);
+    if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
     if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
     renderVaultFlashcardScreen();
   } else {
@@ -1856,6 +1867,10 @@ function finishVaultFlashcards() {
     revQuizStreakCredited = true;
   }
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
+  if (typeof cbtSaveRevQuizReloadSnap === "function") cbtSaveRevQuizReloadSnap();
+  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
+    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
+  }
   renderVaultFlashcardScreen();
 }
 
@@ -3160,6 +3175,7 @@ let pqRun = null;
 let pqTimer = null;
 
 // Personal History & Review State
+let pqHistoryViewActive = false;
 let pqHistCatFilter = "all";
 let pqReviewQuizId = null;
 let pqReviewStatusFilter = "all";
@@ -3181,6 +3197,7 @@ function resetPersonalQuizzesCache() {
   stopPersonalQuizMode();
   pqCache = { uid: "", list: [] };
   pqReviewQuizId = null;
+  pqHistoryViewActive = false;
 }
 
 let pqLoadPromise = null;
@@ -3805,6 +3822,7 @@ async function startPersonalExam(quizId, isReattempt = false) {
     if (typeof stopPyqMode === "function") stopPyqMode();
     examSubjectId = null;
     builderSubjectId = null;
+    pqHistoryViewActive = false;
 
     pqActiveQuiz = quiz;
     pqRun = {
@@ -4356,6 +4374,7 @@ async function openPersonalHistoryView(force = false) {
 }
 
 function renderPersonalHistoryList() {
+  pqHistoryViewActive = true;
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const list = pqCache.uid === currentUser.id ? pqCache.list : [];
   const completed = list.filter((q) => q.status === "completed" && q.attempt && q.attempt.result);
@@ -4452,6 +4471,7 @@ function renderPersonalHistoryList() {
 
 function openPersonalQuizReview(quizId) {
   haptic(10);
+  pqHistoryViewActive = false;
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   historyFolder = null;
   historySubjectId = null;
