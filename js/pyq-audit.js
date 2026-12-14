@@ -789,7 +789,7 @@ function cbtClearPyqAuditSessionSnap() {
   try { sessionStorage.removeItem(CBT_PYQ_AUDIT_SNAP_KEY); } catch (_) {}
 }
 
-async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
+async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh = false) {
   if (!currentUser || currentUser.role !== "admin") {
     showToast("Only Admin can run AI Audit.", "warn");
     return;
@@ -803,7 +803,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
 
   setLoading(true, "Loading chapters for AI Audit...");
   try {
-    await loadPyqIndex(false);
+    await loadPyqIndex(Boolean(forceFresh));
     const items =
       scopeType === "full"
         ? pyqIndexCache.metas.filter(
