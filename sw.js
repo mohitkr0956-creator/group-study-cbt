@@ -1,4 +1,4 @@
-const CACHE_NAME = "gapshap-cbt-v4";
+const CACHE_NAME = "gapshap-cbt-v5";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -54,11 +54,14 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // 2. App files (HTML/CSS/JS) -> Network-First so new updates apply immediately (zero mixed-JS bug),
-  //    with automatic cache fallback when offline!
+// 2. App files (HTML/CSS/JS) -> Network-First with instant update revalidation
   if (url.origin === self.location.origin) {
+    const req = e.request.mode === "navigate"
+      ? e.request
+      : new Request(e.request.url, { cache: "no-cache" });
+
     e.respondWith(
-      fetch(e.request)
+      fetch(req)
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
@@ -66,7 +69,10 @@ self.addEventListener("fetch", (e) => {
           }
           return res;
         })
-        .catch(() => caches.match(e.request))
+        .catch(() =>
+          caches.match(e.request, { ignoreSearch: true })
+            .then((hit) => hit || (e.request.mode === "navigate" ? caches.match("./index.html") : undefined))
+        )
     );
   }
 });
