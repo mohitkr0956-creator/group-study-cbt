@@ -31,8 +31,8 @@ function cbtP2IsWebGrounded(resObj) {
 
 function cbtP2GetPaceMs(apiKeys, isLiteTask = false) {
   const kLen = Array.isArray(apiKeys) ? apiKeys.length : 1;
-  if (isLiteTask) return kLen === 1 ? 1200 : 700;
-  return kLen === 1 ? 2500 : 1200;
+  if (isLiteTask) return kLen === 1 ? 700 : 350;
+  return kLen === 1 ? 1200 : 600;
 }
 
 /* =========================================================
@@ -251,8 +251,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
     const adaptiveBatches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      11000,
-      25
+      mode === "exp_only" ? 9000 : 7200,
+      mode === "exp_only" ? 20 : 15
     );
     const concurrency = Math.min(apiKeys.length, 2);
 
@@ -281,8 +281,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
               thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
-              maxOutputTokens: 65536,
-              timeoutMs: 90000
+              maxOutputTokens: 32768,
+              timeoutMs: 50000
             }
           );
           lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -335,10 +335,10 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingLevel: "LOW",
+            thinkingBudget: 1024,
+            maxOutputTokens: 32768,
+            timeoutMs: 55000
           }
         );
 
@@ -393,11 +393,11 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
     let sawWebGrounded = false;
 
     if (suspects.length > 0 && pyqStudio) {
-      statusText = `⏳ Pass 1 done (${suspects.length} flagged) • Starting Pass 2 Judge in 3s...`;
+      statusText = `⏳ Pass 1 done (${suspects.length} flagged) • Starting Pass 2 Judge...`;
       updateLiveBanner();
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 1500));
 
-      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 7000, 8);
+      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
       let judgedCount = 0;
 
       await cbtRunParallelBatches({
@@ -423,10 +423,10 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
                 useJudgeTier: true,
                 useGoogleSearch: cbtP2IsPaidMode(),
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-                thinkingLevel: "HIGH",
-                thinkingBudget: 8192,
-                maxOutputTokens: 65536,
-                timeoutMs: 120000
+                thinkingLevel: "MEDIUM",
+                thinkingBudget: 2500,
+                maxOutputTokens: 32768,
+                timeoutMs: 65000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
@@ -602,12 +602,12 @@ window.runPyqBulkAuditScan = async function () {
       return;
     }
 
-    // Smart 25-Q batching (~60% fewer API calls!)
+    // Fast 15-Q Pass-1 / 20-Q Lite adaptive batching (zero 120s timeout hang!)
     const batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      11000,
-      25
+      mode === "exp_only" ? 9000 : 7200,
+      mode === "exp_only" ? 20 : 15
     );
 
     if (mode === "exp_only") {
@@ -635,8 +635,8 @@ window.runPyqBulkAuditScan = async function () {
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
               thinkingLevel: "MINIMAL",
               thinkingBudget: 1024,
-              maxOutputTokens: 65536,
-              timeoutMs: 90000
+              maxOutputTokens: 32768,
+              timeoutMs: 50000
             }
           );
           st.usedModel = resObj.usedModel || st.usedModel;
@@ -700,10 +700,10 @@ window.runPyqBulkAuditScan = async function () {
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingLevel: "LOW",
+            thinkingBudget: 1024,
+            maxOutputTokens: 32768,
+            timeoutMs: 55000
           }
         );
 
@@ -770,11 +770,11 @@ window.runPyqBulkAuditScan = async function () {
     // PASS 2: STRICT JUDGE ONLY ON FLAGGED QUESTIONS (8 Qs / batch)
     let sawWebGrounded = false;
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
-      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} flagged) • Starting Pass 2 Judge in 3s...`;
+      statusText = `⏳ Pass 1 complete (${pass1Suspects.length} flagged) • Starting Pass 2 Judge...`;
       updateBanner();
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 1500));
 
-      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 7000, 8);
+      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 5500, 6);
       let judgedSoFar = 0;
 
       await cbtRunParallelBatches({
@@ -800,10 +800,10 @@ window.runPyqBulkAuditScan = async function () {
                 useJudgeTier: true,
                 useGoogleSearch: cbtP2IsPaidMode(),
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-                thinkingLevel: "HIGH",
-                thinkingBudget: 8192,
-                maxOutputTokens: 65536,
-                timeoutMs: 120000
+                thinkingLevel: "MEDIUM",
+                thinkingBudget: 2500,
+                maxOutputTokens: 32768,
+                timeoutMs: 65000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
@@ -939,8 +939,8 @@ window.resumePendingBulkPass1 = async function () {
     const batches = cbtBuildAdaptiveBatches(
       workQueue,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      11000,
-      25
+      mode === "exp_only" ? 9000 : 7200,
+      mode === "exp_only" ? 20 : 15
     );
 
     if (mode === "exp_only") {
@@ -957,8 +957,8 @@ window.resumePendingBulkPass1 = async function () {
             responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
             thinkingLevel: "MINIMAL",
             thinkingBudget: 1024,
-            maxOutputTokens: 65536,
-            timeoutMs: 90000
+            maxOutputTokens: 32768,
+            timeoutMs: 50000
           });
           st.usedModel = resObj.usedModel || st.usedModel;
           const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1003,10 +1003,10 @@ window.resumePendingBulkPass1 = async function () {
         const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
           useJudgeTier: false,
           responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-          thinkingLevel: "HIGH",
-          thinkingBudget: 4096,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingLevel: "LOW",
+          thinkingBudget: 1024,
+          maxOutputTokens: 32768,
+          timeoutMs: 55000
         });
         st.usedModel = resObj.usedModel || st.usedModel;
         const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1104,7 +1104,7 @@ window.retryPendingBulkPass2 = async function () {
 
   setLoading(true, `⚖️ Retrying Pass 2 Judge (${queue.length} Qs)...`);
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 7000, 8);
+    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 5500, 6);
     const existingUids = new Set(st.mismatches.map((x) => x.uid));
     let sawWeb = false;
 
@@ -1120,10 +1120,10 @@ window.retryPendingBulkPass2 = async function () {
             useJudgeTier: true,
             useGoogleSearch: cbtP2IsPaidMode(),
             responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 8192,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingLevel: "MEDIUM",
+            thinkingBudget: 2500,
+            maxOutputTokens: 32768,
+            timeoutMs: 65000
           });
           st.usedModel = jRes.usedModel || st.usedModel;
           if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
@@ -1224,9 +1224,9 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       preferWebSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
       thinkingLevel: "HIGH",
-      thinkingBudget: 8192,
+      thinkingBudget: 4096,
       maxOutputTokens: 16384,
-      timeoutMs: 110000
+      timeoutMs: 55000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -1315,9 +1315,9 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       preferWebSearch: true,
       responseSchema: CBT_AI_SCHEMAS.pass2Judge,
       thinkingLevel: "HIGH",
-      thinkingBudget: 8192,
+      thinkingBudget: 4096,
       maxOutputTokens: 16384,
-      timeoutMs: 110000
+      timeoutMs: 55000
     });
 
     const jItem = jRes && jRes.items && jRes.items[0];
@@ -1674,7 +1674,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   try {
     const lang = pyqStudio.expLang || "Hindi";
     const modelPref = pyqStudio.expModelPref || "smart";
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 7000, 8);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 5500, 6);
 
     await cbtRunParallelBatches({
       batches: judgeBatches,
@@ -1687,10 +1687,10 @@ window.reverifyStudioFlaggedOnly = async function () {
           useJudgeTier: true,
           useGoogleSearch: cbtP2IsPaidMode(),
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingLevel: "HIGH",
-          thinkingBudget: 8192,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingLevel: "MEDIUM",
+          thinkingBudget: 2500,
+          maxOutputTokens: 32768,
+          timeoutMs: 65000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
@@ -1778,7 +1778,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   let sawWeb = false;
 
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 7000, 8);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
     await cbtRunParallelBatches({
       batches: judgeBatches,
       concurrency: 1,
@@ -1790,10 +1790,10 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           useJudgeTier: true,
           useGoogleSearch: cbtP2IsPaidMode(),
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
-          thinkingLevel: "HIGH",
-          thinkingBudget: 8192,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingLevel: "MEDIUM",
+          thinkingBudget: 2500,
+          maxOutputTokens: 32768,
+          timeoutMs: 65000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
