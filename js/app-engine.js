@@ -311,7 +311,8 @@ function cbtSaveRevQuizReloadSnap() {
         answers: typeof revQuizAnswers !== "undefined" ? revQuizAnswers : {},
         meta: typeof revQuizMeta !== "undefined" ? revQuizMeta : { title: "Revision Practice", backToSubId: null },
         flashMode: typeof revFlashMode !== "undefined" ? Boolean(revFlashMode) : false,
-        flashFlipped: typeof revFlashFlipped !== "undefined" ? Boolean(revFlashFlipped) : false
+        flashFlipped: typeof revFlashFlipped !== "undefined" ? Boolean(revFlashFlipped) : false,
+        flashFlippedMap: typeof revFlashFlippedMap !== "undefined" && revFlashFlippedMap ? { ...revFlashFlippedMap } : {}
       })
     );
   } catch (_) {}
@@ -335,7 +336,16 @@ function cbtRestoreRevQuizFromReload() {
     revQuizActive = true;
     revQuizMeta = snap.meta || { title: "Revision Practice", backToSubId: null };
     revFlashMode = Boolean(snap.flashMode);
-    revFlashFlipped = Boolean(snap.flashFlipped);
+    if (typeof revFlashFlippedMap !== "undefined") {
+      revFlashFlippedMap = snap.flashFlippedMap && typeof snap.flashFlippedMap === "object" ? { ...snap.flashFlippedMap } : {};
+      if (snap.flashFlipped && revQuizItems[revQuizIdx] && revQuizItems[revQuizIdx].uidKey) {
+        revFlashFlippedMap[revQuizItems[revQuizIdx].uidKey] = true;
+      }
+    }
+    revFlashFlipped = Boolean(
+      snap.flashFlipped ||
+      (revQuizItems[revQuizIdx] && revQuizItems[revQuizIdx].uidKey && ((typeof revFlashFlippedMap !== "undefined" && revFlashFlippedMap[revQuizItems[revQuizIdx].uidKey]) || revQuizAnswers[revQuizItems[revQuizIdx].uidKey]))
+    );
 
     if (revFlashMode && typeof renderVaultFlashcardScreen === "function") {
       renderVaultFlashcardScreen();
@@ -549,7 +559,13 @@ function cbtGetCurrentRenderedRoute() {
     return { type: "pyqAudit", scopeType: pyqAuditState.scopeType || "chapter", scopeKey: pyqAuditState.scopeKey || "" };
   }
   if (typeof pyqStudio !== "undefined" && pyqStudio) {
-    return { type: "pyqStudio", studioType: pyqStudio.type, editId: pyqStudio.isEdit ? pyqStudio.id : null, presetSubject: pyqStudio.subject || null };
+    return {
+      type: "pyqStudio",
+      studioType: pyqStudio.type,
+      editId: pyqStudio.isEdit ? pyqStudio.id : null,
+      presetSubject: pyqStudio.isEdit ? null : (pyqStudio._presetSubject || null),
+      originTab: pyqStudio.originTab || "create"
+    };
   }
   if (typeof pyqReadState !== "undefined" && pyqReadState && pyqReadState.meta) {
     return {
@@ -1336,6 +1352,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
 
       case "pyqStudio": {
         if (currentUser.role === "admin" && typeof openPyqUploadStudio === "function") {
+          cbtSetNavActiveTab(route.originTab || (route.editId || route.presetSubject ? "history" : "create"));
           asyncPromise = openPyqUploadStudio(route.studioType || "chapter", route.editId || null, route.presetSubject || null);
         } else {
           cbtSetNavActiveTab("create");
@@ -2911,10 +2928,24 @@ function cbtCloudSyncApplyAfterLoad() {
   if (typeof cbtExApplyTheme === "function") {
     cbtExApplyTheme(d.theme || "light", false);
   }
+  // Never flash Stats / Smart 10-Q Blitz behind the loader while restoring a fullscreen viewer or exam!
+  if (typeof cbtIsRestoring !== "undefined" && cbtIsRestoring) return;
+
+  const isRev = typeof revQuizActive !== "undefined" && revQuizActive;
+  const isBlitz = typeof cbtBlitzActive !== "undefined" && cbtBlitzActive;
+  const isUv = typeof cbtUvActive !== "undefined" && cbtUvActive;
+
+  // If Flashcards or Revision Quiz was restored on refresh before cloud sync arrived, update Leitner Box badge in-place!
+  if (isRev && (typeof revQuizFinished === "undefined" || !revQuizFinished)) {
+    if (typeof revFlashMode !== "undefined" && revFlashMode && typeof renderVaultFlashcardScreen === "function") {
+      try { renderVaultFlashcardScreen(); } catch (_) {}
+    } else if (typeof renderRevisionQuiz === "function") {
+      try { renderRevisionQuiz(); } catch (_) {}
+    }
+    return;
+  }
+
   if (typeof activeTab !== "undefined" && activeTab === "stats") {
-    const isRev = typeof revQuizActive !== "undefined" && revQuizActive;
-    const isBlitz = typeof cbtBlitzActive !== "undefined" && cbtBlitzActive;
-    const isUv = typeof cbtUvActive !== "undefined" && cbtUvActive;
     if (!isRev && !isBlitz && !isUv) {
       if (typeof renderStatsDashboard === "function") {
         try {
