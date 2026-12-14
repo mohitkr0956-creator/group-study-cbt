@@ -31,7 +31,12 @@ function cbtExLoadPrefs() {
     document.documentElement.style.removeProperty("--cbt-font-scale");
   } catch (_) {}
 
-  if (typeof cbtCloudSyncGet === "function" && currentUser) {
+  try {
+    const fast = localStorage.getItem("cbt_theme_fast_v1");
+    if (fast === "dark" || fast === "light") cbtExTheme = fast;
+  } catch (_) {}
+
+  if (typeof cbtCloudSyncGet === "function" && currentUser && typeof cbtCloudSync !== "undefined" && cbtCloudSync.loaded) {
     const cloudTheme = (cbtCloudSyncGet() || {}).theme;
     if (cloudTheme === "dark" || cloudTheme === "light") {
       cbtExTheme = cloudTheme;
@@ -43,6 +48,7 @@ function cbtExLoadPrefs() {
 function cbtExApplyTheme(mode, persist = true) {
   cbtExTheme = mode === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", cbtExTheme);
+  try { localStorage.setItem("cbt_theme_fast_v1", cbtExTheme); } catch (_) {}
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
     metaTheme.setAttribute("content", cbtExTheme === "dark" ? "#090d16" : "#0b1120");
@@ -1746,16 +1752,7 @@ function cbtExRenamePaletteButtons() {
    - All 4 options start BLANK -> 1 tap shows Right/Wrong + Short Line
    - 0% impact on official exam score, attempts, or My Stats
 ========================================================= */
-let cbtTbActive = false;
-let cbtTbState = {
-  pyqId: "",
-  title: "",
-  backType: "chapter", // 'chapter' | 'full'
-  backKey: "",
-  items: [],
-  idx: 0,
-  localPicks: {} // qId -> 'A'|'B'|'C'|'D' (local only, never saved to cloud)
-};
+let cbtTbActive = false; // Kept false for legacy guard compatibility
 
 function cbtTbScrollChipIntoView(barEl, smooth = false) {
   if (!barEl) return;
@@ -1837,336 +1834,7 @@ function cbtTbBindDesktopStripScroll(barEl) {
   );
 }
 
-function cbtTbBindAttemptedPyqCards() {
-  const view = document.getElementById("main-view");
-  if (!view) return;
-
-  const cards = view.querySelectorAll(".card.perf-card");
-  cards.forEach((card) => {
-    if (card.__cbtTbBound) return;
-    const analysisBtn = card.querySelector('button[onclick^="openPyqReview("]');
-    if (!analysisBtn) return;
-
-    const m = String(analysisBtn.getAttribute("onclick") || "").match(/openPyqReview\('([^']+)'\)/);
-    if (!m || !m[1]) return;
-    const pyqId = m[1];
-
-    card.__cbtTbBound = true;
-    card.classList.add("cbt-tb-tap-card");
-    card.addEventListener("click", (ev) => {
-      if (ev.target && ev.target.closest && ev.target.closest("button, a, input, select, textarea")) {
-        return;
-      }
-      cbtOpenPyqDirectPractice(pyqId);
-    });
-  });
-}
-
-async function cbtOpenPyqDirectPractice(pyqId, restoreOpts = null) {
-  if (!currentUser || !pyqId) return;
-  if (typeof haptic === "function") haptic(12);
-
-  const needNetwork =
-    (typeof pyqIndexCache === "undefined" || !pyqIndexCache || pyqIndexCache.uid !== currentUser.id) ||
-    !(typeof pyqBankCache !== "undefined" && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId));
-  if (needNetwork) setLoading(true, "Loading questions...");
-  try {
-    const forceFresh = Boolean(restoreOpts && restoreOpts.forceFresh);
-    if (typeof loadPyqIndex === "function") await loadPyqIndex(forceFresh);
-    const meta = typeof pyqIndexCache !== "undefined" && pyqIndexCache.metas.find((m) => m.id === pyqId);
-    const attDoc = typeof pyqIndexCache !== "undefined" && pyqIndexCache.attempts[pyqId];
-    if (!meta || !attDoc || !attDoc.lastAttempt) {
-      showToast("Attempt this chapter exam first.", "warn");
-      return;
-    }
-
-    const rawQs = typeof fetchPyqQuestions === "function" ? await fetchPyqQuestions(pyqId, forceFresh) : [];
-    const questions =
-      typeof getOrderedPyqQuestions === "function"
-        ? getOrderedPyqQuestions(meta, rawQs)
-        : rawQs;
-
-    if (!questions.length) {
-      showToast("Could not load questions.", "warn");
-      return;
-    }
-
-    const answers = attDoc.lastAttempt.answers || {};
-    const marked = attDoc.lastAttempt.marked || {};
-
-    const items = questions.map((q, idx) => {
-      const origChosen = answers[q.id] || null;
-      const origStatus = !origChosen ? "skipped" : origChosen === q.correct ? "right" : "wrong";
-      const sk = `pyq_${pyqId}_${q.id}`;
-      const exMk = Boolean(marked[q.id]);
-      const effStar = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(sk, exMk) : exMk;
-      return {
-        qNum: idx + 1,
-        starKey: sk,
-        examMarked: exMk,
-        q,
-        origStatus,
-        isStar: effStar,
-        metaLabel: q.section || q.examTag || ""
-      };
-    });
-
-    cbtTbActive = true;
-    cbtTbState = {
-      pyqId,
-      title: meta.title || "Practice",
-      backType: meta.type === "full" ? "full" : "chapter",
-      backKey: meta.type === "full" ? (typeof pyqCurrentFullFilter !== "undefined" ? pyqCurrentFullFilter : meta.examType || "all") : (meta.subject || (typeof pyqCurrentSubject !== "undefined" ? pyqCurrentSubject : "")),
-      items,
-      idx: restoreOpts ? Math.max(0, Math.min(Number(restoreOpts.idx) || 0, items.length - 1)) : 0,
-      localPicks: restoreOpts && restoreOpts.localPicks && typeof restoreOpts.localPicks === "object" ? { ...restoreOpts.localPicks } : {}
-    };
-
-    const tbFromRefresh = Boolean(restoreOpts && restoreOpts.fromRefresh);
-    const alreadyTbState = Boolean(window.history.state && window.history.state.cbtTbDirect);
-    if (!alreadyTbState) {
-      if (tbFromRefresh) {
-        if (typeof cbtDirectOverlayNeedsRearm !== "undefined") cbtDirectOverlayNeedsRearm = { kind: "tb", pyqId };
-      } else {
-        try {
-          window.history.pushState({ cbtTbDirect: true, pyqId }, "", `#tb_${pyqId}`);
-        } catch (_) {}
-      }
-    }
-
-    if (typeof setExamChrome === "function") setExamChrome(true);
-    window.scrollTo({ top: 0, behavior: "instant" });
-    cbtTbRenderDirectScreen();
-  } catch (err) {
-    console.error(err);
-    showToast("Failed to load. Please try again.", "warn");
-  } finally {
-    if (needNetwork) setLoading(false);
-  }
-}
-
-function cbtClosePyqDirectPractice(fromPopstate = false) {
-  if (!cbtTbActive) return;
-  const backType = cbtTbState.backType;
-  const backKey = cbtTbState.backKey;
-  cbtTbActive = false;
-  if (typeof setExamChrome === "function") setExamChrome(false);
-
-  if (!fromPopstate && window.history.state && window.history.state.cbtTbDirect) {
-    try {
-      if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
-      window.history.back();
-    } catch (_) {}
-  }
-
-  window.scrollTo({ top: 0, behavior: "instant" });
-  if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
-  if (backType === "full" && typeof renderPyqFullMocksList === "function") {
-    if (typeof pyqViewActive !== "undefined") pyqViewActive = true;
-    if (typeof pyqCurrentFullFilter !== "undefined" && backKey) pyqCurrentFullFilter = backKey;
-    renderPyqFullMocksList();
-  } else if (typeof renderPyqSubjectChapterList === "function") {
-    if (typeof pyqViewActive !== "undefined") pyqViewActive = true;
-    if (typeof pyqCurrentSubject !== "undefined" && backKey) pyqCurrentSubject = backKey;
-    renderPyqSubjectChapterList();
-  } else if (typeof switchTab === "function") {
-    switchTab("history");
-  }
-  if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {
-    cbtPersistSessionRoute(cbtGetCurrentRenderedRoute());
-  }
-}
-
-function cbtTbJumpTo(idx) {
-  if (!cbtTbActive || !cbtTbState.items.length) return;
-  if (idx < 0 || idx >= cbtTbState.items.length) return;
-  if (typeof haptic === "function") haptic(8);
-  cbtTbState.idx = idx;
-  cbtTbRenderDirectScreen();
-}
-
-function cbtTbPrev() {
-  if (!cbtTbActive || cbtTbState.idx <= 0) return;
-  cbtTbState.idx--;
-  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
-  cbtTbRenderDirectScreen();
-}
-
-function cbtTbNext() {
-  if (!cbtTbActive || cbtTbState.idx >= cbtTbState.items.length - 1) return;
-  cbtTbState.idx++;
-  if ((window.scrollY || 0) > 10) window.scrollTo({ top: 0, behavior: "instant" });
-  cbtTbRenderDirectScreen();
-}
-
-function cbtTbToggleCurrentStar(btnEl = null) {
-  if (!cbtTbActive || !cbtTbState.items.length) return;
-  const item = cbtTbState.items[cbtTbState.idx];
-  if (!item || !item.starKey || typeof cbtToggleQuestionStar !== "function") return;
-  const nextVal = cbtToggleQuestionStar(item.starKey, Boolean(item.examMarked));
-  item.isStar = nextVal;
-  if (btnEl) {
-    btnEl.classList.toggle("active", nextVal);
-    btnEl.textContent = nextVal ? "★ Starred" : "☆ Star";
-  }
-  if (typeof showToast === "function") {
-    showToast(nextVal ? "★ Saved to Star Vault" : "☆ Removed from Star Vault");
-  }
-}
-
-function cbtTbPickOption(qId, opt) {
-  if (!cbtTbActive || !qId) return;
-  if (cbtTbState.localPicks[qId]) return;
-  if (typeof haptic === "function") haptic(12);
-  cbtTbState.localPicks[qId] = opt;
-
-  const item = cbtTbState.items[cbtTbState.idx];
-  const card = document.querySelector("#main-view .cbt-tb-card");
-  if (!item || !item.q || item.q.id !== qId || !card) {
-    cbtTbRenderDirectScreen();
-    return;
-  }
-
-  const q = item.q;
-  card.querySelectorAll(".option-btn").forEach((btn) => {
-    const kEl = btn.querySelector(".opt-key");
-    const k = kEl ? kEl.textContent.trim() : "";
-    btn.classList.remove("opt-correct", "opt-wrong", "selected");
-    if (k === q.correct) btn.classList.add("opt-correct");
-    else if (k === opt && opt !== q.correct) btn.classList.add("opt-wrong");
-  });
-
-  const expText = q.explanation ? String(q.explanation).trim() : "";
-  if (expText && !card.querySelector(".cbt-tb-exp")) {
-    const navRow = card.querySelector(".cbt-tb-nav-row");
-    const expDiv = document.createElement("div");
-    expDiv.className = "exp-box cbt-tb-exp";
-    expDiv.innerHTML = cbtFormatExpHtml(expText);
-    if (navRow && navRow.parentNode) navRow.parentNode.insertBefore(expDiv, navRow);
-    else card.appendChild(expDiv);
-  }
-}
-
-function cbtTbBuildCardHtml(idx) {
-  if (!cbtTbState || !cbtTbState.items[idx]) return "";
-  const item = cbtTbState.items[idx];
-  const q = item.q;
-  const picked = cbtTbState.localPicks[q.id] || null;
-  const recPill =
-    item.origStatus === "right"
-      ? `<span class="cbt-tb-record-pill rec-right">✓ Exam: Right</span>`
-      : item.origStatus === "wrong"
-      ? `<span class="cbt-tb-record-pill rec-wrong">✕ Exam: Wrong</span>`
-      : `<span class="cbt-tb-record-pill rec-skip">⏭ Exam: Skip</span>`;
-  const optsHtml = ["A", "B", "C", "D"]
-    .map((k) => {
-      let cls = "option-btn";
-      if (picked) {
-        if (k === q.correct) cls += " opt-correct";
-        else if (k === picked && picked !== q.correct) cls += " opt-wrong";
-      }
-      return `<button type="button" class="${cls}" onclick="cbtTbPickOption('${q.id}', '${k}')">
-        <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(q.options[k])}</span>
-      </button>`;
-    })
-    .join("");
-  const expText = q.explanation ? String(q.explanation).trim() : "";
-  const feedbackHtml = picked && expText
-    ? `<div class="exp-box cbt-tb-exp">${cbtFormatExpHtml(expText)}</div>`
-    : "";
-  const isSt = item.starKey && typeof cbtIsQuestionStarred === "function"
-    ? cbtIsQuestionStarred(item.starKey, Boolean(item.examMarked))
-    : Boolean(item.isStar);
-  item.isStar = isSt;
-  return `
-    <div class="card cbt-tb-card">
-      <div class="card-header cbt-tb-card-head">
-        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;flex:1 1 auto;">
-          <span class="q-num-badge">Q${item.qNum}</span>
-          ${item.metaLabel ? `<span class="badge badge-completed">${esc(item.metaLabel)}</span>` : ""}
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-          <button type="button" class="mark-toggle cbt-star-pill ${isSt ? "active" : ""}" onclick="cbtTbToggleCurrentStar(this)">${isSt ? "★ Starred" : "☆ Star"}</button>
-          ${recPill}
-        </div>
-      </div>
-
-      <div class="q-text cbt-tb-qtext" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
-      ${optsHtml}
-      ${feedbackHtml}
-    </div>`;
-}
-
-function cbtTbRenderDirectScreen() {
-  if (!cbtTbActive || !cbtTbState.items.length) return;
-  const view = document.getElementById("main-view");
-  if (!view) return;
-
-  if (typeof setExamChrome === "function") setExamChrome(true);
-
-  const item = cbtTbState.items[cbtTbState.idx] || cbtTbState.items[0];
-  const total = cbtTbState.items.length;
-  const isFirst = cbtTbState.idx === 0;
-  const isLast = cbtTbState.idx === total - 1;
-  const cardHtml = cbtTbBuildCardHtml(cbtTbState.idx);
-
-  const footerHtml = `
-    <button type="button" class="btn btn-outline" ${isFirst ? "disabled" : ""} onclick="cbtTbPrev()">&larr; Prev</button>
-    <button type="button" class="btn btn-primary" ${isLast ? "disabled" : ""} onclick="cbtTbNext()">Next &rarr;</button>`;
-
-  const existingStage = document.getElementById("cbt-tb-stage");
-  const existingStrip = document.getElementById("cbt-tb-strip");
-  const existingFooter = document.getElementById("cbt-tb-footer");
-  if (existingStage && existingStrip && existingFooter && existingStage.dataset.pyqId === cbtTbState.pyqId) {
-    existingStage.innerHTML = cardHtml;
-    existingFooter.innerHTML = footerHtml;
-    const countEl = document.getElementById("cbt-tb-top-count");
-    if (countEl) countEl.textContent = `Q ${item.qNum}/${total}`;
-    const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
-    if (prevCur) prevCur.classList.remove("is-current");
-    const nextCur = existingStrip.children[cbtTbState.idx];
-    if (nextCur) nextCur.classList.add("is-current");
-    cbtTbScrollChipIntoView(existingStrip, true);
-    return;
-  }
-
-  const stripHtml = cbtTbState.items
-    .map((it, i) => {
-      const cls = it.origStatus === "right" ? "st-right" : it.origStatus === "wrong" ? "st-wrong" : "";
-      const cur = i === cbtTbState.idx ? "is-current" : "";
-      return `<button type="button" class="cbt-qchip ${cls} ${cur}" onclick="cbtTbJumpTo(${i})">${it.qNum}</button>`;
-    })
-    .join("");
-
-  view.innerHTML = `
-    <div class="exam-header">
-      <div class="exam-head-left">
-        <button type="button" class="btn btn-sm btn-glass" onclick="cbtClosePyqDirectPractice(false)">&larr; Back</button>
-        <div class="exam-title-wrap">
-          <div class="exam-sub-name">${esc(cbtTbState.title)}</div>
-          <div class="exam-sub-meta">🎯 Quick Practice • Score Safe</div>
-        </div>
-      </div>
-      <div class="exam-right-controls">
-        <span id="cbt-tb-top-count" class="timer-pill">Q ${item.qNum}/${total}</span>
-      </div>
-    </div>
-
-    <div class="cbt-uv-strip-wrap">
-      <div id="cbt-tb-strip" class="cbt-qstrip-bar">${stripHtml}</div>
-    </div>
-
-    <div class="exam-body">
-      <div id="cbt-tb-stage" class="cbt-card-stage" data-pyq-id="${esc(cbtTbState.pyqId)}">${cardHtml}</div>
-    </div>
-
-    <div id="cbt-tb-footer" class="exam-footer exam-footer-2">${footerHtml}</div>`;
-
-  const tbStripEl = document.getElementById("cbt-tb-strip");
-  cbtTbScrollChipIntoView(tbStripEl, false);
-  cbtTbBindDesktopStripScroll(tbStripEl);
-}
+// (Dead cbtTb* Direct-Tap Quick Practice subsystem removed cleanly — Universal Viewer Practice Mode handles 1-by-1 practice)
 
 /* =========================================================
    8. UNIVERSAL NATIVE-FEEL QUESTION SLIDER (ALL 7 EXAM MODES)
@@ -2419,21 +2087,6 @@ function cbtGetActiveSliderTarget() {
         }
       };
     }
-  }
-
-  // 5. Direct-Tap Quick Practice
-  if (cbtTbActive && cbtTbState.items.length) {
-    return {
-      cardEl: mainView.querySelector(".cbt-card-stage > .card") || mainView.querySelector(":scope > .card"),
-      canPrev: cbtTbState.idx > 0,
-      canNext: cbtTbState.idx < cbtTbState.items.length - 1,
-      goPrev: () => cbtTbPrev(),
-      goNext: () => cbtTbNext(),
-      getNeighborHtml: (dir) => {
-        const nextIdx = cbtTbState.idx + (dir === "next" ? 1 : -1);
-        return cbtTbBuildCardHtml(nextIdx);
-      }
-    };
   }
 
   // 6 & 7. Mistake Vault Revision Quiz & Flashcard Flip Mode
@@ -2915,20 +2568,7 @@ function cbtExInitSmartSwipe() {
   mainView.addEventListener("touchcancel", (ev) => handleSwipeEnd(ev, true), { passive: true });
 }
 
-// Capture-phase Hardware Back Button support for Direct-Tap Quick Practice
-window.addEventListener(
-  "popstate",
-  (ev) => {
-    if (!cbtTbActive) return;
-    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
-    if (ev.state && ev.state.cbtTbDirect) return;
-    const modOv = document.getElementById("modal-overlay");
-    if (modOv && !modOv.classList.contains("hidden")) return;
-    ev.stopImmediatePropagation();
-    cbtClosePyqDirectPractice(true);
-  },
-  true
-);
+// (Removed dead cbtTbDirect popstate listener — Universal Viewer handles its own Back navigation)
 
 /* =========================================================
    9. UNIVERSAL 1-BY-1 QUESTION VIEWER (ULTRA-CLEAN)
@@ -2969,7 +2609,7 @@ function cbtOpenUniversalViewer(opts = {}) {
 
   const initialFilter = opts.initialStatusFilter || "all";
   let items = opts.items.slice();
-  if (initialFilter !== "all") {
+  if (initialFilter !== "all" && !opts.itemsAlreadyFiltered) {
     items = items.filter((it) => {
       if (initialFilter === "right") return it.examStatus === "right";
       if (initialFilter === "wrong") return it.examStatus === "wrong";
@@ -3770,6 +3410,21 @@ function cbtFormatExpHtml(rawExp, label = "Exam Notes") {
 
 window.cbtFormatExpHtml = cbtFormatExpHtml;
 
+
+// P1-8b Fix: Ensure savePyqToCloud (even when overridden by phase2-patch.js) ALWAYS syncs PYQ session cache & updatedAt ts
+if (typeof window.savePyqToCloud === "function" && !window.savePyqToCloud.__cbtSessSyncWrapped) {
+  const origSavePyqCloud = window.savePyqToCloud;
+  const wrappedSavePyqCloud = async function (metaObj, questionsArr, ...rest) {
+    const res = await origSavePyqCloud.call(this, metaObj, questionsArr, ...rest);
+    if (metaObj && metaObj.id && typeof pyqBankCacheMetaTs !== "undefined") {
+      pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
+    }
+    if (typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
+    return res;
+  };
+  wrappedSavePyqCloud.__cbtSessSyncWrapped = true;
+  window.savePyqToCloud = wrappedSavePyqCloud;
+}
 
 cbtExLoadPrefs();
 if (document.readyState === "loading") {
