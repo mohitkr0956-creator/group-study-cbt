@@ -703,6 +703,82 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
    - Pass 2 Deep Re-Analysis ONLY on Flagged Questions
    - Unlimited-Size Gemini App Pro Prompt (.txt + Safe Chunk Copy + Merge)
 ========================================================= */
+const CBT_PYQ_AUDIT_SESS_KEY = "cbt_pyq_audit_sess_v1";
+
+function cbtSaveBulkAuditSession() {
+  if (!currentUser || !pyqAuditState || pyqAuditState.running) return;
+  const st = pyqAuditState;
+  const hasState = Boolean(
+    st.scannedDone ||
+    (Array.isArray(st.mismatches) && st.mismatches.length) ||
+    (Array.isArray(st.pendingPass1Work) && st.pendingPass1Work.length) ||
+    (Array.isArray(st.pendingPass2Suspects) && st.pendingPass2Suspects.length) ||
+    Object.keys(st.dirtyEditedChapters || {}).length ||
+    Object.values(st.expFilledByChapter || {}).some((c) => c > 0)
+  );
+  if (!hasState) {
+    cbtClearBulkAuditSession();
+    return;
+  }
+  try {
+    const compactPendingP1 = (st.pendingPass1Work || []).map((w) => ({
+      idx: w.idx,
+      pyqId: w.pyqId,
+      chapterTitle: w.chapterTitle,
+      qIdx: w.qIdx
+    }));
+    const patchedExps = {};
+    Object.entries(st.expFilledByChapter || {}).forEach(([pid, cnt]) => {
+      if (cnt > 0 && Array.isArray(st.loadedBanks[pid])) {
+        const map = {};
+        st.loadedBanks[pid].forEach((q) => { if (q && q.id && q.explanation) map[q.id] = q.explanation; });
+        if (Object.keys(map).length) patchedExps[pid] = map;
+      }
+    });
+    const editedQs = {};
+    Object.keys(st.dirtyEditedChapters || {}).forEach((pid) => {
+      if (Array.isArray(st.loadedBanks[pid])) editedQs[pid] = st.loadedBanks[pid];
+    });
+
+    sessionStorage.setItem(
+      CBT_PYQ_AUDIT_SESS_KEY,
+      JSON.stringify({
+        uid: currentUser.id,
+        savedAt: Date.now(),
+        scopeType: st.scopeType,
+        scopeKey: st.scopeKey,
+        selectedIds: st.selectedIds,
+        auditMode: st.auditMode,
+        lang: st.lang,
+        modelPref: st.modelPref,
+        fillMissingExp: st.fillMissingExp,
+        scannedDone: st.scannedDone,
+        scannedChaptersCount: st.scannedChaptersCount,
+        scannedQsCount: st.scannedQsCount,
+        clearedFalseAlarms: st.clearedFalseAlarms,
+        totalTargetQs: st.totalTargetQs,
+        usedModel: st.usedModel,
+        expFilledByChapter: st.expFilledByChapter,
+        dirtyEditedChapters: st.dirtyEditedChapters,
+        lastError: st.lastError,
+        proBoxOpen: st.proBoxOpen,
+        proMergedBatches: st.proMergedBatches,
+        proPickedIds: st.proPickedIds || [],
+        proPass2Source: st.proPass2Source || "",
+        pendingPass1Work: compactPendingP1,
+        pendingPass2Suspects: st.pendingPass2Suspects || [],
+        mismatches: st.mismatches || [],
+        patchedExps,
+        editedQs
+      })
+    );
+  } catch (_) {}
+}
+
+function cbtClearBulkAuditSession() {
+  try { sessionStorage.removeItem(CBT_PYQ_AUDIT_SESS_KEY); } catch (_) {}
+}
+
 async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
   if (!currentUser || currentUser.role !== "admin") {
     showToast("Only Admin can run AI Audit.", "warn");
@@ -767,6 +843,72 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
       mismatches: []
     };
 
+    // P1-5 Fix: Restore unsaved Bulk AI Audit results / pending queues after refresh!
+    try {
+      const rawSess = sessionStorage.getItem(CBT_PYQ_AUDIT_SESS_KEY);
+      if (rawSess) {
+        const s = JSON.parse(rawSess);
+        if (s && s.uid === currentUser.id && s.scopeType === scopeType && String(s.scopeKey || "") === String(scopeKey || "") && Date.now() - (s.savedAt || 0) < 4 * 60 * 60 * 1000) {
+          Object.assign(pyqAuditState, {
+            selectedIds: s.selectedIds || pyqAuditState.selectedIds,
+            auditMode: s.auditMode || pyqAuditState.auditMode,
+            lang: s.lang || pyqAuditState.lang,
+            modelPref: s.modelPref || pyqAuditState.modelPref,
+            fillMissingExp: s.fillMissingExp !== false,
+            scannedDone: Boolean(s.scannedDone),
+            scannedChaptersCount: Number(s.scannedChaptersCount) || 0,
+            scannedQsCount: Number(s.scannedQsCount) || 0,
+            clearedFalseAlarms: Number(s.clearedFalseAlarms) || 0,
+            totalTargetQs: Number(s.totalTargetQs) || 0,
+            usedModel: s.usedModel || "",
+            expFilledByChapter: s.expFilledByChapter || {},
+            dirtyEditedChapters: s.dirtyEditedChapters || {},
+            lastError: s.lastError || "",
+            proBoxOpen: Boolean(s.proBoxOpen),
+            proMergedBatches: Number(s.proMergedBatches) || 0,
+            proPickedIds: Array.isArray(s.proPickedIds) ? s.proPickedIds : [],
+            proPass2Source: s.proPass2Source || "",
+            pendingPass2Suspects: Array.isArray(s.pendingPass2Suspects) ? s.pendingPass2Suspects : [],
+            mismatches: Array.isArray(s.mismatches) ? s.mismatches : []
+          });
+
+          const neededIds = new Set([
+            ...pyqAuditState.mismatches.map((m) => m.pyqId),
+            ...Object.keys(pyqAuditState.expFilledByChapter || {}),
+            ...Object.keys(pyqAuditState.dirtyEditedChapters || {}),
+            ...(Array.isArray(s.pendingPass1Work) ? s.pendingPass1Work.map((w) => w.pyqId) : []),
+            ...(pyqAuditState.pendingPass2Suspects || []).map((w) => w.pyqId)
+          ]);
+          await Promise.all(
+            Array.from(neededIds).filter(Boolean).map(async (pid) => {
+              if (s.editedQs && Array.isArray(s.editedQs[pid])) {
+                pyqAuditState.loadedBanks[pid] = s.editedQs[pid];
+                return;
+              }
+              const qs = await fetchPyqQuestions(pid, false);
+              if (qs.length) {
+                const cloned = qs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
+                if (s.patchedExps && s.patchedExps[pid]) {
+                  cloned.forEach((q) => { if (s.patchedExps[pid][q.id]) q.explanation = s.patchedExps[pid][q.id]; });
+                }
+                pyqAuditState.loadedBanks[pid] = cloned;
+              }
+            })
+          );
+          if (Array.isArray(s.pendingPass1Work) && s.pendingPass1Work.length) {
+            pyqAuditState.pendingPass1Work = s.pendingPass1Work
+              .map((w) => {
+                const bank = pyqAuditState.loadedBanks[w.pyqId];
+                const q = bank && bank[w.qIdx];
+                return q ? { ...w, q } : null;
+              })
+              .filter(Boolean);
+          }
+          showToast("⚡ Restored your AI Audit results!", "success");
+        }
+      }
+    } catch (_) {}
+
     window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqBulkAuditScreen();
   } finally {
@@ -781,6 +923,7 @@ function exitPyqBulkAudit() {
   }
   const st = pyqAuditState;
   pyqAuditState = null;
+  cbtClearBulkAuditSession();
   if (st && st.scopeType === "full") openPyqFullMocksView(st.scopeKey || "all");
   else if (st && st.scopeKey) openPyqSubjectView(st.scopeKey);
   else switchTab("history");
@@ -1449,6 +1592,7 @@ function renderPyqBulkAuditScreen() {
     ${resultsHtml}
     ${pickerHtml}
   `;
+  if (!st.running) cbtSaveBulkAuditSession();
 }
 
 function stopPyqBulkAuditEarly() {
