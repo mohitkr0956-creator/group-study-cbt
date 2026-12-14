@@ -63,9 +63,9 @@ function cbtLeitnerGetState(uidKey, mapRef = null, nowMs = Date.now()) {
   const box = Math.max(1, Math.min(4, Number(entry.box) || 1));
   const nextDue = Number(entry.nextDue) || 0;
   const todayStart = cbtLeitnerStartOfDayMs(nowMs, 0);
-  // Calendar-day unlock: if nextDue is today or earlier -> unlocked (Due)!
   const dueDayStart = nextDue > 0 ? cbtLeitnerStartOfDayMs(nextDue, 0) : 0;
-  const isDue = nextDue <= nowMs || (dueDayStart > 0 && dueDayStart <= todayStart);
+  // P1-22 Fix: Respect minimum 6-hour cooldown past midnight (e.g., 11:55 PM revision won't unlock 5 mins later!)
+  const isDue = nextDue <= nowMs;
   const daysLeft = isDue ? 0 : Math.max(1, Math.round((dueDayStart - todayStart) / CBT_DAY_MS));
   const overdueDays = isDue && dueDayStart > 0 && todayStart > dueDayStart
     ? Math.floor((todayStart - dueDayStart) / CBT_DAY_MS)
@@ -89,10 +89,23 @@ function cbtLeitnerRecordOutcome(uidKey, isCorrect, nowMs = Date.now()) {
   if (!curState.isDue) return false;
 
   const prevBox = curState.box;
-  const nextBox = isCorrect ? Math.min(4, prevBox + 1) : 1;
+  if (!isCorrect) {
+    // P1-22 Fix: Failed card resets to Box 1 and stays UNLOCKED (nextDue: 0) for same-day re-drill!
+    map[uidKey] = {
+      box: 1,
+      lastAt: nowMs,
+      nextDue: 0
+    };
+    cbtLeitnerSaveMap(map);
+    return true;
+  }
+
+  const nextBox = Math.min(4, prevBox + 1);
   const waitDays = CBT_LEITNER_DAYS[nextBox] || 1;
-  // Unlock cleanly at 12:00 AM local calendar time after waitDays
-  const nextDueMs = cbtLeitnerStartOfDayMs(nowMs, waitDays);
+  // Calendar midnight unlock with minimum 6-hour gap so late-night (11:55 PM) revisions don't unlock in 5 minutes
+  const calUnlockMs = cbtLeitnerStartOfDayMs(nowMs, waitDays);
+  const minGapMs = nowMs + 6 * 60 * 60 * 1000;
+  const nextDueMs = Math.max(calUnlockMs, minGapMs);
 
   map[uidKey] = {
     box: nextBox,
@@ -311,6 +324,7 @@ async function saveBulkQuestions() {
   }
 
   const mySet = getSet(builderSubjectId, currentUser.id);
+  const prevQuestions = mySet.questions.slice();
   valid.forEach((q) => mySet.questions.push(q));
 
   setLoading(true, `Saving ${valid.length} questions...`);
@@ -321,6 +335,7 @@ async function saveBulkQuestions() {
     showToast(`${valid.length} questions saved at once!`, "success");
     renderBuilderView();
   } catch (err) {
+    mySet.questions = prevQuestions;
     console.error(err);
     showToast("Bulk save failed. Please check your internet.", "warn");
   } finally {
@@ -1289,7 +1304,7 @@ async function startRevisionQuiz() {
   await cbtWaitForPendingVaultBanks();
   const data = collectMyVaultAndStats();
   const lMap = cbtLeitnerLoadMap();
-  const isSkippedMode = vaultFilter === "skipped";
+  const isSkippedMode = vaultFilter === "skipped" || vaultFilter === "right";
 
   const matchedAll = data.vaultItems.filter((item) => {
     if (vaultSourceFilter !== "all" && item.sourceType !== vaultSourceFilter) return false;
@@ -1298,6 +1313,7 @@ async function startRevisionQuiz() {
     if (vaultFilter === "wrong") return item.isWrong;
     if (vaultFilter === "starred") return item.isStarred;
     if (vaultFilter === "skipped") return item.isSkipped;
+    if (vaultFilter === "right") return item.isRight;
     if (vaultFilter === "due") {
       return (item.isWrong || item.isStarred) && cbtLeitnerGetState(item.uidKey, lMap).isDue;
     }
@@ -1363,6 +1379,8 @@ async function startRevisionQuiz() {
       ? "Leitner Due Today"
       : /^box[1-4]$/.test(vaultFilter)
       ? `Leitner Box ${vaultFilter.slice(3)} Revision`
+      : vaultFilter === "right"
+      ? "Right Questions Practice"
       : isSkippedMode
       ? "Skipped Questions Practice"
       : vaultCategoryFilter !== "all"
@@ -1663,7 +1681,7 @@ function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
         if (k === item.q.correct) cls += " opt-correct";
         else if (k === chosen && chosen !== item.q.correct) cls += " opt-wrong";
       }
-      return `<button type="button" class="${cls}" ${isPreview ? "" : `onclick="pickRevisionOpt('${item.uidKey}', '${k}')"`}>
+      return `<button type="button" class="${cls}" ${isPreview ? "" : `onclick="pickRevisionOpt('${escJs(item.uidKey)}', '${k}')"`}>
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(item.q.options[k])}</span>
       </button>`;
@@ -2150,7 +2168,7 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
 
      <div class="btn-row">
        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
-       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveFixedAnswerKey('${subId}', '${authorId}', '${qId}')">Save & Recalculate Marks</button>
+       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveFixedAnswerKey('${escJs(subId)}', '${escJs(authorId)}', '${escJs(qId)}')">Save & Recalculate Marks</button>
      </div>`
   );
 }
@@ -2221,7 +2239,8 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
             }
           });
           const aMax = round2(aTotal * sub.marksPerQ);
-          const aMarks = round2(aCor * sub.marksPerQ - aWrg * sub.negMark);
+          const aDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(aWrg, sub.negMark) : (Math.abs(sub.negMark - 0.33) < 0.005 ? aWrg / 3 : aWrg * sub.negMark);
+          const aMarks = round2(aCor * sub.marksPerQ - aDeduct);
           byAuthor.push({
             authorId: user.id,
             authorName: user.name,
@@ -2241,7 +2260,8 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
         });
 
         const maxMarks = round2(totalQ * sub.marksPerQ);
-        const marks = round2(correct * sub.marksPerQ - wrong * sub.negMark);
+        const totDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(wrong, sub.negMark) : (Math.abs(sub.negMark - 0.33) < 0.005 ? wrong / 3 : wrong * sub.negMark);
+        const marks = round2(correct * sub.marksPerQ - totDeduct);
         const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
 
         const newResult = {
@@ -3093,6 +3113,7 @@ async function saveAiGeneratedQuestions() {
   }
 
   const mySet = getSet(builderSubjectId, currentUser.id);
+  const prevQuestions = mySet.questions.slice();
   chosen.forEach((q) => {
     const cleanQ = {
       id: q.id || uid("q"),
@@ -3113,6 +3134,7 @@ async function saveAiGeneratedQuestions() {
     showToast(`🔥 ${chosen.length} AI Questions saved to your draft!`, "success");
     renderBuilderView();
   } catch (err) {
+    mySet.questions = prevQuestions;
     console.error(err);
     showToast("Save failed. Please check your internet.", "warn");
   } finally {
@@ -3336,10 +3358,10 @@ async function openPersonalQuizCreator() {
        <div class="form-group">
          <label>Negative Marking</label>
          <select id="pq-neg">
-           <option value="0.25" selected>1/4 (-0.25)</option>
+           <option value="0.25" selected>-0.25 per wrong (1/4)</option>
            <option value="0">No Negative (0)</option>
-           <option value="0.33">1/3 (-0.33)</option>
-           <option value="0.5">1/2 (-0.50)</option>
+           <option value="0.33">-1/3 per wrong (exact 0.333)</option>
+           <option value="0.5">-0.50 per wrong (1/2)</option>
          </select>
        </div>
      </div>
@@ -3585,7 +3607,7 @@ function renderPqReadyLaunchBox(quizObj) {
         <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Saved to your private cloud.
       </div>
       <div class="btn-row" style="margin-top:10px;">
-        <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${quizObj.id}')">
+        <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${escJs(quizObj.id)}')">
           ▶ Start Private Exam Now &rarr;
         </button>
       </div>
@@ -3827,6 +3849,26 @@ function getPqCounts() {
   return { total: qs.length, answered, unattempted, skippedVisited, notVisited, marked };
 }
 
+function flushPqQTime() {
+  if (!pqActiveQuiz || !pqRun || !pqRun._qTrackId) return;
+  const qid = pqRun._qTrackId;
+  if (!pqRun.qTimes) pqRun.qTimes = {};
+  if (pqRun._qMonoStart > 0) {
+    const maxCap = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60);
+    const monoD = Math.max(0, Math.floor((performance.now() - pqRun._qMonoStart) / 1000));
+    const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    const wallD = pqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pqRun._qWallStart) / 1000)) : 0;
+    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+    const nextVal = (pqRun._qBaseSec || 0) + delta;
+    if (nextVal > (pqRun.qTimes[qid] || 0)) {
+      pqRun.qTimes[qid] = nextVal;
+    }
+    pqRun._qBaseSec = pqRun.qTimes[qid] || 0;
+    pqRun._qMonoStart = performance.now();
+    pqRun._qWallStart = nowW;
+  }
+}
+
 function startPersonalExamTimer() {
   pqStopTimer();
   pqTimer = setInterval(() => {
@@ -3848,9 +3890,23 @@ function startPersonalExamTimer() {
           ? pqRun.filteredQueue[pqRun.filteredIdx] && pqRun.filteredQueue[pqRun.filteredIdx].q
           : pqActiveQuiz.questions[pqRun.qIdx];
       if (curQ) {
-        pqRun.qTimes[curQ.id] = (pqRun.qTimes[curQ.id] || 0) + 1;
+        if (pqRun._qTrackId !== curQ.id || !pqRun._qMonoStart) {
+          flushPqQTime();
+          pqRun._qTrackId = curQ.id;
+          pqRun._qBaseSec = (pqRun.qTimes && pqRun.qTimes[curQ.id]) || 0;
+          pqRun._qMonoStart = performance.now();
+          pqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+        }
+        const maxCap = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60);
+        const monoD = Math.max(0, Math.floor((performance.now() - pqRun._qMonoStart) / 1000));
+        const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+        const wallD = pqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pqRun._qWallStart) / 1000)) : 0;
+        const curSpent = (pqRun._qBaseSec || 0) + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+        if (curSpent > (pqRun.qTimes[curQ.id] || 0)) {
+          pqRun.qTimes[curQ.id] = curSpent;
+        }
         const qEl = document.getElementById("pq-live-q-timer");
-        if (qEl) qEl.textContent = `⏱ ${formatClock(pqRun.qTimes[curQ.id])}`;
+        if (qEl) qEl.textContent = `⏱ ${formatClock(pqRun.qTimes[curQ.id] || 0)}`;
       }
     }
   }, 1000);
@@ -3882,6 +3938,9 @@ function renderPersonalExamScreen() {
   const c = getPqCounts();
 
   if (pqRun.screenMode === "summary") {
+    flushPqQTime();
+    pqRun._qTrackId = null;
+    pqRun._qMonoStart = 0;
     document.getElementById("main-view").innerHTML = `
       <div class="exam-protected">
         ${renderPqHeader()}
@@ -3919,6 +3978,9 @@ function renderPersonalExamScreen() {
   }
 
   if (pqRun.screenMode === "list") {
+    flushPqQTime();
+    pqRun._qTrackId = null;
+    pqRun._qMonoStart = 0;
     const isUnatt = pqRun.filteredMode === "unattempted";
     pqRun.filteredQueue = buildPqFilteredQueue(pqRun.filteredMode);
 
@@ -3980,6 +4042,15 @@ function renderPersonalExamScreen() {
     isLast = pqRun.qIdx === pqActiveQuiz.questions.length - 1;
   }
 
+  if (pqRun._qTrackId !== activeQ.id || !pqRun._qMonoStart) {
+    flushPqQTime();
+    pqRun._qTrackId = activeQ.id;
+    pqRun._qBaseSec = (pqRun.qTimes && pqRun.qTimes[activeQ.id]) || 0;
+    pqRun._qMonoStart = performance.now();
+    pqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+  } else {
+    flushPqQTime();
+  }
   pqRun.visited[activeQ.id] = true;
   const selected = pqRun.answers[activeQ.id] || null;
   const isMarked = Boolean(pqRun.marked[activeQ.id]);
@@ -3988,7 +4059,7 @@ function renderPersonalExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${activeQ.id}', '${k}')">
+      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -4018,7 +4089,7 @@ function renderPersonalExamScreen() {
               <span class="q-num-badge">${qLabel}</span>
               <span id="pq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${activeQ.id}')">
+            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -4028,7 +4099,7 @@ function renderPersonalExamScreen() {
       </div>
 
       <div class="exam-footer">
-        <button class="btn btn-sm btn-outline" onclick="clearPqAnswer('${activeQ.id}')">Clear</button>
+        <button class="btn btn-sm btn-outline" onclick="clearPqAnswer('${escJs(activeQ.id)}')">Clear</button>
         <button class="btn btn-sm btn-outline" ${isFirst ? "disabled" : ""} onclick="pqPrevQ()">&larr; Prev</button>
         <div class="exam-footer-right">
           <button class="btn ${isLast ? "btn-success" : "btn-primary"}" style="flex:1;max-width:210px;" onclick="pqNextQ()">
@@ -4162,6 +4233,9 @@ function exitPersonalExamEarly() {
 async function finalizePersonalExam(isAuto) {
   pqStopTimer();
   if (!pqActiveQuiz || !pqRun) return;
+  flushPqQTime();
+  pqRun._qTrackId = null;
+  pqRun._qMonoStart = 0;
 
   const quiz = pqActiveQuiz;
   let totalQ = quiz.questions.length, attempted = 0, correct = 0, wrong = 0, totalTimeSec = 0;
@@ -4177,7 +4251,8 @@ async function finalizePersonalExam(isAuto) {
   });
 
   const maxMarks = round2(totalQ * quiz.marksPerQ);
-  const marks = round2(correct * quiz.marksPerQ - wrong * quiz.negMark);
+  const pqDeduct = typeof cbtCalcNegDeduction === "function" ? cbtCalcNegDeduction(wrong, quiz.negMark) : (Math.abs(quiz.negMark - 0.33) < 0.005 ? wrong / 3 : wrong * quiz.negMark);
+  const marks = round2(correct * quiz.marksPerQ - pqDeduct);
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
 
   const updatedQuiz = {
@@ -4287,7 +4362,7 @@ function renderPersonalHistoryList() {
     ...usedCats.map((c) => {
       const m = getSubjectMeta(c);
       const cnt = list.filter((x) => (x.category || "Other") === c).length;
-      return `<button class="filter-pill ${pqHistCatFilter === c ? "active" : ""}" onclick="pqHistCatFilter='${esc(c)}'; renderPersonalHistoryList();">${m.icon} ${esc(c)} (${cnt})</button>`;
+      return `<button class="filter-pill ${pqHistCatFilter === c ? "active" : ""}" onclick="pqHistCatFilter='${escJs(c)}'; renderPersonalHistoryList();">${m.icon} ${esc(c)} (${cnt})</button>`;
     })
   ].join("");
 
@@ -4300,7 +4375,7 @@ function renderPersonalHistoryList() {
           const dateStr = formatExamDate(q);
 
           return `
-            <div class="card card-interactive anim-in" onclick="${isDone ? `openPersonalQuizReview('${q.id}')` : `startPersonalExam('${q.id}')`}">
+            <div class="card card-interactive anim-in" onclick="${isDone ? `openPersonalQuizReview('${escJs(q.id)}')` : `startPersonalExam('${escJs(q.id)}')`}">
               <div class="card-header" style="margin-bottom:5px;">
                 <div style="min-width:0;">
                   <span class="cat-mini-pill" style="background:${meta.bg};color:${meta.color};margin-bottom:4px;">${meta.icon} ${esc(q.category || "Other")}</span>
@@ -4453,7 +4528,7 @@ function renderPersonalQuizReview() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button type="button" class="btn btn-sm btn-outline" onclick="openPersonalHistoryView()">&larr; Self History</button>
-      <button type="button" class="btn btn-sm btn-danger-outline" onclick="deletePersonalQuiz('${quiz.id}')">🗑️ Delete</button>
+      <button type="button" class="btn btn-sm btn-danger-outline" onclick="deletePersonalQuiz('${escJs(quiz.id)}')">🗑️ Delete</button>
     </div>
 
     <div class="card hero-result-card anim-in">
@@ -4488,11 +4563,11 @@ function renderPersonalQuizReview() {
         <div class="stat-box"><div class="stat-val" style="color:#a5b4fc">${r.marks}/${r.maxMarks}</div><div class="stat-lbl">Marks</div></div>
         <div class="stat-box"><div class="stat-val">${r.attempted}/${r.totalQ}</div><div class="stat-lbl">Attempted</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#38bdf8">${accuracyPct}%</div><div class="stat-lbl">Accuracy</div></div>
-        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'all')"><div class="stat-val">${r.totalQ}</div><div class="stat-lbl">Total Qs ↗</div></div>
-        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'right')"><div class="stat-val" style="color:#34d399">${r.correct}</div><div class="stat-lbl">Right ↗</div></div>
-        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'wrong')"><div class="stat-val" style="color:#fb7185">${r.wrong}</div><div class="stat-lbl">Wrong ↗</div></div>
-        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'skipped')"><div class="stat-val" style="color:#fbbf24">${r.skipped}</div><div class="stat-lbl">Skipped ↗</div></div>
-        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'starred')"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'all')"><div class="stat-val">${r.totalQ}</div><div class="stat-lbl">Total Qs ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'right')"><div class="stat-val" style="color:#34d399">${r.correct}</div><div class="stat-lbl">Right ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'wrong')"><div class="stat-val" style="color:#fb7185">${r.wrong}</div><div class="stat-lbl">Wrong ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'skipped')"><div class="stat-val" style="color:#fbbf24">${r.skipped}</div><div class="stat-lbl">Skipped ↗</div></div>
+        <div class="stat-box clickable" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'starred')"><div class="stat-val" style="color:#c084fc">★ ${starCount}</div><div class="stat-lbl">Starred ↗</div></div>
         <div class="stat-box"><div class="stat-val" style="color:#e2e8f0">${avgSec ? formatQTime(avgSec) : "--"}</div><div class="stat-lbl">Avg Time/Q</div></div>
       </div>
     </div>
@@ -4503,14 +4578,14 @@ function renderPersonalQuizReview() {
         <span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${r.totalQ} Qs</span>
       </div>
       <div class="uv-mode-grid-2">
-        <button type="button" class="btn btn-primary" onclick="openPersonalQuizViewer('${quiz.id}', 'solution', 'all')">
+        <button type="button" class="btn btn-primary" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'solution', 'all')">
           👁 View Solutions
         </button>
-        <button type="button" class="btn btn-purple" onclick="openPersonalQuizViewer('${quiz.id}', 'practice', 'all')">
+        <button type="button" class="btn btn-purple" onclick="openPersonalQuizViewer('${escJs(quiz.id)}', 'practice', 'all')">
           🎯 Practice Again
         </button>
       </div>
-      <button type="button" class="btn btn-success btn-full" style="margin-top:8px;" onclick="startPersonalExam('${quiz.id}', true)">
+      <button type="button" class="btn btn-success btn-full" style="margin-top:8px;" onclick="startPersonalExam('${escJs(quiz.id)}', true)">
         🔄 Fresh Exam (Timer ON • New Score)
       </button>
       <div class="uv-panel-hint">
