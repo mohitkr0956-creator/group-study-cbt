@@ -2211,6 +2211,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
 
     const batch = fs.batch();
     batch.update(fs.collection("sets").doc(setKey), { questions: setObj.questions });
+    batch.update(fs.collection("subjects").doc(subId), { updatedAt: Date.now() });
 
     let updatedMembersCount = 0;
     if (newCorrect !== oldCorrect) {
