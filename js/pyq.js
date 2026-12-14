@@ -999,23 +999,27 @@ function getPyqCounts() {
   return { total, answered, unattempted, skippedVisited, notVisited, marked };
 }
 
-function flushPyqQTime() {
+function flushPyqQTime(isLeaving = false) {
   if (!pyqActiveMeta || !pyqRun || !pyqRun._qTrackId) return;
   const qid = pyqRun._qTrackId;
   if (!pyqRun.qTimes) pyqRun.qTimes = {};
+  if (!pyqRun._qRemMs) pyqRun._qRemMs = {};
   if (pyqRun._qMonoStart > 0) {
-    const maxCap = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60);
-    const monoD = Math.max(0, Math.floor((performance.now() - pyqRun._qMonoStart) / 1000));
+    const maxCapMs = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60) * 1000;
+    const monoMs = Math.max(0, performance.now() - pyqRun._qMonoStart);
     const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-    const wallD = pyqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pyqRun._qWallStart) / 1000)) : 0;
-    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
-    const nextVal = (pyqRun._qBaseSec || 0) + delta;
+    const rawWallMs = pyqRun._qWallStart > 0 ? Math.max(0, nowW - pyqRun._qWallStart) : 0;
+    const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+    const elapsedMs = Math.min(maxCapMs, Math.max(monoMs, wallMs));
+    const nextVal = (pyqRun._qBaseSec || 0) + Math.floor(elapsedMs / 1000);
     if (nextVal > (pyqRun.qTimes[qid] || 0)) {
       pyqRun.qTimes[qid] = nextVal;
     }
-    pyqRun._qBaseSec = pyqRun.qTimes[qid] || 0;
-    pyqRun._qMonoStart = performance.now();
-    pyqRun._qWallStart = nowW;
+    if (isLeaving) {
+      pyqRun._qRemMs[qid] = elapsedMs % 1000;
+      pyqRun._qMonoStart = 0;
+      pyqRun._qWallStart = 0;
+    }
   }
 }
 
@@ -1035,7 +1039,8 @@ function startPyqExamTimer() {
       return;
     }
     if (el) {
-      el.textContent = formatClock(left);
+      const nextClk = formatClock(left);
+      if (el.textContent !== nextClk) el.textContent = nextClk;
       el.classList.toggle("low", left <= 60);
     }
     if (pyqRun.screenMode === "runner" || pyqRun.screenMode === "filtered") {
@@ -1044,26 +1049,32 @@ function startPyqExamTimer() {
           ? pyqRun.filteredQueue[pyqRun.filteredIdx] && pyqRun.filteredQueue[pyqRun.filteredIdx].q
           : pyqRun.sections[pyqRun.activeSecIdx].questions[pyqRun.qIdx];
       if (curQ) {
+        if (!pyqRun._qRemMs) pyqRun._qRemMs = {};
         if (pyqRun._qTrackId !== curQ.id || !pyqRun._qMonoStart) {
-          flushPyqQTime();
+          flushPyqQTime(true);
+          const rem = pyqRun._qRemMs[curQ.id] || 0;
           pyqRun._qTrackId = curQ.id;
           pyqRun._qBaseSec = (pyqRun.qTimes && pyqRun.qTimes[curQ.id]) || 0;
-          pyqRun._qMonoStart = performance.now();
-          pyqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+          pyqRun._qMonoStart = performance.now() - rem;
+          pyqRun._qWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
         }
-        const maxCap = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60);
-        const monoD = Math.max(0, Math.floor((performance.now() - pyqRun._qMonoStart) / 1000));
+        const maxCapMs = Math.max(60, (pyqRun.durationMin || pyqActiveMeta.timeMin || 60) * 60) * 1000;
+        const monoMs = Math.max(0, performance.now() - pyqRun._qMonoStart);
         const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-        const wallD = pyqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pyqRun._qWallStart) / 1000)) : 0;
-        const curSpent = (pyqRun._qBaseSec || 0) + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+        const rawWallMs = pyqRun._qWallStart > 0 ? Math.max(0, nowW - pyqRun._qWallStart) : 0;
+        const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+        const curSpent = (pyqRun._qBaseSec || 0) + Math.floor(Math.min(maxCapMs, Math.max(monoMs, wallMs)) / 1000);
         if (curSpent > (pyqRun.qTimes[curQ.id] || 0)) {
           pyqRun.qTimes[curQ.id] = curSpent;
         }
         const qEl = document.getElementById("pyq-live-q-timer");
-        if (qEl) qEl.textContent = `⏱ ${formatClock(pyqRun.qTimes[curQ.id] || 0)}`;
+        if (qEl) {
+          const qClk = `⏱ ${formatClock(pyqRun.qTimes[curQ.id] || 0)}`;
+          if (qEl.textContent !== qClk) qEl.textContent = qClk;
+        }
       }
     }
-  }, 1000);
+  }, 250);
 }
 
 function renderPyqHeader() {
@@ -1095,7 +1106,7 @@ function renderPyqExamScreen() {
   const isSectional = pyqRun.sections.length > 1;
 
   if (pyqRun.screenMode === "summary") {
-    flushPyqQTime();
+    flushPyqQTime(true);
     pyqRun._qTrackId = null;
     pyqRun._qMonoStart = 0;
     const secTable = isSectional
@@ -1159,7 +1170,7 @@ function renderPyqExamScreen() {
   }
 
   if (pyqRun.screenMode === "list") {
-    flushPyqQTime();
+    flushPyqQTime(true);
     pyqRun._qTrackId = null;
     pyqRun._qMonoStart = 0;
     const isUnatt = pyqRun.filteredMode === "unattempted";
@@ -1228,14 +1239,16 @@ function renderPyqExamScreen() {
     isLast = pyqRun.activeSecIdx === pyqRun.sections.length - 1 && pyqRun.qIdx === sec.questions.length - 1;
   }
 
+  if (!pyqRun._qRemMs) pyqRun._qRemMs = {};
   if (pyqRun._qTrackId !== activeQ.id || !pyqRun._qMonoStart) {
-    flushPyqQTime();
+    flushPyqQTime(true);
+    const rem = pyqRun._qRemMs[activeQ.id] || 0;
     pyqRun._qTrackId = activeQ.id;
     pyqRun._qBaseSec = (pyqRun.qTimes && pyqRun.qTimes[activeQ.id]) || 0;
-    pyqRun._qMonoStart = performance.now();
-    pyqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    pyqRun._qMonoStart = performance.now() - rem;
+    pyqRun._qWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
   } else {
-    flushPyqQTime();
+    flushPyqQTime(false);
   }
   pyqRun.visited[activeQ.id] = true;
   const selected = pyqRun.answers[activeQ.id] || null;
@@ -1515,7 +1528,7 @@ function exitPyqExamEarly() {
 async function finalizePyqExam(isAuto) {
   pyqStopTimer();
   if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return;
-  flushPyqQTime();
+  flushPyqQTime(true);
   pyqRun._qTrackId = null;
   pyqRun._qMonoStart = 0;
   pyqRun._submitting = true;
