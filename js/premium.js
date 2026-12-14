@@ -3849,23 +3849,27 @@ function getPqCounts() {
   return { total: qs.length, answered, unattempted, skippedVisited, notVisited, marked };
 }
 
-function flushPqQTime() {
+function flushPqQTime(isLeaving = false) {
   if (!pqActiveQuiz || !pqRun || !pqRun._qTrackId) return;
   const qid = pqRun._qTrackId;
   if (!pqRun.qTimes) pqRun.qTimes = {};
+  if (!pqRun._qRemMs) pqRun._qRemMs = {};
   if (pqRun._qMonoStart > 0) {
-    const maxCap = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60);
-    const monoD = Math.max(0, Math.floor((performance.now() - pqRun._qMonoStart) / 1000));
+    const maxCapMs = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60) * 1000;
+    const monoMs = Math.max(0, performance.now() - pqRun._qMonoStart);
     const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-    const wallD = pqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pqRun._qWallStart) / 1000)) : 0;
-    const delta = Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
-    const nextVal = (pqRun._qBaseSec || 0) + delta;
+    const rawWallMs = pqRun._qWallStart > 0 ? Math.max(0, nowW - pqRun._qWallStart) : 0;
+    const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+    const elapsedMs = Math.min(maxCapMs, Math.max(monoMs, wallMs));
+    const nextVal = (pqRun._qBaseSec || 0) + Math.floor(elapsedMs / 1000);
     if (nextVal > (pqRun.qTimes[qid] || 0)) {
       pqRun.qTimes[qid] = nextVal;
     }
-    pqRun._qBaseSec = pqRun.qTimes[qid] || 0;
-    pqRun._qMonoStart = performance.now();
-    pqRun._qWallStart = nowW;
+    if (isLeaving) {
+      pqRun._qRemMs[qid] = elapsedMs % 1000;
+      pqRun._qMonoStart = 0;
+      pqRun._qWallStart = 0;
+    }
   }
 }
 
@@ -3881,7 +3885,8 @@ function startPersonalExamTimer() {
       return;
     }
     if (el) {
-      el.textContent = formatClock(left);
+      const nextClk = formatClock(left);
+      if (el.textContent !== nextClk) el.textContent = nextClk;
       el.classList.toggle("low", left <= 60);
     }
     if (pqRun.screenMode === "runner" || pqRun.screenMode === "filtered") {
@@ -3890,26 +3895,32 @@ function startPersonalExamTimer() {
           ? pqRun.filteredQueue[pqRun.filteredIdx] && pqRun.filteredQueue[pqRun.filteredIdx].q
           : pqActiveQuiz.questions[pqRun.qIdx];
       if (curQ) {
+        if (!pqRun._qRemMs) pqRun._qRemMs = {};
         if (pqRun._qTrackId !== curQ.id || !pqRun._qMonoStart) {
-          flushPqQTime();
+          flushPqQTime(true);
+          const rem = pqRun._qRemMs[curQ.id] || 0;
           pqRun._qTrackId = curQ.id;
           pqRun._qBaseSec = (pqRun.qTimes && pqRun.qTimes[curQ.id]) || 0;
-          pqRun._qMonoStart = performance.now();
-          pqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+          pqRun._qMonoStart = performance.now() - rem;
+          pqRun._qWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
         }
-        const maxCap = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60);
-        const monoD = Math.max(0, Math.floor((performance.now() - pqRun._qMonoStart) / 1000));
+        const maxCapMs = Math.max(60, (pqActiveQuiz.timeMin || 60) * 60) * 1000;
+        const monoMs = Math.max(0, performance.now() - pqRun._qMonoStart);
         const nowW = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
-        const wallD = pqRun._qWallStart > 0 ? Math.max(0, Math.floor((nowW - pqRun._qWallStart) / 1000)) : 0;
-        const curSpent = (pqRun._qBaseSec || 0) + Math.min(maxCap, Math.max(monoD, wallD <= maxCap ? wallD : 0));
+        const rawWallMs = pqRun._qWallStart > 0 ? Math.max(0, nowW - pqRun._qWallStart) : 0;
+        const wallMs = rawWallMs <= maxCapMs ? rawWallMs : 0;
+        const curSpent = (pqRun._qBaseSec || 0) + Math.floor(Math.min(maxCapMs, Math.max(monoMs, wallMs)) / 1000);
         if (curSpent > (pqRun.qTimes[curQ.id] || 0)) {
           pqRun.qTimes[curQ.id] = curSpent;
         }
         const qEl = document.getElementById("pq-live-q-timer");
-        if (qEl) qEl.textContent = `⏱ ${formatClock(pqRun.qTimes[curQ.id] || 0)}`;
+        if (qEl) {
+          const qClk = `⏱ ${formatClock(pqRun.qTimes[curQ.id] || 0)}`;
+          if (qEl.textContent !== qClk) qEl.textContent = qClk;
+        }
       }
     }
-  }, 1000);
+  }, 250);
 }
 
 function renderPqHeader() {
@@ -3938,7 +3949,7 @@ function renderPersonalExamScreen() {
   const c = getPqCounts();
 
   if (pqRun.screenMode === "summary") {
-    flushPqQTime();
+    flushPqQTime(true);
     pqRun._qTrackId = null;
     pqRun._qMonoStart = 0;
     document.getElementById("main-view").innerHTML = `
@@ -3978,7 +3989,7 @@ function renderPersonalExamScreen() {
   }
 
   if (pqRun.screenMode === "list") {
-    flushPqQTime();
+    flushPqQTime(true);
     pqRun._qTrackId = null;
     pqRun._qMonoStart = 0;
     const isUnatt = pqRun.filteredMode === "unattempted";
@@ -4042,14 +4053,16 @@ function renderPersonalExamScreen() {
     isLast = pqRun.qIdx === pqActiveQuiz.questions.length - 1;
   }
 
+  if (!pqRun._qRemMs) pqRun._qRemMs = {};
   if (pqRun._qTrackId !== activeQ.id || !pqRun._qMonoStart) {
-    flushPqQTime();
+    flushPqQTime(true);
+    const rem = pqRun._qRemMs[activeQ.id] || 0;
     pqRun._qTrackId = activeQ.id;
     pqRun._qBaseSec = (pqRun.qTimes && pqRun.qTimes[activeQ.id]) || 0;
-    pqRun._qMonoStart = performance.now();
-    pqRun._qWallStart = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
+    pqRun._qMonoStart = performance.now() - rem;
+    pqRun._qWallStart = (typeof cbtNowMs === "function" ? cbtNowMs() : Date.now()) - rem;
   } else {
-    flushPqQTime();
+    flushPqQTime(false);
   }
   pqRun.visited[activeQ.id] = true;
   const selected = pqRun.answers[activeQ.id] || null;
@@ -4233,7 +4246,7 @@ function exitPersonalExamEarly() {
 async function finalizePersonalExam(isAuto) {
   pqStopTimer();
   if (!pqActiveQuiz || !pqRun) return;
-  flushPqQTime();
+  flushPqQTime(true);
   pqRun._qTrackId = null;
   pqRun._qMonoStart = 0;
 
