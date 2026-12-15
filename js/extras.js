@@ -923,15 +923,11 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
   const uniqueChaps = new Set(pool.map((q) => q.chapKey)).size;
   const chapCap = uniqueChaps >= 6 ? 2 : uniqueChaps >= 4 ? 3 : 10;
 
-  // Cooldown rule:
-  // - Avoid repeating a question played in the IMMEDIATELY previous session (lastSession === sessionNo)
-  //   EXCEPT weak mistakes when no older repeats exist (e.g., Session 2 drilling Session 1's wrong Qs).
-  // - Played 2+ sessions ago (lastSession < sessionNo) -> fully eligible for Weak / Repeat!
   const unseen = [];
-  const weakReady = [];      // Older weak OR unseen exam-wrong
-  const recentWeak = [];     // Missed in immediately previous session (used if weakReady/repeatReady short)
-  const repeatReady = [];    // Seen in earlier session (lastSession < sessionNo, zero back-to-back!)
-  const backToBackList = []; // Seen right in immediately previous session (absolute last resort only)
+  const weakReady = [];
+  const recentWeak = [];
+  const repeatReady = [];
+  const backToBackList = [];
 
   pool.forEach((q) => {
     const h = history[q.qKey];
@@ -956,7 +952,6 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
     }
   });
 
-  // Oldest-seen / highest-weakness first
   weakReady.sort((a, b) => (b.score - a.score) || (a.lastSession - b.lastSession) || (Math.random() - 0.5));
   recentWeak.sort((a, b) => (b.score - a.score) || (Math.random() - 0.5));
   repeatReady.sort((a, b) => (a.lastSession - b.lastSession) || (a.seenCnt - b.seenCnt) || (Math.random() - 0.5));
@@ -980,28 +975,17 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
     return added;
   };
 
-  // Step 1: Fill up to 4 Smart Repeat slots (Older Weak -> Older Repeat -> Previous-Session Weak)
   let repGot = 0;
   repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", true);
   repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", true);
-  if (repGot < targetRepeat) {
-    repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", false);
-  }
-  if (repGot < targetRepeat) {
-    repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", false);
-  }
-  if (repGot < targetRepeat) {
-    repGot += tryPickFrom(recentWeak, targetRepeat - repGot, "weak", true);
-  }
+  if (repGot < targetRepeat) repGot += tryPickFrom(weakReady, targetRepeat - repGot, "weak", false);
+  if (repGot < targetRepeat) repGot += tryPickFrom(repeatReady, targetRepeat - repGot, "repeat", false);
+  if (repGot < targetRepeat) repGot += tryPickFrom(recentWeak, targetRepeat - repGot, "weak", true);
 
-  // Step 2: Fill 6 New slots from unseen (shuffled across chapters)
   const unseenShuffled = cbtShuffleCopy(unseen);
   let newGot = tryPickFrom(unseenShuffled, targetNew, "new", true);
-  if (newGot < targetNew) {
-    newGot += tryPickFrom(unseenShuffled, targetNew - newGot, "new", false);
-  }
+  if (newGot < targetNew) newGot += tryPickFrom(unseenShuffled, targetNew - newGot, "new", false);
 
-  // Step 3: Backfill remaining slots (always prefer Unseen -> Older Weak -> Older Repeat -> Recent Weak -> Back-to-Back last resort)
   if (picked.length < targetTotal) tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", true);
   if (picked.length < targetTotal) tryPickFrom(unseenShuffled, targetTotal - picked.length, "new", false);
   if (picked.length < targetTotal) tryPickFrom(weakReady, targetTotal - picked.length, "weak", false);
@@ -1538,6 +1522,36 @@ function cbtExBindHooks() {
     };
     wrappedSavePyq.__cbtSessWrapped = true;
     window.savePyqToCloud = wrappedSavePyq;
+  }
+
+  // Route AI Paid Mode preference to Firebase Cloud Sync (clean localStorage!)
+  if (typeof window.cbtIsPaidAiMode === "function" && !window.cbtIsPaidAiMode.__cbtCloudSynced) {
+    window.cbtIsPaidAiMode = function () {
+      return Boolean(typeof cbtCloudSyncGet === "function" && currentUser && (cbtCloudSyncGet() || {}).paidAiMode);
+    };
+    window.cbtIsPaidAiMode.__cbtCloudSynced = true;
+  }
+  if (typeof window.cbtSetPaidAiMode === "function" && !window.cbtSetPaidAiMode.__cbtCloudSynced) {
+    const origSetPaid = window.cbtSetPaidAiMode;
+    window.cbtSetPaidAiMode = function (enabled) {
+      const on = Boolean(enabled);
+      if (typeof cbtCloudSyncSave === "function" && currentUser) {
+        cbtCloudSyncSave({ paidAiMode: on }, true);
+      }
+      if (typeof origSetPaid === "function") {
+        // Reset model caches cleanly without polluting localStorage
+        try {
+          if (typeof aiLiveModelsCache !== "undefined") aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+          if (typeof aiLiveModelsByKey !== "undefined") aiLiveModelsByKey = {};
+          if (typeof aiKeyModelSupport !== "undefined") aiKeyModelSupport = {};
+          if (typeof aiLastGoodMainModel !== "undefined") aiLastGoodMainModel = "";
+          if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+          if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
+          if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
+        } catch (_) {}
+      }
+    };
+    window.cbtSetPaidAiMode.__cbtCloudSynced = true;
   }
 
   // Scorecard button hooks
@@ -2364,8 +2378,6 @@ function cbtExInitSmartSwipe() {
   if (document.__cbtSwipeBound) return;
   document.__cbtSwipeBound = true;
 
-  // Ignore top header, bottom action footer (Clear / Prev / Next), strips, modals & inputs
-  // so swiping ANYWHERE on the card OR in the empty space right above the bottom footer works!
   const ignoreSelector = ".exam-header, .exam-footer, .cbt-uv-strip-wrap, .review-banner, #app-topbar, #bottom-nav, #modal-overlay, #palette-overlay, #loader-overlay, .cbt-qstrip-bar, .friend-strip, .quick-bar, .result-switcher, .stats-chart-wrap, .pyq-exam-chip-row, input, textarea, select";
 
   // Capture-phase stray-click guard right after a horizontal swipe
