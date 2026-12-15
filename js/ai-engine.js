@@ -1,24 +1,27 @@
 /* =========================================================
-   UNIFIED AI ENGINE v2.3 (js/ai-engine.js) — 4 HYDROGEN FIRST
-   - Clean Priority Stack (Zero Paid Toggle Clutter):
-     Tier-1 & Judge: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
+   UNIFIED AI ENGINE v2.2 (js/ai-engine.js)
+   - Live Verified Stack:
+     Tier-1/Judge: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
      Lite/Short-Line: gemini-3.5-flash-lite -> gemini-3.1-flash-lite
+     Optional Paid Mode: Unlocks gemini-4-neon, gemini-4-carbon & Paid Search
      Legacy Free Search: gemini-2.5-flash-lite (only if supported by key)
-   - Strict #1 Priority: gemini-4-hydrogen always stays #1 (backup never hijacks it)
-   - Per-(Model, Key) Cooldowns (no global timeout lock blocking other API keys)
-   - Native thinkingLevel + includeThoughts:false + Crisp Timeouts
-   - Fixed HTTP 400 Bad Request + Safe PDF Upload Cap (Max 1 PDF <= 25 MB)
+   - Native thinkingLevel + includeThoughts:false + 65,536 Output Cap
+   - Fixed HTTP 400 Bad Request (removed empty enum "", clean schema/search retry)
+   - Zero Key-Killer Bug on Free-Tier Google Search 429/400/403
+   - Multi-Key Parallel Discovery + Per-(Model, Key) Health Maps
+   - Safe PDF Upload Cap (Max 1 PDF <= 25 MB raw)
    - Anti-Guess Randomizer with Explanation Option-Letter Guard
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
+const CBT_AI_PAID_MODE_KEY = "cbt_ai_paid_mode_v1";
 
 // Live model discovery cache & per-(model::keyIdx) health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
 let aiLiveModelsByKey = {};      // key -> Set(modelNames)
 let aiKeyModelSupport = {};      // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
-let aiModelCooldown = {};        // 404-only global model skip map
+let aiModelCooldown = {};        // backward-compat map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
 let aiThinkLevelModels = {};     // dynamic override map
@@ -27,17 +30,22 @@ let aiNoIncludeThoughts = {};    // model -> true if includeThoughts rejected
 let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
 let aiNoSearchModels = {};       // `${model}::${keyIdx}` -> true if google_search rejected
 
-// Compat stubs (Paid toggle removed; always standard 4-Hydrogen Free-Tier stack)
 function cbtIsPaidAiMode() {
-  return false;
+  try {
+    return localStorage.getItem(CBT_AI_PAID_MODE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
 }
 
-function cbtSetPaidAiMode() {
+function cbtSetPaidAiMode(enabled) {
+  try {
+    localStorage.setItem(CBT_AI_PAID_MODE_KEY, enabled ? "1" : "0");
+  } catch (_) {}
   aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
   aiLiveModelsByKey = {};
   aiKeyModelSupport = {};
   aiLastGoodMainModel = "";
-  aiModelCooldown = {};
   aiModelKeyCooldown = {};
   aiModelKeyDailyDead = {};
   aiNoSearchModels = {};
@@ -169,8 +177,8 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const isPaid = false;
-  const cacheSig = `std::${keys.join("|")}`;
+  const isPaid = typeof opts.allowPaid === "boolean" ? opts.allowPaid : cbtIsPaidAiMode();
+  const cacheSig = `${isPaid ? "paid" : "free"}::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -185,13 +193,21 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     return aiLiveModelsCache;
   }
 
-  const fallback = {
-    key: cacheSig,
-    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    searchFree: []
-  };
+  const fallback = isPaid
+    ? {
+        key: cacheSig,
+        tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
+        judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash"],
+        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        searchFree: []
+      }
+    : {
+        key: cacheSig,
+        tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+        judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        searchFree: []
+      };
 
   if (!keys.length) return fallback;
 
@@ -369,7 +385,7 @@ async function prepareMediaPartsForAi(files) {
     list.map((f) => {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
       if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, 1200, 0.80);
+      return compressImageForAi(f, 1350, 0.82);
     })
   );
 }
@@ -380,7 +396,8 @@ async function prepareMediaPartsForAi(files) {
 function cbtResolveThinkingLevel(thinkingLevel, thinkingBudget) {
   if (thinkingLevel) {
     const up = String(thinkingLevel).trim().toUpperCase();
-    if (["MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"].includes(up)) return up;
+    if (["LOW", "MEDIUM", "HIGH", "XHIGH"].includes(up)) return up;
+    if (up === "MINIMAL") return "LOW";
   }
   if (typeof thinkingBudget !== "number" || thinkingBudget <= 0) return "";
   if (thinkingBudget <= 1024) return "LOW";
@@ -402,7 +419,7 @@ async function cbtCallGeminiUnified({
   thinkingBudget = 2048,
   temperature = 0.15,
   maxOutputTokens = 65536,
-  timeoutMs = 75000,
+  timeoutMs = 85000,
   keyStartOffset = 0,
   onModelSwitch = null
 }) {
@@ -414,22 +431,25 @@ async function cbtCallGeminiUnified({
     (responseSchema && responseSchema === CBT_AI_SCHEMAS.shortLineOnly && !useGoogleSearch && !useJudgeTier)
   );
   const resolvedLevel = cbtResolveThinkingLevel(
-    thinkingLevel || (isShortLineTask ? "MINIMAL" : ""),
+    thinkingLevel || (isShortLineTask ? "MEDIUM" : ""),
     thinkingBudget
   );
 
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
 
-  // Strict priority order: gemini-4-hydrogen ALWAYS tried #1 first whenever healthy!
-  // (Backup models like 3.8-flash never permanently hijack #1 after a temporary 20s cooldown.)
-  const mainOrdered = primaryPool.slice();
+  const mainOrdered = [];
+  if (!useJudgeTier && !isShortLineTask && aiLastGoodMainModel && primaryPool.includes(aiLastGoodMainModel)) {
+    mainOrdered.push(aiLastGoodMainModel);
+  }
+  primaryPool.forEach((m) => {
+    if (!mainOrdered.includes(m)) mainOrdered.push(m);
+  });
 
   const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
     if (aiModelKeyDailyDead[pk]) return false;
-    if (aiModelCooldown[model] && aiModelCooldown[model] > Date.now()) return false;
     if (aiModelKeyCooldown[pk] && aiModelKeyCooldown[pk] > Date.now()) return false;
     if (model === "gemini-2.5-flash-lite" && aiKeyModelSupport[model] && !aiKeyModelSupport[model].has(kIdx)) {
       return false;
@@ -460,12 +480,11 @@ async function cbtCallGeminiUnified({
     const isGemini4 = /^gemini-4/i.test(model);
     const isGemini3 = /^gemini-3/i.test(model);
     const isGemini25 = /^gemini-2\.5/i.test(model);
-    const skipTemperature = /^gemini-(4|3\.)/i.test(model);
 
-    const safeMaxOut = Math.min(65536, Math.max(8192, Number(maxOutputTokens) || 32768));
+    const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
     const genCfg = { maxOutputTokens: safeMaxOut };
 
-    if (!skipTemperature && typeof temperature === "number") {
+    if (!isGemini4 && typeof temperature === "number") {
       genCfg.temperature = temperature;
     }
 
@@ -481,9 +500,6 @@ async function cbtCallGeminiUnified({
         let lvl = resolvedLevel;
         if (lvl === "XHIGH" && !/^gemini-4-(hydrogen|neon)/i.test(model)) {
           lvl = "HIGH";
-        }
-        if (lvl === "MINIMAL" && isGemini4) {
-          lvl = "LOW";
         }
         if (lvl) {
           genCfg.thinkingConfig = { thinkingLevel: lvl };
@@ -640,7 +656,6 @@ async function cbtCallGeminiUnified({
 
             if (items.length > 0 || rawOut === "[]") {
               if (!isLite && !useJudgeTier) aiLastGoodMainModel = model;
-              delete aiModelCooldown[model];
               delete aiModelKeyCooldown[pk];
               return {
                 items,
@@ -654,7 +669,7 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
+            attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
             aiModelKeyCooldown[pk] = Date.now() + 18000;
             break;
           }
@@ -699,23 +714,20 @@ async function cbtCallGeminiUnified({
           }
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 404) {
-            aiModelCooldown[model] = Date.now() + 180000;
-            break;
-          }
-          if (res.status === 503 || res.status === 500 || res.status === 400) {
+          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
+          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
             if (res.status === 503) saw503 = true;
-            aiModelKeyCooldown[pk] = Date.now() + 22000;
+            aiModelKeyCooldown[pk] = Date.now() + 25000;
+            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
             break;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 25000;
+            attemptLogs.push(`${model}: Timeout`);
+            aiModelKeyCooldown[pk] = Date.now() + 30000;
           } else {
-            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
+            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
           }
           break;
         }
@@ -809,9 +821,6 @@ async function cbtRunParallelBatches({
   const failedItems = [];
 
   const worker = async (wIdx) => {
-    if (wIdx > 0 && !shouldAbort()) {
-      await new Promise((r) => setTimeout(r, wIdx * 600));
-    }
     while (queue.length > 0 && !shouldAbort()) {
       const job = queue.shift();
       if (!job) break;
@@ -827,8 +836,8 @@ async function cbtRunParallelBatches({
         if (!isRateLimit && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
           const mid = Math.ceil(job.items.length / 2);
           queue.unshift(
-            { items: job.items.slice(mid), batchIdx: job.batchIdx + 2, depth: job.depth + 1 },
-            { items: job.items.slice(0, mid), batchIdx: job.batchIdx + 1, depth: job.depth + 1 }
+            { items: job.items.slice(mid), batchIdx: job.batchIdx, depth: job.depth + 1 },
+            { items: job.items.slice(0, mid), batchIdx: job.batchIdx, depth: job.depth + 1 }
           );
           continue;
         }
@@ -1076,11 +1085,11 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: "LOW",
-    thinkingBudget: 1024,
+    thinkingLevel: "HIGH",
+    thinkingBudget: 4096,
     temperature: 0.45,
-    maxOutputTokens: 32768,
-    timeoutMs: 95000,
+    maxOutputTokens: 65536,
+    timeoutMs: 120000,
     onModelSwitch
   });
 
@@ -1133,7 +1142,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 4096,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 65536,
-    timeoutMs: opts.timeoutMs || 75000,
+    timeoutMs: opts.timeoutMs || 85000,
     keyStartOffset,
     onModelSwitch
   });
@@ -1154,14 +1163,14 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
 function cbtHasLetterRefOption(opts) {
   const vals = [opts.A, opts.B, opts.C, opts.D].map((v) => String(v || ""));
   return vals.some((v) =>
-    /(?:\b(?:both|either|neither)\s*[\(\[]?[a-d][\)\]]?\b|\boption\s*[\(\[]?[a-d][\)\]]?\b|(?:^|[\s,\(\[])[\(\[]?[a-d][\)\]]?\s*(?:and|&|or|और|तथा|एवं|व|या)\s*[\(\[]?[a-d][\)\]]?(?=[\s.,;:\)\]]|$)|(?:विकल्प|कथन)\s*[\(\[]?[a-d][\)\]]?|उपर्युक्त\s*दोनों|उपरोक्त\s*दोनों)/i.test(v)
+    /(?:\bboth\s*\(?[a-d]\)?|\beither\s*\(?[a-d]\)?|\bneither\s*\(?[a-d]\)?|\boption\s*[a-d]\b|\b[a-d]\s*(?:and|&|or)\s*[a-d]\b|[a-d]\s*(?:और|तथा|एवं|या)\s*[a-d]|उपर्युक्त\s*दोनों|उपरोक्त\s*दोनों)/i.test(v)
   );
 }
 
 function cbtHasExplanationLetterRef(expText) {
   const s = String(expText || "");
   if (!s) return false;
-  return /(?:\b(?:option|opt\.?|choice|answer)\s*[\(\[]?[A-D][\)\]]?\b|\b(?:both|either|neither)\s*[\(\[]?[A-D][\)\]]?\s*(?:and|&|or)\s*[\(\[]?[A-D][\)\]]?|(?:विकल्प|ऑप्शन|उत्तर|कथन)\s*[\(\[]?[A-D][\)\]]?(?=[\s.,;:\)\]]|$)|[\(\[]?[A-D][\)\]]\s*(?:और|तथा|एवं|व|या|and|&|or)\s*[\(\[]?[A-D][\)\]])/i.test(s);
+  return /(?:\b(?:option|opt\.?|choice|answer)\s*[\(\[]?[A-D][\)\]]?\b|(?:विकल्प|ऑप्शन|उत्तर)\s*[\(\[]?[A-D][\)\]]?)/i.test(s);
 }
 
 function cbtIsFixedTailOption(val) {
@@ -1210,10 +1219,6 @@ function cbtRandomizeGeneratedQuiz(questions, opts = {}) {
     if (!q || !q.options || !allKeys.includes(q.correct)) return q;
     const o = q.options;
     if (cbtHasLetterRefOption(o) || cbtHasExplanationLetterRef(q.explanation)) return q;
-
-    // P1-17 Fix: If "All/None of the above" appears in A, B, or C (e.g. C="All of the above", D="None of the above"),
-    // NEVER shuffle options so their relative position stays 100% accurate!
-    if (cbtIsFixedTailOption(o.A) || cbtIsFixedTailOption(o.B) || cbtIsFixedTailOption(o.C)) return q;
 
     const tailFixedD = cbtIsFixedTailOption(o.D);
     if (tailFixedD && q.correct === "D") {
