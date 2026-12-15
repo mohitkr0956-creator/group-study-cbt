@@ -606,8 +606,20 @@ window.deleteSubject = async function (subId) {
 };
 
 /* =========================================================
-   5. 1-CLICK LIVE MODEL DIAGNOSTIC (4 HYDROGEN FIRST STACK)
+   5. PAID API MODE TOGGLE + 1-CLICK LIVE MODEL DIAGNOSTIC
 ========================================================= */
+function cbtHandlePaidModeToggle(chkEl) {
+  const on = Boolean(chkEl && chkEl.checked);
+  if (typeof cbtSetPaidAiMode === "function") cbtSetPaidAiMode(on);
+  haptic(12);
+  showToast(
+    on
+      ? "💎 Paid API Mode ON: Gemini 4 Neon/Carbon + Paid Search active!"
+      : "⚡ Free API Mode ON: Only Free-Tier models (Hydrogen / 3.8 Flash / 3.5 Lite) will be used.",
+    "success"
+  );
+}
+
 async function cbtRunLiveModelDiagnostic(outBoxId) {
   const outEl = document.getElementById(outBoxId);
   if (!outEl) return;
@@ -621,14 +633,16 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
   outEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;margin-top:6px;">🧪 Checking live models across ${apiKeys.length} key(s)...</div>`;
   try {
     const info = await getLiveGeminiModels(apiKeys, { force: true });
-    const searchLabel =
-      info.searchFree && info.searchFree.length
-        ? `Free Web Search OK (${info.searchFree.join(", ")})`
-        : "AI Knowledge Judge (4 Hydrogen Primary)";
+    const paidOn = typeof cbtIsPaidAiMode === "function" && cbtIsPaidAiMode();
+    const searchLabel = paidOn
+      ? "Paid Search ON (5,000/mo free on Paid Tier)"
+      : info.searchFree && info.searchFree.length
+      ? `Legacy Free Search OK (${info.searchFree.join(", ")})`
+      : "AI Knowledge Judge (Live Search N/A on Free Tier)";
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.5;">
-        <div><b>✅ Active Stack:</b> 4 Hydrogen First (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>✅ Mode:</b> ${paidOn ? "💎 Paid Tier" : "⚡ Free Tier"} (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
         <div><b>🧠 Tier-1:</b> ${escRaw((info.tier1 || []).join(" → "))}</div>
         <div><b>⚖️ Judge:</b> ${escRaw((info.judge || []).join(" → "))}</div>
         <div><b>⚡ Lite:</b> ${escRaw((info.tier2 || []).join(" → "))}</div>
@@ -643,6 +657,7 @@ function cbtInjectPaidToggleInto(boxId) {
   const box = document.getElementById(boxId);
   if (!box || box.querySelector(".cbt-ai-diag-wrap")) return;
 
+  const isPaid = typeof cbtIsPaidAiMode === "function" && cbtIsPaidAiMode();
   const diagId = `${boxId}_diag_out`;
   const wrap = document.createElement("div");
   wrap.className = "cbt-ai-diag-wrap";
@@ -651,8 +666,12 @@ function cbtInjectPaidToggleInto(boxId) {
     <div class="muted" style="font-size:11px;margin-bottom:6px;">
       💡 <b>Multi-Key Tip:</b> Use keys from separate Google accounts/projects (2 keys from the same project share one quota).
     </div>
+    <label style="display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;cursor:pointer;margin-bottom:7px;">
+      <input type="checkbox" ${isPaid ? "checked" : ""} onchange="cbtHandlePaidModeToggle(this)" style="width:auto;" />
+      <span>💎 Paid Billing API Key ON (Gemini 4 Neon/Carbon + Paid Search)</span>
+    </label>
     <button type="button" class="btn btn-sm btn-outline btn-full" onclick="cbtRunLiveModelDiagnostic('${diagId}')">
-      🧪 Test Live Models
+      🧪 Test Live Models & Search
     </button>
     <div id="${diagId}"></div>
   `;
