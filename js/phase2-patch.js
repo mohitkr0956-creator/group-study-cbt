@@ -50,8 +50,10 @@ function cbtEstimateFirestoreBytes(obj) {
   return Math.ceil(utf8Bytes * 1.1);
 }
 
-window.savePyqToCloud = async function (metaObj, questionsArr) {
-  const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(sanitizePyqQuestionForSave);
+window.savePyqToCloud = async function (metaObj, questionsArr, review) {
+  const saveOwner = cbtSession();
+  if (!cbtValid(saveOwner)) throw Error("Session changed");
+  const cleanQuestions = cbtQuestions(questionsArr);
   const bankDoc = {
     id: metaObj.id,
     updatedAt: Date.now(),
@@ -67,10 +69,37 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
     throw new Error(msg);
   }
 
-  const batch = fs.batch();
-  batch.set(fs.collection("pyqMeta").doc(metaObj.id), metaObj);
-  batch.set(fs.collection("pyqBank").doc(metaObj.id), bankDoc);
-  await batch.commit();
+  const metaRef = fs.collection("pyqMeta").doc(metaObj.id);
+  const bankRef = fs.collection("pyqBank").doc(metaObj.id);
+  const edit = pyqStudio?.isEdit && pyqStudio.id === metaObj.id;
+  const expected = review ? review.expected : edit ? pyqStudio.baseRevision : undefined;
+  if (expected != null) bankDoc.previousRevision = expected;
+  bankDoc.revision = uid("rev");
+  metaObj.revision = bankDoc.revision;
+  if ((review || edit) && typeof fs.runTransaction === "function") {
+    await fs.runTransaction(async tx => {
+      const snap = await tx.get(bankRef);
+      const data = snap.exists && snap.data();
+      if (!data || expected == null || (data.revision ?? data.updatedAt ?? 0) !== expected) {
+        if (cbtValid(saveOwner)) {
+          if (edit) savePyqStudioDraft(true);
+          showToast("Revision conflict. Keep this tab open. Compare your draft with the latest bank.", "warn");
+        }
+        throw Error("Bank changed. Local changes retained. Reopen and compare before saving.");
+      }
+      if (!cbtValid(saveOwner)) throw Error("Session changed");
+      tx.set(metaRef,metaObj);
+      tx.set(bankRef,bankDoc);
+    });
+  } else {
+    if (expected != null || edit) throw Error("Revision checking unavailable");
+    const batch = fs.batch();
+    batch.set(metaRef, metaObj);
+    batch.set(bankRef, bankDoc);
+    await batch.commit();
+  }
+  if (!cbtValid(saveOwner)) return;
+  cbtBankRevisions.set(metaObj.id,bankDoc.revision);
 
   pyqBankCache[metaObj.id] = cleanQuestions;
   if (typeof pyqBankCacheMetaTs !== "undefined") {
@@ -195,7 +224,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -288,8 +317,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           lastUsedModel = resObj.usedModel || lastUsedModel;
           const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
           resObj.items.forEach((item, pos) => {
-            let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-            if (isNaN(idxNum) && pos < batchItems.length) idxNum = batchItems[pos].idx;
+            const idxNum = item?.idx;
+            if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
             if (!byIdx.has(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
             const expText = String(item.explanation || item.trick || item.exp || "").trim();
             if (expText) {
@@ -345,17 +374,19 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
         lastUsedModel = resObj.usedModel || lastUsedModel;
         const studioHandled = new Set();
         resObj.items.forEach((item, pos) => {
-          let idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-          if (isNaN(idxNum) && pos < batchItems.length) idxNum = batchItems[pos].idx;
+          const idxNum = item?.idx;
+          if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
           if (isNaN(idxNum) || studioHandled.has(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
+          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
+              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
           studioHandled.add(idxNum);
 
           const q = pyqStudio.questions[idxNum];
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
+          const confNum = item.confidence;
 
           checkedTotal++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -431,18 +462,20 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
 
-            jRes.items.forEach((jItem, pos) => {
-              const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
-              const sup = jChunk[localI] || jChunk[pos];
+            const judged = cbtJudgeRows(jChunk,jRes.items);
+          if (judged.pending.length) throw Error("Incomplete studio decisions");
+          judged.accepted.forEach((jItem) => {
+              const localI = jItem.idx;
+              const sup = jChunk[localI];
               if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
 
               judgedCount++;
               const q = pyqStudio.questions[sup.qIdx];
               const verdict = String(jItem.verdict || "").trim().toLowerCase();
-              const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+              const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-              const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+              const jConf = jItem.confidence;
 
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
                 delete q._aiMismatch;
@@ -495,7 +528,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       showToast(`⚠️ Partial Check: ${checkedTotal}/${targetIndices.length} Qs verified (${stSkippedCount} remaining due to rate limit).`, "warn");
     } else if (confirmedIssues > 0) {
       showToast(
-        `🚨 ${modeTag}: ${confirmedIssues} Confirmed Issues!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
+        `🚨 ${modeTag}: ${confirmedIssues} Flagged items!${clearedFalseAlarms ? ` (${clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
@@ -530,7 +563,7 @@ window.runPyqBulkAuditScan = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Save your ⚙️ Gemini API Key in PYQ Studio → Photo / PDF AI first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -580,6 +613,7 @@ window.runPyqBulkAuditScan = async function () {
       picked.map(async (meta) => {
         const origQs = await fetchPyqQuestions(meta.id, false);
         if (origQs.length) {
+          (st.baseRevisions ||= {})[meta.id] = cbtBankRevisions.get(meta.id);
           st.loadedBanks[meta.id] = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
         }
       })
@@ -595,10 +629,13 @@ window.runPyqBulkAuditScan = async function () {
       });
     });
 
+    st.missingBanks = picked.filter(m => !st.loadedBanks[m.id]?.length).map(m => m.id);
     st.totalTargetQs = flatWork.length;
+    st.inFlight = flatWork;
+    cbtSavePyqAuditSessionSnap();
     if (!flatWork.length) {
-      st.scannedDone = true;
-      showToast("All selected questions already have exam notes!", "success");
+      st.scannedDone = cbtAuditComplete(st);
+      showToast("No reviewable rows. Check banks and existing notes.", "warn");
       return;
     }
 
@@ -643,9 +680,11 @@ window.runPyqBulkAuditScan = async function () {
           const byGlobalIdx = new Map(batchItems.map((x) => [x.idx, x]));
           const handled = new Set();
           resObj.items.forEach((item, pos) => {
-            const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-            const work = byGlobalIdx.get(idxNum) || batchItems[pos];
+            const idxNum = item?.idx;
+            if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
+            const work = byGlobalIdx.get(idxNum);
             if (!work || handled.has(work.idx)) return;
+            if (!cbtScalar(item.explanation ?? item.trick ?? item.exp)) return;
             handled.add(work.idx);
             const expText = String(item.explanation || item.trick || item.exp || "").trim();
             if (expText) {
@@ -663,12 +702,13 @@ window.runPyqBulkAuditScan = async function () {
       });
 
       st.scannedChaptersCount = picked.length;
-      st.scannedDone = true;
+      st.scannedDone = cbtAuditComplete(st);
       if (blkExpRes.failedItems && blkExpRes.failedItems.length > 0) {
         st.pendingPass1Work.push(...blkExpRes.failedItems);
       }
       const totalExp = Object.values(st.expFilledByChapter).reduce((a, b) => a + b, 0);
-      if (st.pendingPass1Work.length > 0) {
+      st.scannedDone = cbtAuditComplete(st);
+      if (!st.scannedDone) {
         st.lastError = `Generated notes for ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining).`;
         showToast(`⚠️ Generated ${totalExp} exam notes; ${st.pendingPass1Work.length} remaining!`, "warn");
       } else {
@@ -712,17 +752,20 @@ window.runPyqBulkAuditScan = async function () {
         const handledSet = new Set();
 
         resObj.items.forEach((item, pos) => {
-          const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-          const work = byGlobalIdx.get(idxNum) || batchItems[pos];
+          const idxNum = item?.idx;
+          if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
+          const work = byGlobalIdx.get(idxNum);
           if (!work || handledSet.has(work.idx)) return;
+          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
+              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
           handledSet.add(work.idx);
 
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
+          const confNum = item.confidence;
 
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -808,17 +851,19 @@ window.runPyqBulkAuditScan = async function () {
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
 
-            jRes.items.forEach((jItem, pos) => {
-              const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
-              const sup = jChunk[localI] || jChunk[pos];
+            const judged = cbtJudgeRows(jChunk,jRes.items);
+          st.pendingPass2Suspects.push(...judged.pending);
+          judged.accepted.forEach((jItem) => {
+              const localI = jItem.idx;
+              const sup = jChunk[localI];
               if (!sup) return;
 
               judgedSoFar++;
               const verdict = String(jItem.verdict || "").trim().toLowerCase();
-              const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+              const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-              const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+              const jConf = jItem.confidence;
 
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
                 st.clearedFalseAlarms++;
@@ -876,8 +921,12 @@ window.runPyqBulkAuditScan = async function () {
       });
     }
 
-    st.scannedDone = true;
-    progressPct = 100;
+    st.scannedDone = cbtAuditComplete(st);
+    progressPct = st.scannedDone ? 100 : Math.min(progressPct,99);
+    if (!st.scannedDone) {
+      showToast("Incomplete review. Check pending rows and decisions.", "warn");
+      return;
+    }
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     const viaLbl = sawWebGrounded ? "🌐 Web" : "🧠 AI Judge";
     haptic(25);
@@ -886,19 +935,19 @@ window.runPyqBulkAuditScan = async function () {
       showToast(`⏸️ Pass 2 Pending: ${st.pendingPass2Suspects.length} Qs remaining (tap 'Retry Pass 2 Only' in 20s).`, "warn");
     } else if (st.mismatches.length > 0) {
       showToast(
-        `🚨 ${viaLbl}: ${st.mismatches.length} Confirmed Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
+        `🚨 ${viaLbl}: ${st.mismatches.length} Flagged items!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ ${viaLbl}: All ${st.scannedQsCount} Qs Verified 100% Correct!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
+        `✅ ${viaLbl}: All ${st.scannedQsCount} Qs reviewed. Check suggestions manually.${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "success"
       );
     }
   } catch (err) {
     console.error(err);
     st.lastError = (err && err.message) || "Network or rate-limit issue during AI Audit.";
-    st.scannedDone = st.scannedQsCount > 0;
+    st.scannedDone = false;
     showToast(
       st.mismatches.length > 0
         ? `Audit paused, but ${st.mismatches.length} verified issues are saved safely.`
@@ -908,6 +957,7 @@ window.runPyqBulkAuditScan = async function () {
   } finally {
     clearInterval(liveClock);
     if (pyqAuditState) {
+      pyqAuditState.inFlight = [];
       pyqAuditState.running = false;
       renderPyqBulkAuditScreen();
     }
@@ -922,7 +972,7 @@ window.resumePendingBulkPass1 = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -964,9 +1014,11 @@ window.resumePendingBulkPass1 = async function () {
           const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
           const handled = new Set();
           resObj.items.forEach((item, pos) => {
-            const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-            const work = byIdx.get(idxNum) || batchItems[pos];
+            const idxNum = item?.idx;
+            if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
+            const work = byIdx.get(idxNum);
             if (!work || handled.has(work.idx)) return;
+            if (!cbtScalar(item.explanation ?? item.trick ?? item.exp)) return;
             handled.add(work.idx);
             const expText = String(item.explanation || item.trick || item.exp || "").trim();
             if (expText) {
@@ -1012,17 +1064,20 @@ window.resumePendingBulkPass1 = async function () {
         const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
         const resHandled = new Set();
         resObj.items.forEach((item, pos) => {
-          const idxNum = item.idx !== undefined && item.idx !== null ? parseInt(item.idx, 10) : NaN;
-          const work = byIdx.get(idxNum) || batchItems[pos];
+          const idxNum = item?.idx;
+          if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
+          const work = byIdx.get(idxNum);
           if (!work || resHandled.has(work.idx)) return;
+          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
+              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
           resHandled.add(work.idx);
 
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
+          const confNum = item.confidence;
 
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -1086,7 +1141,7 @@ window.retryPendingBulkPass2 = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1122,16 +1177,18 @@ window.retryPendingBulkPass2 = async function () {
           st.usedModel = jRes.usedModel || st.usedModel;
           if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-          jRes.items.forEach((jItem, pos) => {
-            const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
-            const sup = jChunk[localI] || jChunk[pos];
+          const judged = cbtJudgeRows(jChunk,jRes.items);
+          st.pendingPass2Suspects.push(...judged.pending);
+          judged.accepted.forEach((jItem) => {
+            const localI = jItem.idx;
+            const sup = jChunk[localI];
             if (!sup) return;
 
             const verdict = String(jItem.verdict || "").trim().toLowerCase();
-            const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+            const jAns = cbtAnswer(jItem.correct);
             const jExp = String(jItem.explanation || "").trim();
             const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-            const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+            const jConf = jItem.confidence;
 
             if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
               st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
@@ -1172,12 +1229,13 @@ window.retryPendingBulkPass2 = async function () {
       }
     });
 
+    st.scannedDone = cbtAuditComplete(st);
     const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 AI Judge";
     haptic(22);
     if (st.pendingPass2Suspects.length > 0) {
       showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs still pending — retry in 20s.`, "warn");
     } else if (st.mismatches.length > 0) {
-      showToast(`⚖️ ${viaLbl} (${st.usedModel || "AI"}): ${st.mismatches.length} Confirmed Issues!`, "warn");
+      showToast(`⚖️ ${viaLbl} (${st.usedModel || "AI"}): ${st.mismatches.length} Flagged items!`, "warn");
     } else {
       showToast(`✅ ${viaLbl} (${st.usedModel || "AI"}): All Questions Verified Correct!`, "success");
     }
@@ -1195,7 +1253,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1223,11 +1281,11 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       timeoutMs: 110000
     });
 
-    const jItem = jRes && jRes.items && jRes.items[0];
+    const jItem = cbtJudgeRows([{}],jRes?.items).accepted[0];
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
-    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jAns = cbtAnswer(jItem.correct);
     const jExp = String(jItem.explanation || "").trim();
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
@@ -1239,7 +1297,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
         : ""
       : " (Free Tier: Live Search N/A)";
 
-    const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+    const jConf = jItem.confidence;
     if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
       delete q._aiMismatch;
       q._aiVerified = true;
@@ -1288,7 +1346,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in PYQ Studio → Photo / PDF AI first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1314,11 +1372,11 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       timeoutMs: 110000
     });
 
-    const jItem = jRes && jRes.items && jRes.items[0];
+    const jItem = cbtJudgeRows([{}],jRes?.items).accepted[0];
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
-    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jAns = cbtAnswer(jItem.correct);
     const jExp = String(jItem.explanation || "").trim();
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
@@ -1330,7 +1388,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
         : ""
       : " (Free Tier: Live Search N/A)";
 
-    const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+    const jConf = jItem.confidence;
     if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
       const bank = st.loadedBanks[mm.pyqId];
       const qRef = bank && bank[mm.qIndex];
@@ -1475,9 +1533,9 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
       const t = l.trim();
       if (!t) return;
 
-      const ansMatch = t.match(ansLineRegex);
+      const ansMatch = t.replace(inlineExpRegex,"").trim().match(ansLineRegex);
       if (ansMatch) {
-        correct = cbtMapBulkOptKey(ansMatch[1]);
+        correct = correct || t.replace(inlineExpRegex,"").slice(ansMatch[0].length).trim() ? "invalid" : cbtMapBulkOptKey(ansMatch[1]);
         inExpBlock = false;
         const inlineExp = t.match(inlineExpRegex);
         if (inlineExp && inlineExp[1]) expParts.push(inlineExp[1].trim());
@@ -1523,10 +1581,10 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
         expParts.push(dExpMatch[1].trim());
         options.D = options.D.slice(0, dExpMatch.index).trim();
       }
-      if (!correct) {
+      {
         const dAnsMatch = options.D.match(inlineAnsRegex);
         if (dAnsMatch && dAnsMatch[1]) {
-          correct = cbtMapBulkOptKey(dAnsMatch[1]);
+          correct = correct || String(dAnsMatch[2] || "").trim() ? "invalid" : cbtMapBulkOptKey(dAnsMatch[1]);
           const trailing = String(dAnsMatch[2] || "").trim();
           const tExp = trailing.match(expLineRegex);
           if (tExp && tExp[1]) expParts.push(tExp[1].trim());
@@ -1555,6 +1613,8 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     if (defaultTopic) qObj.topic = defaultTopic;
     if (explanation) qObj.explanation = explanation;
 
+    try { cbtQuestion(qObj); } catch (e) { errors.push("Block " + (bIdx+1) + " · " + e.message); return; }
+    if (valid.some(q => cbtComparable(q.text) === cbtComparable(qObj.text))) showToast("Repeated question text. Review both variants.", "warn");
     valid.push(qObj);
   });
 
@@ -1570,7 +1630,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1623,17 +1683,19 @@ window.reverifyStudioFlaggedOnly = async function () {
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-        jRes.items.forEach((jItem, pos) => {
-          const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
-          const sup = jChunk[localI] || jChunk[pos];
+        const judged = cbtJudgeRows(jChunk,jRes.items);
+          if (judged.pending.length) throw Error("Incomplete studio decisions");
+          judged.accepted.forEach((jItem) => {
+          const localI = jItem.idx;
+          const sup = jChunk[localI];
           if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
 
           const q = pyqStudio.questions[sup.qIdx];
           const verdict = String(jItem.verdict || "").trim().toLowerCase();
-          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+          const jConf = jItem.confidence;
 
           if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
             delete q._aiMismatch;
@@ -1666,7 +1728,7 @@ window.reverifyStudioFlaggedOnly = async function () {
     const viaLbl = sawWeb ? "🌐 Google Judge" : "🧠 AI Judge";
     haptic(20);
     savePyqStudioDraft(true);
-    showToast(`⚖️ ${viaLbl}: ${confirmed} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmed ? "warn" : "success");
+    showToast(`⚖️ ${viaLbl}: ${confirmed} Flagged items • ${cleared} previous flags cleared!`, confirmed ? "warn" : "success");
     renderPyqUploadStudio();
   } catch (err) {
     showToast(err.message || "2nd-pass re-verification failed.", "warn");
@@ -1682,7 +1744,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found! Use '📋 2nd-Pass Prompt (App)' below to re-check in Gemini App.", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1726,16 +1788,18 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-        jRes.items.forEach((jItem, pos) => {
-          const localI = jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
-          const sup = jChunk[localI] || jChunk[pos];
+        const judged = cbtJudgeRows(jChunk,jRes.items);
+          nextMismatches.push(...judged.pending);
+          judged.accepted.forEach((jItem) => {
+          const localI = jItem.idx;
+          const sup = jChunk[localI];
           if (!sup) return;
 
           const verdict = String(jItem.verdict || "").trim().toLowerCase();
-          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
+          const jConf = jItem.confidence;
 
           if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
             cleared++;
@@ -1770,7 +1834,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     st.mismatches = nextMismatches;
     st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
     haptic(22);
-    showToast(`⚖️ ${viaLbl}: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, nextMismatches.length ? "warn" : "success");
+    showToast(`⚖️ ${viaLbl}: ${nextMismatches.length} Flagged items • ${cleared} previous flags cleared!`, nextMismatches.length ? "warn" : "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
     showToast(err.message || "2nd-pass re-verification failed.", "warn");

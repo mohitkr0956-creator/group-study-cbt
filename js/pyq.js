@@ -183,6 +183,7 @@ function pyqStopTimer() {
 function stopPyqMode() {
   pyqStopTimer();
   if (pyqAuditState) {
+    cbtSavePyqAuditSessionSnap();
     pyqAuditState.abortRequested = true;
     pyqAuditState = null;
   }
@@ -318,6 +319,7 @@ let pyqIndexLoadPromise = null;
 let pyqBankLoadPromises = {};
 
 async function loadPyqIndex(force = false) {
+  const session = cbtSession();
   if (!currentUser) return pyqIndexCache;
   if (!force && pyqIndexCache.uid === currentUser.id && !pyqIndexCache._hasSlimAttempts) return pyqIndexCache;
   if (!force && pyqIndexLoadPromise) return pyqIndexLoadPromise;
@@ -330,6 +332,7 @@ async function loadPyqIndex(force = false) {
         fs.collection("personal").doc(uidSnap).collection("pyqAttempts").get()
       ]);
 
+      if (!cbtValid(session)) return { uid: "", metas: [], attempts: {} };
       const metas = metaSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       const attempts = {};
       attSnap.forEach((d) => { attempts[d.id] = d.data(); });
@@ -341,7 +344,7 @@ async function loadPyqIndex(force = false) {
       return pyqIndexCache;
     } catch (err) {
       console.error("PYQ index load error:", err);
-      return pyqIndexCache;
+      return cbtValid(session) ? pyqIndexCache : { uid: "", metas: [], attempts: {} };
     } finally {
       if (pyqIndexLoadPromise === req) pyqIndexLoadPromise = null;
     }
@@ -351,14 +354,16 @@ async function loadPyqIndex(force = false) {
   return req;
 }
 
+const cbtBankRevisions = new Map();
 async function fetchPyqQuestions(pyqId, force = false) {
+  const session = cbtSession();
   // P1-9a Fix: Invalidate RAM cache automatically whenever meta.updatedAt is newer!
   const metaObj = pyqIndexCache && Array.isArray(pyqIndexCache.metas)
     ? pyqIndexCache.metas.find((m) => m.id === pyqId)
     : null;
   const metaTs = (metaObj && Number(metaObj.updatedAt)) || 0;
   const cachedTs = Number(pyqBankCacheMetaTs[pyqId]) || 0;
-  const isStale = metaTs > 0 && cachedTs > 0 && metaTs > cachedTs;
+  const isStale = metaTs > 0 && (!cachedTs || metaTs > cachedTs);
 
   if (!force && !isStale && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
   if (!force && !isStale && pyqBankLoadPromises[pyqId]) return pyqBankLoadPromises[pyqId];
@@ -366,18 +371,21 @@ async function fetchPyqQuestions(pyqId, force = false) {
   const req = (async () => {
     try {
       const doc = await fs.collection("pyqBank").doc(pyqId).get();
+      if (!cbtValid(session)) return [];
       if (!doc.exists) {
-        pyqBankCache[pyqId] = [];
+        delete pyqBankCache[pyqId];
         pyqBankCacheMetaTs[pyqId] = metaTs || 0;
         return [];
       }
       const data = doc.data() || {};
+      cbtBankRevisions.set(pyqId, data.revision ?? data.updatedAt ?? 0);
       const qs = Array.isArray(data.questions) ? data.questions : [];
-      pyqBankCache[pyqId] = qs;
+      if (qs.length) pyqBankCache[pyqId] = qs;
+      else delete pyqBankCache[pyqId];
       pyqBankCacheMetaTs[pyqId] = Math.max(metaTs, Number(data.updatedAt) || 0);
       return qs;
     } finally {
-      delete pyqBankLoadPromises[pyqId];
+      if (cbtValid(session)) delete pyqBankLoadPromises[pyqId];
     }
   })();
 
@@ -385,23 +393,7 @@ async function fetchPyqQuestions(pyqId, force = false) {
   return req;
 }
 
-function sanitizePyqQuestionForSave(q) {
-  const clean = {
-    id: q.id || uid("pq"),
-    text: String(q.text || "").trim(),
-    options: {
-      A: String((q.options && q.options.A) || "").trim(),
-      B: String((q.options && q.options.B) || "").trim(),
-      C: String((q.options && q.options.C) || "").trim(),
-      D: String((q.options && q.options.D) || "").trim()
-    },
-    correct: String(q.correct || "A").trim().toUpperCase().slice(0, 1)
-  };
-  if (q.explanation && String(q.explanation).trim()) clean.explanation = String(q.explanation).trim();
-  if (q.examTag && String(q.examTag).trim()) clean.examTag = String(q.examTag).trim();
-  if (q.section && String(q.section).trim()) clean.section = String(q.section).trim();
-  return clean;
-}
+function sanitizePyqQuestionForSave(q) { return cbtQuestion(q); }
 
 async function savePyqToCloud(metaObj, questionsArr) {
   const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(sanitizePyqQuestionForSave);
@@ -1339,7 +1331,7 @@ function renderPyqExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${escJs(activeQ.id)}', '${k}')">
+      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -1359,7 +1351,7 @@ function renderPyqExamScreen() {
               <span id="pyq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
               ${isSectional ? `<span class="muted" style="margin-left:8px;font-size:12px;">${esc(activeSecName)}</span>` : ""}
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${escJs(activeQ.id)}')">
+            <button aria-pressed="${!!isMarked}" class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePyqMark('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -1553,7 +1545,7 @@ function openPyqPaletteDrawer(secIdxOverride = null) {
       <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPyqExamEarly();">Exit Without Submit</button>
     </div>`;
 
-  document.getElementById("palette-overlay").classList.remove("hidden");
+  cbtDialogShow("palette-overlay");
 }
 
 function jumpPyqQ(secIdx, qIdx) {
@@ -1578,6 +1570,7 @@ function exitPyqExamEarly() {
 }
 
 async function finalizePyqExam(isAuto) {
+  const session = cbtSession();
   pyqStopTimer();
   if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return;
   flushPyqQTime(true);
@@ -1633,10 +1626,10 @@ async function finalizePyqExam(isAuto) {
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
   const accuracy = attempted > 0 ? Math.round((correct / attempted) * 100) : 0;
 
-  recordDailyPracticeProgress(attempted);
 
   // Agar sirf "Retry Wrong Only" mini-practice thi, official record overwrite mat karo!
   if (pyqRun.isWrongRetry) {
+    recordDailyPracticeProgress(attempted);
     const retrySnapshot = {
       meta,
       totalQ,
@@ -1661,19 +1654,21 @@ async function finalizePyqExam(isAuto) {
   if (!prev && (!pyqIndexCache || pyqIndexCache.uid !== currentUser.id)) {
     try {
       const prevDoc = await fs.collection("personal").doc(currentUser.id).collection("pyqAttempts").doc(meta.id).get();
+      if (!cbtValid(session)) return;
       if (prevDoc.exists) {
         prev = prevDoc.data();
         pyqIndexCache.attempts[meta.id] = prev;
       }
     } catch (_) {}
   }
+  if (!cbtValid(session)) return;
   const prevHistory = prev && Array.isArray(prev.history) ? prev.history : [];
   const nextHistory = [
-    ...prevHistory.slice(-9),
-    { percent, marks, maxMarks, accuracy, correct, wrong, date: Date.now() }
+    ...prevHistory,
+    { startedAt: pyqRun.startedAt, percent, marks, maxMarks, accuracy, correct, wrong, date: Date.now() }
   ];
 
-  const attemptDoc = {
+  let attemptDoc = {
     pyqId: meta.id,
     type: meta.type,
     subject: meta.subject || "",
@@ -1706,15 +1701,15 @@ async function finalizePyqExam(isAuto) {
     }
   };
 
+  let persisted = false;
   setLoading(true, "Saving private PYQ result...");
   try {
-    await fs
-      .collection("personal")
-      .doc(currentUser.id)
-      .collection("pyqAttempts")
-      .doc(meta.id)
-      .set(attemptDoc);
-
+    const ref = fs.collection("personal").doc(session.uid).collection("pyqAttempts").doc(meta.id);
+    const saved = await cbtPrivateCommit(ref,attemptDoc,"lastAttempt",session);
+    persisted = true;
+    if (!cbtValid(session)) return;
+    attemptDoc = saved.data;
+    if (saved.fresh) recordDailyPracticeProgress(attempted);
     pyqIndexCache.attempts[meta.id] = attemptDoc;
     cbtSavePyqIndexSessionCache();
     const targetId = meta.id;
@@ -1725,6 +1720,8 @@ async function finalizePyqExam(isAuto) {
     await openPyqReview(targetId);
   } catch (err) {
     console.error(err);
+    if (!cbtValid(session)) return;
+    if (persisted) return showToast("Result saved. Reopen PYQ History to retry review.", "warn");
     if (pyqRun) pyqRun._submitting = false;
     showToast("Save failed! Check your internet and try again.", "warn");
     if (pyqActiveMeta && pyqRun && getPyqRemainingSec() > 0) {

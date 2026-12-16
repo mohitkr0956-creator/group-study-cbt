@@ -867,6 +867,120 @@ function cbtSanitizePromptField(str = "") {
     .trim();
 }
 
+// Identity is scoped to a chapter and its current question content.
+function cbtReviewToken(q) {
+  let hash = 2166136261;
+  for (const ch of JSON.stringify([q.id,q.text,...["A","B","C","D"].map(k=>q.options?.[k]),q.correct]))
+    hash = Math.imul(hash ^ ch.codePointAt(0),16777619);
+  return (hash >>> 0).toString(36);
+}
+function cbtConfidence(v) { return Number.isInteger(v) && v >= 0 && v <= 100; }
+function cbtJudgeRows(expected, rows, manual = false) {
+  const accepted = [], pending = [];
+  const grouped = new Map();
+  for (const row of rows || []) {
+    if (!Number.isInteger(row?.idx) || !expected[row.idx]) continue;
+    grouped.set(row.idx,grouped.has(row.idx) ? null : row);
+  }
+  expected.forEach((sup,i) => {
+    const row = grouped.get(i), answer = cbtAnswer(row?.correct);
+    const verdict = row?.verdict;
+    if (!row || ((manual || row.qId != null) && row.qId !== sup.qId) ||
+        !cbtConfidence(row.confidence) || row.confidence < 90 ||
+        !["old_correct","ai_correct","bad_question","bad_options","outdated"].includes(verdict) ||
+        (verdict === "ai_correct" && (!answer || answer === sup.oldCorrect)) ||
+        (verdict === "old_correct" && row.correct && answer !== sup.oldCorrect) ||
+        !cbtScalar(row.explanation)) pending.push(sup);
+    else accepted.push({...row,correct:answer});
+  });
+  return {accepted,pending};
+}
+function cbtAuditComplete(st) {
+  return !!st.totalTargetQs && st.scannedQsCount === st.totalTargetQs &&
+    !st.pendingPass1Work?.length && !st.pendingPass2Suspects?.length && !st.missingBanks?.length;
+}
+function cbtReviewRows(st, ids, rows, merge) {
+  const expected = new Map(), replies = new Map(), missing = [];
+  ids.forEach((pid,c) => {
+    const bank = st.loadedBanks[pid];
+    if (!bank?.length || bank.some(q=>!q.id) || new Set(bank.map(q=>q.id)).size !== bank.length) {
+      missing.push(pid);
+      return;
+    }
+    bank.forEach((q,qIdx) => {
+      const key = JSON.stringify([pid,q.id,cbtReviewToken(q)]);
+      expected.set(c + "/" + qIdx,{key,q,pyqId:pid,qIdx,idx:expected.size});
+    });
+  });
+  for (const row of rows) {
+    if (!Number.isInteger(row?.c) || !Number.isInteger(row.q)) continue;
+    const key = row.c + "/" + row.q;
+    replies.set(key,replies.has(key) ? null : row);
+  }
+  const done = new Set(merge ? st.reviewedKeys : []), accepted = [], pending = [];
+  let reviewed = 0;
+  for (const [pos,w] of expected) {
+    if (done.has(w.key)) { reviewed++; continue; }
+    const r = replies.get(pos);
+    const ans = cbtAnswer(r?.correct);
+    const exp = cbtScalar(r?.explanation ?? r?.exp);
+    const fault = ["bad_question","bad_options","outdated"].includes(r?.verdict);
+    const ok = ["ok","old_correct"].includes(r?.verdict);
+    if (!r || r.qId !== w.q.id || r.ref !== cbtReviewToken(w.q) ||
+        !cbtConfidence(r.confidence) || r.confidence < 90 ||
+        (st.auditMode !== "audit_only" && !exp) ||
+        (st.auditMode === "exp_only" && !ok) ||
+        (ok && r.correct && ans !== w.q.correct) ||
+        (!ok && !fault && !(r.verdict === "ai_correct" && ans && ans !== w.q.correct))) {
+      pending.push(w);
+      continue;
+    }
+    done.add(w.key);
+    reviewed++;
+    accepted.push({...r,correct:ans,explanation:exp});
+  }
+  const partial = missing.length || pending.length || accepted.length !== rows.length;
+  if (partial && accepted.length && !confirm("Partial reply. Review " + accepted.length +
+      " matched rows? Unmatched and incomplete items will stay pending.")) return null;
+  Object.assign(st,{reviewedKeys:[...done], missingBanks:missing, pendingPass1Work:pending,
+    totalTargetQs:expected.size, scannedQsCount:reviewed, scannedChaptersCount:ids.length-missing.length});
+  st.scannedDone = cbtAuditComplete(st);
+  return accepted;
+}
+function cbtStrictReply(raw,onPartial) {
+  try {
+    const parsed = JSON.parse(raw);
+    const rows = Array.isArray(parsed) ? parsed : parsed?.items ?? parsed?.questions;
+    if (!Array.isArray(rows)) return null;
+    if (parsed.finishReason && parsed.finishReason !== "STOP") {
+      onPartial?.(rows);
+      if (!confirm("Incomplete output. Review the recovered rows before using them?")) return null;
+    }
+    return rows;
+  } catch (_) {
+    const rows = recoverPartialJsonObjects(raw);
+    onPartial?.(rows);
+    return rows.length && confirm("Malformed JSON. Review only the recovered complete objects?") ? rows : null;
+  }
+}
+function cbtSavedOutput(res) {
+  const questions = [], quarantine = [], ids = new Set();
+  for (const row of res?.items || []) {
+    try {
+      const q = cbtQuestion(row);
+      if (ids.has(q.id) || !q.explanation || (res.finishReason && res.finishReason !== "STOP")) throw Error();
+      ids.add(q.id);
+      questions.push({...q,_checked:false});
+    } catch (_) { quarantine.push(row); }
+  }
+  if (quarantine.length) {
+    const saved = cbtHoldRows(quarantine);
+    showToast(quarantine.length + " incomplete or invalid rows. " + (saved ? "Check Account → Incomplete imports." : "Local backup incomplete. Keep original output."), "warn");
+    if (questions.length && !confirm("Review just the complete subset?")) quarantine.push(...questions.splice(0));
+  }
+  return { questions,quarantine,usedModel:res?.usedModel };
+}
+
 function cbtFormatQuestionBlockForProPrompt(cIdx, qIdx, q, includeSaved = true) {
   const o = q.options || {};
   const qText = cbtSanitizePromptField(q.text).replace(/\n/g, " \\n ");
@@ -874,7 +988,7 @@ function cbtFormatQuestionBlockForProPrompt(cIdx, qIdx, q, includeSaved = true) 
   const optB = cbtSanitizePromptField(o.B).replace(/\n/g, " ");
   const optC = cbtSanitizePromptField(o.C).replace(/\n/g, " ");
   const optD = cbtSanitizePromptField(o.D).replace(/\n/g, " ");
-  return `[c:${cIdx},q:${qIdx}] Q: ${qText}\n  A) ${optA}\n  B) ${optB}\n  C) ${optC}\n  D) ${optD}${includeSaved ? `\n  SavedAns: ${q.correct}` : ""}`;
+  return `[c:${cIdx},q:${qIdx},qId:${q.id},ref:${cbtReviewToken(q)}] Q: ${qText}\n  A) ${optA}\n  B) ${optB}\n  C) ${optC}\n  D) ${optD}${includeSaved ? `\n  SavedAns: ${q.correct}` : ""}`;
 }
 
 function cbtBuildProPromptHeader(lang, mode, totalQs, partLabel = "") {
@@ -898,7 +1012,8 @@ RULES:
 3. Keep exact "c" and "q" index numbers from [c:X,q:Y]. Do NOT skip any question.
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+Copy qId and ref exactly. Include an integer confidence from 0 to 100 for each row.
+[{"qId":"...","ref":"...","confidence":0,"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
   }
@@ -906,7 +1021,7 @@ QUESTIONS:`;
   const includeOkRule =
     mode === "audit_and_exp"
       ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \n, 35–48 words total).`
-      : `3. SKIP CORRECT QUESTIONS: Do NOT include questions where SavedAns is already 100% correct. If ALL questions are correct, return [].`;
+      : `3. Include every row, even correct ones with verdict "ok".`;
 
   return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
 ${langRule}
@@ -926,7 +1041,8 @@ ${includeOkRule}
 6. Keep exact "c" and "q" numbers from [c:X,q:Y].
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+Copy qId and ref exactly. Include an integer confidence from 0 to 100 for each row.
+[{"qId":"...","ref":"...","confidence":0,"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"|"ok","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
 }
@@ -1005,7 +1121,7 @@ function cbtBuildProPass2ReverifyPrompt(lang, flaggedItems) {
     .map((m, idx) => {
       const o = m.options || {};
       const qText = cbtSanitizePromptField(m.text).replace(/\n/g, " \\n ");
-      return `[idx:${idx}] Q: ${qText}
+      return `[idx:${idx},qId:${m.qId}] Q: ${qText}
   A) ${cbtSanitizePromptField(o.A)}
   B) ${cbtSanitizePromptField(o.B)}
   C) ${cbtSanitizePromptField(o.C)}
@@ -1031,7 +1147,8 @@ Choose ONE exact "verdict" for every [idx:N]:
 NEVER use LaTeX ($...$, \\frac, \\text{}). Use clean plain Unicode only.
 
 Return ONLY a valid JSON array for ALL ${flaggedItems.length} items:
-[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+Copy qId exactly and include integer confidence from 0 to 100.
+[{"idx":0,"qId":"...","confidence":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 FLAGGED QUESTIONS FOR 2ND-PASS FINAL CHECK:
 
@@ -1057,16 +1174,17 @@ function cbtDownloadTextFile(filename, textContent) {
 
 function cbtSaveProAuditSession(payload) {
   try {
-    localStorage.setItem(CBT_AI_PRO_SESSION_KEY, JSON.stringify({ ...payload, savedAt: Date.now() }));
+    if (!currentUser) return;
+    localStorage.setItem(cbtOwnerKey(CBT_AI_PRO_SESSION_KEY), JSON.stringify({ ...payload, uid: currentUser.id, savedAt: Date.now() }));
   } catch (_) {}
 }
 
 function cbtLoadProAuditSession() {
   try {
-    const raw = localStorage.getItem(CBT_AI_PRO_SESSION_KEY);
+    const raw = localStorage.getItem(cbtOwnerKey(CBT_AI_PRO_SESSION_KEY));
     if (!raw) return null;
     const obj = JSON.parse(raw);
-    if (!obj || Date.now() - (obj.savedAt || 0) > 6 * 60 * 60 * 1000) return null;
+    if (!obj || !currentUser || obj.uid !== currentUser.id || Date.now() - (obj.savedAt || 0) > 6 * 60 * 60 * 1000) return null;
     return obj;
   } catch (_) {
     return null;
@@ -1093,38 +1211,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     onModelSwitch
   });
 
-  const questions = (res.items || [])
-    .map((item) => {
-      const text = String(item.text || item.question || item.q || "").trim();
-      const opts = item.options || item.opts || {};
-      const A = String(opts.A || item.A || "").trim();
-      const B = String(opts.B || item.B || "").trim();
-      const C = String(opts.C || item.C || "").trim();
-      const D = String(opts.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || item.ans || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-D]/g, "")
-        .slice(0, 1);
-      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
-      const topic = String(item.topic || "").trim();
-      const examTag = String(item.examTag || "").trim();
-
-      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
-      return {
-        id: uid("q"),
-        text,
-        options: { A, B, C, D },
-        correct,
-        ...(topic ? { topic } : {}),
-        ...(examTag ? { examTag } : {}),
-        ...(explanation ? { explanation } : {}),
-        _checked: true
-      };
-    })
-    .filter(Boolean);
-
-  return { questions, usedModel: res.usedModel };
+  return cbtSavedOutput(res);
 }
 
 async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0, opts = {}) {

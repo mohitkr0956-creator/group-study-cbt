@@ -19,18 +19,18 @@
       }
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css" integrity="sha384-8YgIOPMxoPJAiMcnXUBdX/KZ0vDSl8RWL5PtYB1X44X3Hb/rpMgzZ9U6zn4Hoa9V" />
 </head>
 <body>
 
   <!-- LOADING OVERLAY -->
   <div id="loader-overlay" class="loader-overlay hidden">
     <div class="spinner"></div>
-    <div id="loader-text">Syncing...</div>
+    <div id="loader-text" role="status">Syncing...</div>
   </div>
 
   <!-- SMOOTH TOAST NOTIFICATION -->
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" role="status" aria-live="polite" aria-atomic="true" class="toast-container"></div>
 
   <!-- LOGIN / FIRST-TIME SETUP SCREEN -->
   <section id="login-screen" class="screen active">
@@ -50,25 +50,24 @@
         </div>
         <div class="brand-pill" id="login-brand-pill">Cloud Sync • Private CBT</div>
         <h1>Gap-Shap Area</h1>
-        <p class="muted">Select your name and enter your 4-digit PIN</p>
 
         <form id="login-form">
           <div class="form-group">
-            <label for="login-user">Name</label>
-            <select id="login-user" required></select>
+            <label for="login-user">Username</label>
+            <input id="login-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
           </div>
           <div class="form-group">
-            <label for="login-pin">4-Digit Secret PIN</label>
-            <input type="password" id="login-pin" maxlength="4" inputmode="numeric" placeholder="••••" required />
+            <label for="login-pin">Password / PIN</label>
+            <input type="password" id="login-pin" autocomplete="current-password" required />
           </div>
-          <p id="login-error" class="error-text"></p>
+          <p id="login-error" role="alert" class="error-text"></p>
           <button type="submit" class="btn btn-primary btn-lg btn-full">
-            <span>Enter Exam App</span>
+            <span>Login</span>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
           </button>
         </form>
         <div class="login-note">
-          🔒 Privacy Protected: Every member's drafts and answers stay private and secure.
+          🔒 Use a trusted device. Offline drafts may remain on it.
         </div>
       </div>
 
@@ -76,18 +75,23 @@
       <div id="setup-card" class="login-card hidden">
         <div class="brand-pill">First-Time Setup</div>
         <h1>Create Admin Account</h1>
-        <p class="muted" style="margin-bottom:14px;">First-time setup. Set your Admin name and 4-digit secret PIN — you can add group members anytime inside Friends.</p>
+        <p class="muted" style="margin-bottom:14px;">First-time setup. Set your Admin name and password (12+ characters) — you can add group members anytime inside Friends.</p>
 
+        <button type="button" id="resume-admin" class="btn btn-outline hidden">Sign in to resume interrupted setup</button>
         <form id="setup-admin-form">
           <div class="form-group">
             <label for="setup-name">Admin Name</label>
             <input type="text" id="setup-name" placeholder="e.g., Kishan" required />
           </div>
           <div class="form-group">
-            <label for="setup-pin">4-Digit Secret PIN</label>
-            <input type="password" id="setup-pin" maxlength="4" inputmode="numeric" placeholder="e.g., 1234" required />
+            <label for="setup-username">Username (optional if name fits)</label>
+            <input type="text" id="setup-username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="2–24 letters or digits, start with A–Z" />
           </div>
-          <p id="setup-error" class="error-text"></p>
+          <div class="form-group">
+            <label for="setup-pin">New password</label>
+            <input type="password" id="setup-pin" minlength="12" autocomplete="new-password" required />
+          </div>
+          <p id="setup-error" role="alert" class="error-text"></p>
           <button type="submit" class="btn btn-success btn-lg btn-full">Create Admin Account</button>
         </form>
       </div>
@@ -109,13 +113,13 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="btn-change-pin" class="btn btn-sm btn-glass">PIN</button>
+        <button id="btn-change-pin" class="btn btn-sm btn-glass">Account</button>
         <button id="btn-manage-users" class="btn btn-sm btn-glass hidden">Friends</button>
         <button id="btn-logout" class="btn btn-sm btn-danger-soft">Logout</button>
       </div>
     </header>
 
-    <main id="main-view" class="container"></main>
+    <main id="main-view" tabindex="-1" class="container"></main>
 
     <!-- FLOATING GLASS BOTTOM NAVIGATION -->
     <nav id="bottom-nav" class="bottom-nav">
@@ -148,7 +152,7 @@
   </section>
 
   <!-- QUESTION PALETTE BOTTOM SHEET DRAWER -->
-  <div id="palette-overlay" class="drawer-overlay hidden" onclick="if(event.target===this) closePaletteDrawer()">
+  <div id="palette-overlay" role="dialog" aria-label="Question palette" aria-modal="true" tabindex="-1" class="drawer-overlay hidden" onclick="if(event.target===this) closePaletteDrawer()">
     <div class="drawer-sheet">
       <div class="drawer-handle"></div>
       <div id="palette-content"></div>
@@ -156,7 +160,7 @@
   </div>
 
   <!-- REUSABLE MODAL -->
-  <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div id="modal-overlay" tabindex="-1" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title" onclick="if(event.target===this) closeModal()">
     <div class="modal-box">
       <div class="modal-header">
         <h3 id="modal-title">Info</h3>
@@ -171,16 +175,16 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js"></script>
-  <script src="js/app-engine.js"></script>
-  <script src="js/ai-engine.js"></script>
-  <script src="js/premium.js"></script>
-  <script src="js/pyq.js"></script>
-  <script src="js/pyq-studio.js"></script>
-  <script src="js/pyq-audit.js"></script>
-  <script src="js/core-patch.js"></script>
-  <script src="js/phase2-patch.js"></script>
-  <script src="js/extras.js"></script>
+  <script src="js/app.js" integrity="sha384-GBrtVEDiG1GcEsN5M2wX76ZvIC8VRMozxzOx3JB0sbwGtwYJMjZXANkg6EqCFs/A"></script>
+  <script src="js/app-engine.js" integrity="sha384-f6gTkBljTuMDu8AFa+YCiXzOkDW9C/SY5c6ZaCxV0p8EJYYV5d7zgcgkAC43jXlv"></script>
+  <script src="js/ai-engine.js" integrity="sha384-frpM6DQOvfAfW8pbGaDBI6QNYIZio5/TcQq1mLSnqW7r80QwZASlahT1NuLg3lY6"></script>
+  <script src="js/premium.js" integrity="sha384-Q1gPb3rZfZcmZb/iBti8fL9Cyvb1f8UIjBxUGcZZKQRnpFKi+28Tl+IV+3UqY7tp"></script>
+  <script src="js/pyq.js" integrity="sha384-3u1Oiq+7MnBN6VHEt0SkbSLdeieA7tA7ObAouWZBURRuY2eJJsJIlOcp3fPvLpxJ"></script>
+  <script src="js/pyq-studio.js" integrity="sha384-RPsJlhhlsgbtHLVxlerfikI8X/GQ5+rLkARvHcqKAyzMW7lgOimUoNzgsLHexyk/"></script>
+  <script src="js/pyq-audit.js" integrity="sha384-EFh/lCzE1PGXMh2bUJBEgVrFbcKLEDgp9wwWXTQXtAcvGiA++F/vPeLxK1x7njOW"></script>
+  <script src="js/core-patch.js" integrity="sha384-sqeHxZles47RxGrRj8dnyKFdtvRFSDJIzrYiWQ2EsNDSKaMd2cubtEAEFp3h51Xh"></script>
+  <script src="js/phase2-patch.js" integrity="sha384-6ZynSHBGLZNjnLZoLnNp1zbwdVHZ6fffP6IruupNT6D9FFHobV2d4ekgFTcqcuxk"></script>
+  <script src="js/extras.js" integrity="sha384-SrT7+VevlE/qBxMBlpAbaEybf8DTWKUHOKJY2/gC58JYIAXRwNrc2KJYVVznEjCp"></script>
   <script>
     if ("serviceWorker" in navigator && /^https?:$/i.test(location.protocol)) {
       window.addEventListener("load", function () {

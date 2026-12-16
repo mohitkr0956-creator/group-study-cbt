@@ -148,7 +148,7 @@ ${payloadText}`;
 async function generateSingleQuestionExplanation(qObj, targetCorrect, lang, modelPref) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
-  if (!apiKeys.length) throw new Error("API key is not set.");
+  if (!apiKeys.length) throw new Error(CBT_AI_PAUSED);
 
   const langRule =
     lang === "English"
@@ -308,7 +308,7 @@ async function reverifyStudioFlaggedOnly() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -363,11 +363,12 @@ async function reverifyStudioFlaggedOnly() {
 
           const q = pyqStudio.questions[sup.qIdx];
           const verdict = String(jItem.verdict || "").trim().toLowerCase();
-          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-          const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+          const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
             delete q._aiMismatch;
             q._aiVerified = true;
@@ -386,7 +387,7 @@ async function reverifyStudioFlaggedOnly() {
 
     haptic(20);
     savePyqStudioDraft(true);
-    showToast(`⚖️ 2nd-Pass Complete: ${confirmed} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmed ? "warn" : "success");
+    showToast(`⚖️ 2nd-Pass Complete: ${confirmed} Flagged items • ${cleared} previous flags cleared!`, confirmed ? "warn" : "success");
     renderPyqUploadStudio();
   } catch (err) {
     showToast(err.message || "2nd-pass re-verification failed.", "warn");
@@ -405,7 +406,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -543,12 +544,13 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 
           const q = pyqStudio.questions[idxNum];
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
 
           checkedTotal++;
-          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          const confNum = item.confidence;
+          if (!cbtConfidence(confNum)) return;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";
           const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 65;
@@ -619,11 +621,12 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
               judgedCount++;
               const q = pyqStudio.questions[sup.qIdx];
               const verdict = String(jItem.verdict || "").trim().toLowerCase();
-              const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+              const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-              const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
                 delete q._aiMismatch;
                 q._aiVerified = true;
@@ -678,7 +681,7 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
       );
     } else {
       showToast(
-        `✅ All ${checkedTotal} Qs Verified 100% Correct!${clearedFalseAlarms ? ` (${clearedFalseAlarms} flagged cleared)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Exam Notes)` : ""} • ${totalSec}s`,
+        `✅ All ${checkedTotal} Qs reviewed. Check suggestions manually.${clearedFalseAlarms ? ` (${clearedFalseAlarms} flagged cleared)` : ""}${expAddedTotal ? ` (+${expAddedTotal} Exam Notes)` : ""} • ${totalSec}s`,
         "success"
       );
     }
@@ -707,10 +710,14 @@ async function generateMissingPyqExplanations(mode = "audit_and_exp") {
 ========================================================= */
 const CBT_PYQ_AUDIT_SNAP_KEY = "cbt_pyq_audit_snap_v1";
 
+function cbtAuditKey(type,key) {
+  return cbtOwnerKey(CBT_PYQ_AUDIT_SNAP_KEY + ":" + JSON.stringify([type,key || ""]));
+}
 function cbtSavePyqAuditSessionSnap() {
   const st = typeof pyqAuditState !== "undefined" ? pyqAuditState : null;
-  if (!currentUser || !st || st.running) return;
+  if (currentUser?.role !== "admin" || !st) return;
   const hasWork = Boolean(
+    st.running || st.proPickedIds?.length || st.missingBanks?.length ||
     st.scannedDone ||
     (Array.isArray(st.mismatches) && st.mismatches.length) ||
     (Array.isArray(st.pendingPass1Work) && st.pendingPass1Work.length) ||
@@ -725,6 +732,9 @@ function cbtSavePyqAuditSessionSnap() {
   try {
     // Only persist loadedBanks that actually have mismatches, edits, or filled explanations (keeps sessionStorage slim!)
     const neededBankIds = new Set([
+      ...Object.keys(st.loadedBanks || {}),
+      ...(st.pendingPass1Work || []).map(w => w.pyqId),
+      ...(st.pendingPass2Suspects || []).map(w => w.pyqId),
       ...(st.mismatches || []).map((m) => m.pyqId),
       ...Object.keys(st.dirtyEditedChapters || {}),
       ...Object.entries(st.expFilledByChapter || {}).filter(([, c]) => c > 0).map(([k]) => k)
@@ -734,7 +744,7 @@ function cbtSavePyqAuditSessionSnap() {
       if (st.loadedBanks && st.loadedBanks[pid]) savedBanks[pid] = st.loadedBanks[pid];
     });
     sessionStorage.setItem(
-      CBT_PYQ_AUDIT_SNAP_KEY,
+      cbtAuditKey(st.scopeType,st.scopeKey),
       JSON.stringify({
         uid: currentUser.id,
         savedAt: Date.now(),
@@ -751,6 +761,10 @@ function cbtSavePyqAuditSessionSnap() {
         clearedFalseAlarms: st.clearedFalseAlarms,
         totalTargetQs: st.totalTargetQs,
         usedModel: st.usedModel,
+        interrupted: !!st.running,
+        reviewedKeys: st.reviewedKeys || [],
+        missingBanks: st.missingBanks || [],
+        baseRevisions: st.baseRevisions || {},
         loadedBanks: savedBanks,
         expFilledByChapter: st.expFilledByChapter || {},
         dirtyEditedChapters: st.dirtyEditedChapters || {},
@@ -759,42 +773,70 @@ function cbtSavePyqAuditSessionSnap() {
         proPickedIds: st.proPickedIds || [],
         proMergedBatches: st.proMergedBatches || 0,
         proPass2Source: st.proPass2Source || "",
-        pendingPass1Work: st.pendingPass1Work || [],
+        pendingPass1Work: st.running && st.inFlight?.length ? st.inFlight : st.pendingPass1Work || [],
         pendingPass2Suspects: st.pendingPass2Suspects || [],
         mismatches: st.mismatches || []
       })
     );
-  } catch (_) {}
+  } catch (_) { showToast("Review backup unavailable. Keep this tab open.", "warn"); }
 }
 
 function cbtLoadPyqAuditSessionSnap(scopeType, scopeKey) {
-  if (!currentUser) return null;
+  if (!cbtValid(cbtSession()) || (currentUser.role && currentUser.role !== "admin")) return null;
   try {
-    const raw = sessionStorage.getItem(CBT_PYQ_AUDIT_SNAP_KEY);
+    const raw = sessionStorage.getItem(cbtAuditKey(scopeType,scopeKey)) || cbtOwnerRead(sessionStorage, CBT_PYQ_AUDIT_SNAP_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || obj.uid !== currentUser.id) return null;
     if (obj.scopeType !== scopeType || (obj.scopeKey || "") !== (scopeKey || "")) return null;
     if (Date.now() - (obj.savedAt || 0) > 4 * 60 * 60 * 1000) {
-      sessionStorage.removeItem(CBT_PYQ_AUDIT_SNAP_KEY);
-      return null;
+      obj.lastError = "Older local review. Verify chapter revisions before saving.";
     }
+    for (const w of obj.pendingPass1Work || []) {
+      const bank = obj.loadedBanks?.[w.pyqId] || [];
+      const matches = bank.filter(q => q.id === (w.qId || w.q?.id));
+      if (matches.length === 1) {
+        w.q = matches[0];
+        w.qIdx = bank.indexOf(w.q);
+      } else {
+        obj.missingBanks ||= [];
+        obj.missingBanks.push(w.pyqId);
+      }
+    }
+    for (const m of [...(obj.pendingPass2Suspects || []), ...(obj.mismatches || [])]) {
+      const bank = obj.loadedBanks?.[m.pyqId] || [];
+      const index = bank.findIndex(q=>q.id === m.qId);
+      if (index >= 0) m.qIndex = index;
+      else (obj.missingBanks ||= []).push(m.pyqId);
+    }
+    if (obj.interrupted) obj.lastError = "Interrupted scan. Review pending items or restart the scan.";
+    obj.scannedDone = !obj.interrupted && cbtAuditComplete(obj);
     return obj;
   } catch (_) {
     return null;
   }
 }
 
-function cbtClearPyqAuditSessionSnap() {
-  try { sessionStorage.removeItem(CBT_PYQ_AUDIT_SNAP_KEY); } catch (_) {}
+function cbtClearPyqAuditSessionSnap(st = pyqAuditState) {
+  if (!st || !currentUser) return;
+  try {
+    sessionStorage.removeItem(cbtAuditKey(st.scopeType,st.scopeKey));
+    const legacy = JSON.parse(cbtOwnerRead(sessionStorage,CBT_PYQ_AUDIT_SNAP_KEY) || "null");
+    if (legacy?.uid === currentUser.id && legacy.scopeType === st.scopeType && legacy.scopeKey === st.scopeKey)
+      sessionStorage.removeItem(cbtOwnerKey(CBT_PYQ_AUDIT_SNAP_KEY));
+  } catch (_) { showToast("Could not clear review backup.", "warn"); }
 }
 
+let cbtAuditOpenId = 0;
 async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh = false) {
   if (!currentUser || currentUser.role !== "admin") {
     showToast("Only Admin can run AI Audit.", "warn");
     return;
   }
 
+  const generation = ++cbtAuditOpenId;
+  const routeGen = cbtRestoreGeneration;
+  cbtSavePyqAuditSessionSnap();
   stopAllTimers();
   pyqStopTimer();
   setExamChrome(false);
@@ -803,7 +845,9 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
 
   setLoading(true, "Loading chapters for AI Audit...");
   try {
+    const owner = cbtSession();
     await loadPyqIndex(Boolean(forceFresh));
+    if (!cbtValid(owner) || generation !== cbtAuditOpenId || routeGen !== cbtRestoreGeneration || !pyqViewActive) return;
     const items =
       scopeType === "full"
         ? pyqIndexCache.metas.filter(
@@ -814,6 +858,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
         : pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === scopeKey);
 
     if (!items.length) {
+      if (cbtIsRestoring) throw Error("Chapter unavailable");
       showToast("No uploaded chapters or sets found to audit.", "warn");
       return;
     }
@@ -840,6 +885,9 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
       clearedFalseAlarms: (savedSnap && savedSnap.clearedFalseAlarms) || 0,
       totalTargetQs: (savedSnap && savedSnap.totalTargetQs) || 0,
       usedModel: (savedSnap && savedSnap.usedModel) || "",
+      reviewedKeys: savedSnap?.reviewedKeys || [],
+      missingBanks: savedSnap?.missingBanks || [],
+      baseRevisions: savedSnap?.baseRevisions || {},
       loadedBanks: (savedSnap && savedSnap.loadedBanks) || {},
       expFilledByChapter: (savedSnap && savedSnap.expFilledByChapter) || {},
       dirtyEditedChapters: (savedSnap && savedSnap.dirtyEditedChapters) || {},
@@ -855,24 +903,31 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
       mismatches: (savedSnap && savedSnap.mismatches) || []
     };
     if (savedSnap) {
-      showToast("⚡ Restored AI Audit scan results!", "success");
+      showToast(savedSnap.lastError || "Restored local review. Check pending items.", "info");
     }
 
     window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqBulkAuditScreen();
   } finally {
-    setLoading(false);
+    if (generation === cbtAuditOpenId) setLoading(false);
   }
 }
 
 function exitPyqBulkAudit() {
+  if (cbtAuditSaving) return showToast("Save in progress. Please wait.", "warn");
+  const pending = pyqAuditState;
+  if (pending && !pending.running && (pending.mismatches.some(m => m.chosenAction !== "keep")
+      || Object.keys(pending.dirtyEditedChapters || {}).length
+      || Object.values(pending.expFilledByChapter || {}).some(n => n > 0))) {
+    if (!confirm("Discard unsaved question edits, deletions and notes from this review? Cloud records will stay unchanged.")) return;
+  }
   if (pyqAuditState && pyqAuditState.running) {
     if (!confirm("AI Audit is still running. Stop and exit?")) return;
     pyqAuditState.abortRequested = true;
   }
   const st = pyqAuditState;
   pyqAuditState = null;
-  cbtClearPyqAuditSessionSnap();
+  cbtClearPyqAuditSessionSnap(st);
   if (st && st.scopeType === "full") openPyqFullMocksView(st.scopeKey || "all");
   else if (st && st.scopeKey) openPyqSubjectView(st.scopeKey);
   else switchTab("history");
@@ -917,19 +972,19 @@ function updatePyqAuditSelectionHeader() {
 }
 
 function setAuditMismatchAction(uidVal, action) {
-  if (!pyqAuditState) return;
+  if (cbtAuditSaving || !pyqAuditState) return;
   const item = pyqAuditState.mismatches.find((x) => x.uid === uidVal);
   if (!item) return;
-  item.chosenAction = action;
+  cbtAuditDecision(pyqAuditState, item, action);
   haptic(10);
   renderPyqBulkAuditScreen();
 }
 
 function setAllAuditMismatchesAction(action) {
-  if (!pyqAuditState) return;
+  if (cbtAuditSaving || !pyqAuditState) return;
   pyqAuditState.mismatches.forEach((x) => {
     if (action === "ai" && x.issueType && x.issueType !== "wrong_answer") return;
-    x.chosenAction = action;
+    cbtAuditDecision(pyqAuditState, x, action);
   });
   haptic(12);
   renderPyqBulkAuditScreen();
@@ -937,7 +992,7 @@ function setAllAuditMismatchesAction(action) {
 
 async function rewriteAuditExpForChosenOption(uidVal) {
   const st = pyqAuditState;
-  if (!st) return;
+  if (cbtAuditSaving || !st) return;
   const mm = st.mismatches.find((x) => x.uid === uidVal);
   if (!mm) return;
   const bank = st.loadedBanks[mm.pyqId];
@@ -970,11 +1025,11 @@ async function rewriteAuditExpForChosenOption(uidVal) {
 
 function openAuditEditQuestionModal(uidVal) {
   const st = pyqAuditState;
-  if (!st) return;
+  if (cbtAuditSaving || !st) return;
   const mm = st.mismatches.find((x) => x.uid === uidVal);
   if (!mm) return;
   const bank = st.loadedBanks[mm.pyqId];
-  const qObj = bank && bank.find((q) => q.id === mm.qId);
+  const qObj = mm.editedQ || bank?.find(q => q.id === mm.qId);
   if (!qObj) return;
 
   const o = qObj.options || {};
@@ -1010,11 +1065,11 @@ function openAuditEditQuestionModal(uidVal) {
 
 function saveAuditEditQuestionModal(uidVal) {
   const st = pyqAuditState;
-  if (!st) return;
+  if (cbtAuditSaving || !st) return;
   const mm = st.mismatches.find((x) => x.uid === uidVal);
   if (!mm) return;
   const bank = st.loadedBanks[mm.pyqId];
-  const qObj = bank && bank.find((q) => q.id === mm.qId);
+  const qObj = mm.editedQ || bank?.find(q => q.id === mm.qId);
   if (!qObj) return;
 
   const text = (document.getElementById("au-ed-text").value || "").trim();
@@ -1030,17 +1085,11 @@ function saveAuditEditQuestionModal(uidVal) {
     return;
   }
 
-  qObj.text = text;
-  qObj.options = { A, B, C, D };
-  qObj.correct = correct;
-  if (explanation) qObj.explanation = explanation;
-  else delete qObj.explanation;
-
+  mm.editedQ = { text, options: { A, B, C, D }, correct, explanation };
   mm.text = text;
   mm.options = { A, B, C, D };
   mm.oldCorrect = correct;
   mm.chosenAction = "edited";
-  st.dirtyEditedChapters[mm.pyqId] = true;
 
   closeModal();
   haptic(16);
@@ -1050,10 +1099,10 @@ function saveAuditEditQuestionModal(uidVal) {
 
 function markAuditQuestionDeleted(uidVal) {
   const st = pyqAuditState;
-  if (!st) return;
+  if (cbtAuditSaving || !st) return;
   const mm = st.mismatches.find((x) => x.uid === uidVal);
   if (!mm) return;
-  mm.chosenAction = mm.chosenAction === "delete" ? "keep" : "delete";
+  cbtAuditDecision(st, mm, mm.chosenAction === "delete" ? "keep" : "delete");
   haptic(12);
   renderPyqBulkAuditScreen();
 }
@@ -1066,7 +1115,7 @@ async function reverifyBulkAuditFlaggedOnly() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found! Use '📋 2nd-Pass Prompt' below to re-check in Gemini App.", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1112,11 +1161,12 @@ async function reverifyBulkAuditFlaggedOnly() {
           if (!sup) return;
 
           const verdict = String(jItem.verdict || "").trim().toLowerCase();
-          const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-          const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+          const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
             cleared++;
             const bank = st.loadedBanks[sup.pyqId];
@@ -1167,7 +1217,7 @@ async function reverifyBulkAuditFlaggedOnly() {
     st.mismatches = nextMismatches;
     st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
     haptic(22);
-    showToast(`⚖️ 2nd-Pass Final Result: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, nextMismatches.length ? "warn" : "success");
+    showToast(`⚖️ 2nd-Pass Final Result: ${nextMismatches.length} Flagged items • ${cleared} previous flags cleared!`, nextMismatches.length ? "warn" : "success");
     renderPyqBulkAuditScreen();
   } catch (err) {
     showToast(err.message || "2nd-pass re-verification failed.", "warn");
@@ -1197,6 +1247,7 @@ function renderPyqBulkAuditScreen() {
   const st = pyqAuditState;
   if (!st) return switchTab("history");
 
+  if (!cbtAuditComplete(st)) st.scannedDone = false;
   const pickedChapters = st.chapters.filter((m) => st.selectedIds[m.id]);
   const pickedQs = pickedChapters.reduce((s, m) => s + (m.totalQ || 0), 0);
   const scopeTitle = st.scopeType === "full" ? (st.scopeKey && st.scopeKey !== "all" ? st.scopeKey : "PYQ Full Mocks") : st.scopeKey;
@@ -1289,7 +1340,7 @@ function renderPyqBulkAuditScreen() {
              ⚡ Zero-Limit Pro App Audit (.txt File + Safe Parts → 1-Click Cloud Fix)
            </button>
            <div id="audit-pro-box" class="ai-key-box ${st.lastError || st.proBoxOpen || st.proPack ? "" : "hidden"}" style="margin-top:9px;margin-bottom:0;background:#f8fafc;">
-             <div style="font-size:12.5px;font-weight:800;color:var(--navy);margin-bottom:4px;">⚡ 100% Zero-Cutoff Pro App Audit (Unlimited Qs)</div>
+             <div style="font-size:12.5px;font-weight:800;color:var(--navy);margin-bottom:4px;">⚡ Import a manual review</div>
              <p class="muted" style="font-size:11.5px;margin-bottom:8px;line-height:1.45;">
                1) Tap <b>Prepare Prompt</b> → <b>Download .txt</b> and attach in Gemini App, or copy <b>Safe Parts</b> one by one<br/>
                2) Paste the JSON reply below and tap <b>Merge / Load</b> (multiple parts merge automatically!)<br/>
@@ -1327,7 +1378,7 @@ function renderPyqBulkAuditScreen() {
     : "";
 
   let resultsHtml = "";
-  if (!st.running && (st.scannedDone || st.mismatches.length > 0 || totalExpFilled > 0 || dirtyManualCount > 0)) {
+  if (!st.running && (st.pendingPass1Work?.length || st.pendingPass2Suspects?.length || st.scannedDone || st.mismatches.length > 0 || totalExpFilled > 0 || dirtyManualCount > 0)) {
     const hasAnythingToSave = activeFixesCount > 0 || totalExpFilled > 0 || dirtyManualCount > 0;
     const affectedChapSet = new Set([
       ...st.mismatches.filter((x) => x.chosenAction !== "keep").map((x) => x.pyqId),
@@ -1374,9 +1425,9 @@ function renderPyqBulkAuditScreen() {
     } else if (!st.mismatches.length && !st.lastError) {
       resultsHtml = `
         <div class="card anim-in" style="border-color:#6ee7b7;background:#ecfdf5;padding:15px;">
-          <h3 style="color:#065f46;font-size:15.5px;">✅ 100% Clean! No Wrong Answers or Issues Found</h3>
+          <h3 style="color:#065f46;font-size:15.5px;">No issues flagged in reviewed rows</h3>
           <div class="muted" style="font-size:12.5px;color:#047857;margin-top:4px;">
-            Verified <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters)${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
+            Reviewed <b>${st.scannedQsCount} Questions</b> (${st.scannedChaptersCount} Chapters)${st.usedModel ? ` via <b>${esc(st.usedModel)}</b>` : ""}.
             ${st.clearedFalseAlarms > 0 ? `<br/>⚖️ 2nd-Pass Judge automatically cleared <b>${st.clearedFalseAlarms}</b> false alarms.` : ""}
             ${totalExpFilled > 0 ? `<br/>✨ <b>${totalExpFilled}</b> new exam notes are ready to save.` : ""}
           </div>
@@ -1413,7 +1464,7 @@ function renderPyqBulkAuditScreen() {
               const bg = isAi ? "#ecfdf5" : isManualSel ? "#eef2ff" : isOld ? "#ffe4e6" : "#fff";
               const bd = isAi ? "#6ee7b7" : isManualSel ? "#818cf8" : isOld ? "#fda4af" : "var(--border)";
               const lbl = isAi
-                ? ` <b style="color:var(--success);">(AI Verified ✓)</b>`
+                ? ` <b style="color:var(--success);">(Suggested)</b>`
                 : isOld
                 ? ` <b style="color:var(--danger);">(Old${isEdited ? " Updated" : ""})</b>`
                 : "";
@@ -1460,7 +1511,7 @@ function renderPyqBulkAuditScreen() {
                     : ""
                 }
                 <button type="button" class="btn btn-sm ${isKeep ? "btn-warn" : "btn-outline"}" onclick="setAuditMismatchAction('${escJs(mm.uid)}', 'keep')">
-                  ${isKeep ? "✓ " : ""}Keep (${mm.oldCorrect})
+                  ${isKeep ? "✓ " : ""}Keep (${mm.editedQ ? st.loadedBanks[mm.pyqId]?.find(q => q.id === mm.qId)?.correct || mm.oldCorrect : mm.oldCorrect})
                 </button>
                 <button type="button" class="btn btn-sm btn-outline" onclick="openAuditEditQuestionModal('${escJs(mm.uid)}')">✏️ Edit Q</button>
                 ${
@@ -1489,7 +1540,7 @@ function renderPyqBulkAuditScreen() {
         <div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <div>
-              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Verified Issues Found!</strong>
+              <strong style="font-size:14.5px;color:#be123c;">🚨 ${st.mismatches.length} Suggestions to review</strong>
               <div class="muted" style="font-size:11.5px;color:#9f1239;">
                 Scanned: ${st.scannedQsCount} Qs (${st.scannedChaptersCount} Ch)${st.clearedFalseAlarms ? ` • ⚖️ ${st.clearedFalseAlarms} false alarms auto-removed` : ""}${totalExpFilled ? ` • ✨ +${totalExpFilled} Short Lines` : ""}${st.usedModel ? ` • ${esc(st.usedModel)}` : ""}
               </div>
@@ -1528,7 +1579,7 @@ function renderPyqBulkAuditScreen() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="exitPyqBulkAudit()">&larr; Back</button>
-      <span class="ai-status-pill ai-ready">⚖️ 2-Stage Judge + Unlimited Pro</span>
+      <span class="ai-status-pill ai-ready">⚖️ Direct AI paused</span>
     </div>
 
     <div class="card hero-result-card anim-in" style="padding:15px;">
@@ -1557,7 +1608,7 @@ async function runPyqBulkAuditScan() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Save your ⚙️ Gemini API Key in PYQ Studio → Photo / PDF AI first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -1606,8 +1657,10 @@ async function runPyqBulkAuditScan() {
     // Load all selected chapter banks in parallel
     await Promise.all(
       picked.map(async (meta) => {
+        if (st.loadedBanks[meta.id]?.length) return;
         const origQs = await fetchPyqQuestions(meta.id, false);
         if (origQs.length) {
+          (st.baseRevisions ||= {})[meta.id] = cbtBankRevisions.get(meta.id);
           st.loadedBanks[meta.id] = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
         }
       })
@@ -1626,7 +1679,7 @@ async function runPyqBulkAuditScan() {
 
     st.totalTargetQs = flatWork.length;
     if (!flatWork.length) {
-      st.scannedDone = true;
+      st.scannedDone = cbtAuditComplete(st);
       showToast("All selected questions already have exam notes!", "success");
       return;
     }
@@ -1677,7 +1730,7 @@ async function runPyqBulkAuditScan() {
       });
 
       st.scannedChaptersCount = picked.length;
-      st.scannedDone = true;
+      st.scannedDone = cbtAuditComplete(st);
       const totalExp = Object.values(st.expFilledByChapter).reduce((a, b) => a + b, 0);
       if (blkExpRes.failedItems && blkExpRes.failedItems.length > 0) {
         st.pendingPass1Work = blkExpRes.failedItems;
@@ -1723,12 +1776,13 @@ async function runPyqBulkAuditScan() {
 
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
 
           st.scannedQsCount++;
-          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          const confNum = item.confidence;
+          if (!cbtConfidence(confNum)) return;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";
           const isMismatch = ["A", "B", "C", "D"].includes(aiAns) && aiAns !== q.correct && confNum >= 65;
@@ -1809,11 +1863,12 @@ async function runPyqBulkAuditScan() {
 
               judgedSoFar++;
               const verdict = String(jItem.verdict || "").trim().toLowerCase();
-              const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+              const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
-              const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+              const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
                 st.clearedFalseAlarms++;
                 const bank = st.loadedBanks[sup.pyqId];
@@ -1870,7 +1925,7 @@ async function runPyqBulkAuditScan() {
       });
     }
 
-    st.scannedDone = true;
+    st.scannedDone = cbtAuditComplete(st);
     progressPct = 100;
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(25);
@@ -1881,19 +1936,19 @@ async function runPyqBulkAuditScan() {
       );
     } else if (st.mismatches.length > 0) {
       showToast(
-        `🚨 2-Stage Final: ${st.mismatches.length} Confirmed Issues!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
+        `🚨 2-Stage Final: ${st.mismatches.length} Flagged items!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "warn"
       );
     } else {
       showToast(
-        `✅ All ${st.scannedQsCount} Qs Verified 100% Correct!${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
+        `✅ All ${st.scannedQsCount} Qs reviewed. Check suggestions manually.${st.clearedFalseAlarms ? ` (${st.clearedFalseAlarms} false alarms cleared)` : ""} • ${totalSec}s`,
         "success"
       );
     }
   } catch (err) {
     console.error(err);
     st.lastError = (err && err.message) || "Network or rate-limit issue during AI Audit.";
-    st.scannedDone = st.scannedQsCount > 0;
+    st.scannedDone = false;
     showToast(
       st.mismatches.length > 0
         ? `Audit paused, but ${st.mismatches.length} verified issues are saved safely.`
@@ -1909,122 +1964,145 @@ async function runPyqBulkAuditScan() {
   }
 }
 
-async function savePyqBulkAuditFixes() {
-  const st = pyqAuditState;
-  if (!st || st.running) return;
-
-  const dirtyIds = new Set(Object.keys(st.dirtyEditedChapters || {}));
-  const deleteIdsByChap = {};
-  const activeFixes = st.mismatches.filter((x) => !["keep", "edited"].includes(x.chosenAction));
-
-  activeFixes.forEach((mm) => {
-    const bank = st.loadedBanks[mm.pyqId];
-    if (!bank) return;
-
-    if (mm.chosenAction === "delete") {
-      if (!deleteIdsByChap[mm.pyqId]) deleteIdsByChap[mm.pyqId] = new Set();
-      deleteIdsByChap[mm.pyqId].add(mm.qId);
-      dirtyIds.add(mm.pyqId);
-      return;
+// A decision belongs to the review, never to the source question.
+function cbtAuditDecision(st, mm, action) {
+  if (action === "keep" && mm.editedQ) {
+    const original = st.loadedBanks[mm.pyqId]?.find(q => q.id === mm.qId);
+    if (original) {
+      mm.text = original.text;
+      mm.options = { ...original.options };
+      mm.oldCorrect = original.correct;
     }
-
-    const qObj = bank.find((q) => q.id === mm.qId);
-    if (!qObj) return;
-    const newAns = mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
-    if (["A", "B", "C", "D"].includes(newAns)) {
-      qObj.correct = newAns;
-      if (mm.customExp && mm.customExpForOpt === newAns) {
-        qObj.explanation = mm.customExp;
-      } else if (mm.chosenAction === "ai" && mm.aiExp) {
-        qObj.explanation = mm.aiExp;
-      }
-      dirtyIds.add(mm.pyqId);
-    }
-  });
-
-  Object.entries(st.expFilledByChapter || {}).forEach(([pid, cnt]) => {
-    if (cnt > 0 && st.loadedBanks[pid]) dirtyIds.add(pid);
-  });
-
-  const idsToSave = Array.from(dirtyIds);
-  if (!idsToSave.length) {
-    showToast("No changes selected to save.", "warn");
-    return;
+    delete mm.editedQ;
   }
+  mm.chosenAction = action;
+}
 
-  const btn = document.getElementById("btn-audit-save");
-  const statusEl = document.getElementById("audit-save-status");
-  if (btn) btn.disabled = true;
-  if (statusEl) statusEl.classList.remove("hidden");
+function cbtAuditCandidate(st, pid) {
+  const base = st.loadedBanks[pid];
+  if (!Array.isArray(base) || !base.length) throw Error("Bank missing");
+  const rows = new Map();
+  for (const q of base) {
+    if (!q.id || rows.has(q.id)) throw Error("Question ID ambiguous");
+    rows.set(q.id, { ...q, options: { ...q.options } });
+  }
+  const seen = new Set();
+  for (const mm of st.mismatches) {
+    if (mm.pyqId !== pid || mm.chosenAction === "keep") continue;
+    if (seen.has(mm.qId) || !rows.has(mm.qId)) throw Error("Review no longer matches");
+    seen.add(mm.qId);
+    if (mm.chosenAction === "delete") {
+      rows.delete(mm.qId);
+      continue;
+    }
+    // Pre-v16 manual edits are already embedded in the recovered draft.
+    const q = rows.get(mm.qId);
+    if (mm.editedQ) Object.assign(q, mm.editedQ, { id: mm.qId, options: { ...mm.editedQ.options } });
+    const answer = mm.chosenAction === "edited" ? q.correct :
+      mm.chosenAction === "ai" ? mm.aiCorrect : mm.chosenAction;
+    if (!["A","B","C","D"].includes(answer)) throw Error("Invalid selection");
+    q.correct = answer;
+    if (mm.customExp && mm.customExpForOpt === answer) q.explanation = mm.customExp;
+    else if (mm.chosenAction === "ai" && mm.aiExp) q.explanation = mm.aiExp;
+  }
+  return [...rows.values()];
+}
 
-  let savedChapters = 0;
+let cbtAuditSaving = false;
+async function savePyqBulkAuditFixes() {
+  const st = pyqAuditState, owner = cbtSession();
+  if (cbtAuditSaving || !st || st.running || !cbtValid(owner) || currentUser.role !== "admin") return;
+  const ids = new Set(Object.keys(st.dirtyEditedChapters || {}));
+  for (const mm of st.mismatches) if (mm.chosenAction !== "keep") ids.add(mm.pyqId);
+  for (const [id, count] of Object.entries(st.expFilledByChapter || {})) if (count > 0) ids.add(id);
+  if (!ids.size) return showToast("No changes selected to save.", "warn");
+  const removed = st.mismatches.filter(mm => mm.chosenAction === "delete");
+  if (removed.length && !confirm(`Remove ${removed.length} question(s) from these shared banks? Existing attempt records are retained, but review content may change.\n${removed.map(m => (m.chapterTitle || m.pyqId) + " / " + m.qId).join("\n")}`)) return;
+
+  const active = () => cbtValid(owner) && pyqAuditState === st;
+  const view = document.getElementById("main-view");
+  const status = document.getElementById("audit-save-status");
+  const wasInert = view?.inert;
+  cbtAuditSaving = true;
+  if (view) view.inert = true;
+  let saved = 0;
+  const failed = [];
   try {
-    for (let i = 0; i < idsToSave.length; i++) {
-      const pid = idsToSave[i];
-      const meta = pyqIndexCache.metas.find((m) => m.id === pid);
-      let bank = st.loadedBanks[pid];
-      if (!meta || !bank) continue;
-
-      if (deleteIdsByChap[pid] && deleteIdsByChap[pid].size > 0) {
-        bank = bank.filter((q) => !deleteIdsByChap[pid].has(q.id));
-        st.loadedBanks[pid] = bank;
+    cbtSavePyqAuditSessionSnap();
+    for (const pid of ids) {
+      if (!active()) return;
+      const meta = pyqIndexCache.metas.find(m => m.id === pid);
+      let bank;
+      try {
+        if (!meta) throw Error("Metadata missing");
+        bank = cbtAuditCandidate(st, pid);
+        if (status) {
+          status.classList.remove("hidden");
+          status.textContent = "Saving " + meta.title + "...";
+        }
+        let nextSectionsMeta = Array.isArray(meta.sectionsMeta) ? meta.sectionsMeta : [];
+        if (meta.type === "full" && !meta.isMixed) {
+          const secOrder = [];
+          const secCounts = new Map();
+          nextSectionsMeta.forEach((s) => {
+            if (s && s.name && !secCounts.has(s.name)) {
+              secOrder.push(s.name);
+              secCounts.set(s.name, 0);
+            }
+          });
+          const fallbackSec = secOrder[0] || "General";
+          bank.forEach((q) => {
+            const sName = String((q && q.section) || fallbackSec).trim() || fallbackSec;
+            if (!secCounts.has(sName)) {
+              secOrder.push(sName);
+              secCounts.set(sName, 0);
+            }
+            secCounts.set(sName, (secCounts.get(sName) || 0) + 1);
+          });
+          nextSectionsMeta = secOrder
+            .map((name) => ({ name, count: secCounts.get(name) || 0 }))
+            .filter((s) => s.count > 0);
+        }
+        const updatedMeta = { ...meta, totalQ: bank.length, sectionsMeta: nextSectionsMeta, updatedAt: Date.now() };
+        await savePyqToCloud(updatedMeta, bank, { expected: st.baseRevisions?.[pid] });
+      } catch (err) {
+        failed.push(meta?.title || pid);
+        continue;
       }
-
-      if (statusEl) {
-        statusEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;">☁️ Saving Chapter ${i + 1}/${idsToSave.length}: <b>${esc(meta.title)}</b>...</div>`;
-      }
-
-      let nextSectionsMeta = Array.isArray(meta.sectionsMeta) ? meta.sectionsMeta : [];
-      if (meta.type === "full" && !meta.isMixed) {
-        const secOrder = [];
-        const secCounts = new Map();
-        nextSectionsMeta.forEach((s) => {
-          if (s && s.name && !secCounts.has(s.name)) {
-            secOrder.push(s.name);
-            secCounts.set(s.name, 0);
-          }
+      if (!active()) return;
+      saved++;
+      st.loadedBanks[pid] = bank;
+      for (const field of ["pendingPass1Work","pendingPass2Suspects"]) {
+        if (!st[field]) continue;
+        st[field] = st[field].filter(w=>{
+          if (w.pyqId !== pid) return true;
+          const index = bank.findIndex(q=>q.id === (w.qId || w.q?.id));
+          if (index < 0) return false; // deletion acknowledged
+          if (field === "pendingPass1Work") { w.q = bank[index]; w.qIdx = index; }
+          else w.qIndex = index;
+          return true;
         });
-        const fallbackSec = secOrder[0] || "General";
-        bank.forEach((q) => {
-          const sName = String((q && q.section) || fallbackSec).trim() || fallbackSec;
-          if (!secCounts.has(sName)) {
-            secOrder.push(sName);
-            secCounts.set(sName, 0);
-          }
-          secCounts.set(sName, (secCounts.get(sName) || 0) + 1);
-        });
-        nextSectionsMeta = secOrder
-          .map((name) => ({ name, count: secCounts.get(name) || 0 }))
-          .filter((s) => s.count > 0);
       }
-      const updatedMeta = { ...meta, totalQ: bank.length, sectionsMeta: nextSectionsMeta, updatedAt: Date.now() };
-      await savePyqToCloud(updatedMeta, bank);
-      savedChapters++;
+      (st.baseRevisions ||= {})[pid] = cbtBankRevisions.get(pid);
+      st.mismatches = st.mismatches.filter(mm => mm.pyqId !== pid || mm.chosenAction === "keep");
+      for (const mm of st.mismatches) {
+        if (mm.pyqId === pid) mm.qIndex = bank.findIndex(q => q.id === mm.qId);
+      }
+      delete st.expFilledByChapter?.[pid];
+      delete st.dirtyEditedChapters?.[pid];
+      cbtSavePyqAuditSessionSnap();
     }
-
-    const savedSet = new Set(idsToSave);
-    st.mismatches = st.mismatches.filter((x) => x.chosenAction === "keep" || !savedSet.has(x.pyqId));
-    idsToSave.forEach((pid) => {
-      delete st.expFilledByChapter[pid];
-      delete st.dirtyEditedChapters[pid];
-    });
-
-    const noPendingLeft =
-      (!st.mismatches || !st.mismatches.length) &&
-      (!st.pendingPass1Work || !st.pendingPass1Work.length) &&
-      (!st.pendingPass2Suspects || !st.pendingPass2Suspects.length);
-    if (noPendingLeft) cbtClearPyqAuditSessionSnap();
-    haptic(28);
-    showToast(`🔥 Saved changes across ${savedChapters} chapters to cloud!`, "success");
-    renderPyqBulkAuditScreen();
-    if (noPendingLeft) cbtClearPyqAuditSessionSnap();
-  } catch (err) {
-    console.error(err);
-    if (statusEl) {
-      statusEl.innerHTML = `<div class="bulk-error-box">Save paused at ${savedChapters}/${idsToSave.length}. Check your internet and tap again.</div>`;
-    }
-    if (btn) btn.disabled = false;
-    showToast("Error saving to cloud!", "warn");
+  } finally {
+    cbtAuditSaving = false;
+    if (view) view.inert = wasInert;
+    if (status) status.classList.add("hidden");
+  }
+  if (!active()) return;
+  if (failed.length) showToast(`Saved ${saved}/${ids.size}. Pending retry: ${failed.join(", ")}`, "warn");
+  else showToast(`Saved ${saved} chapter(s) to cloud.`, "success");
+  renderPyqBulkAuditScreen();
+  if (!failed.length && !st.missingBanks?.length && !st.mismatches.length && !st.pendingPass1Work?.length && !st.pendingPass2Suspects?.length) {
+    cbtClearPyqAuditSessionSnap();
   }
 }
 
@@ -2039,8 +2117,7 @@ function parseProAuditJsonArray(rawText) {
   const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
   if (!cleaned) return null;
   if (cleaned === "[]") return [];
-  const arr = cbtUnwrapJsonArray(cleaned);
-  return arr.length ? arr : null;
+  return cbtStrictReply(cleaned);
 }
 
 async function prepareBulkAuditProPack() {
@@ -2058,8 +2135,10 @@ async function prepareBulkAuditProPack() {
     st.proPickedIds = [];
     await Promise.all(
       picked.map(async (meta) => {
+        if (st.loadedBanks[meta.id]?.length) return;
         const origQs = await fetchPyqQuestions(meta.id, false);
         if (origQs.length) {
+          (st.baseRevisions ||= {})[meta.id] = cbtBankRevisions.get(meta.id);
           st.loadedBanks[meta.id] = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
         }
       })
@@ -2073,6 +2152,12 @@ async function prepareBulkAuditProPack() {
       }
     });
 
+    if (blocks.length !== picked.length) {
+      st.scannedDone = false;
+      st.missingBanks = picked.filter(m=>!st.loadedBanks[m.id]?.length).map(m=>m.id);
+      showToast("Missing chapter banks. Reload before preparing the review.", "warn");
+      return;
+    }
     if (!blocks.length) {
       showToast("No questions found in selected chapters.", "warn");
       return;
@@ -2147,18 +2232,26 @@ async function importBulkAuditProResult(mergeMode = true) {
     return;
   }
 
-  const arr = parseProAuditJsonArray(raw);
+  let arr = parseProAuditJsonArray(raw);
   if (arr === null) {
     showToast("No valid JSON found — copy and paste the full [...] reply from Gemini App.", "warn");
     return;
   }
 
   // Detect if user pasted a 2nd-Pass Re-Verify / Pending Pass-2 reply (items have `idx` instead of `c`/`q`)
+  if (arr.some(r=>r?.idx != null && (r.c != null || r.q != null))) return showToast("Mixed response identities. Check the review.", "warn");
   const isIdxOnlyReply = arr.length > 0 && arr.every((it) => it && it.idx !== undefined && it.c === undefined && it.q === undefined);
   if (isIdxOnlyReply) {
     const hasPendingP2 = Array.isArray(st.pendingPass2Suspects) && st.pendingPass2Suspects.length > 0;
     const usePendingList = (st.proPass2Source === "pending" && hasPendingP2) || (st.mismatches.length === 0 && hasPendingP2);
 
+    const source = usePendingList ? st.pendingPass2Suspects : st.mismatches;
+    if (source.some(m => st.loadedBanks[m.pyqId]?.[m.qIndex]?.id !== m.qId))
+      return showToast("Question changed. Refresh the review.", "warn");
+    const judged = cbtJudgeRows(source,arr,true);
+    if (!judged.accepted.length) return showToast("No matching complete decisions. Review pending items.", "warn");
+    if ((judged.pending.length || judged.accepted.length !== arr.length) && !confirm("Partial decisions. Apply only matched rows and keep pending items?")) return;
+    arr = judged.accepted;
     if (usePendingList) {
       const handledIndices = new Set();
       const existingByUid = new Map(st.mismatches.map((x) => [x.uid, x]));
@@ -2172,7 +2265,7 @@ async function importBulkAuditProResult(mergeMode = true) {
         handledIndices.add(i);
 
         const verdict = String(jItem.verdict || "").trim().toLowerCase();
-        const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+        const jAns = cbtAnswer(jItem.correct);
         const jExp = String(jItem.explanation || "").trim();
         const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
@@ -2205,14 +2298,15 @@ async function importBulkAuditProResult(mergeMode = true) {
         }
       });
 
-      st.pendingPass2Suspects = st.pendingPass2Suspects.filter((_, idx) => !handledIndices.has(idx));
+      st.pendingPass2Suspects = judged.pending;
+      st.scannedDone = cbtAuditComplete(st);
       st.mismatches = Array.from(existingByUid.values());
       st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + cleared;
       st.lastError = "";
       st.proPass2Source = "";
       if (box) box.value = "";
       haptic(22);
-      showToast(`⚖️ Pending Pass-2 Applied: ${confirmedNew} Confirmed Issues • ${cleared} False Alarms Cleared!`, confirmedNew ? "warn" : "success");
+      showToast(`⚖️ Pending Pass-2 Applied: ${confirmedNew} Flagged items • ${cleared} previous flags cleared!`, confirmedNew ? "warn" : "success");
       renderPyqBulkAuditScreen();
       return;
     }
@@ -2228,7 +2322,7 @@ async function importBulkAuditProResult(mergeMode = true) {
         handledIndices.add(i);
 
         const verdict = String(jItem.verdict || "").trim().toLowerCase();
-        const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+        const jAns = cbtAnswer(jItem.correct);
         const jExp = String(jItem.explanation || "").trim();
         const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
 
@@ -2255,7 +2349,7 @@ async function importBulkAuditProResult(mergeMode = true) {
       st.proPass2Source = "";
       if (box) box.value = "";
       haptic(22);
-      showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Confirmed Issues • ${cleared} False Alarms Cleared!`, "success");
+      showToast(`⚖️ 2nd-Pass Applied: ${nextMismatches.length} Flagged items • ${cleared} previous flags cleared!`, "success");
       renderPyqBulkAuditScreen();
       return;
     }
@@ -2290,6 +2384,7 @@ async function importBulkAuditProResult(mergeMode = true) {
       await Promise.all(
         missingIds.map(async (pid) => {
           const origQs = await fetchPyqQuestions(pid, false);
+          if (origQs.length) (st.baseRevisions ||= {})[pid] = cbtBankRevisions.get(pid);
           if (origQs.length) st.loadedBanks[pid] = origQs.map((q) => ({ ...q, options: { ...(q.options || {}) } }));
         })
       );
@@ -2298,15 +2393,20 @@ async function importBulkAuditProResult(mergeMode = true) {
     }
   }
 
+  if (pyqAuditState !== st || cbtAuditSaving) return;
+  arr = cbtReviewRows(st,pickedIds,arr,mergeMode);
+  if (!arr) return;
+  if (!arr.length) {
+    showToast("No new matched rows. Check pending questions, IDs and confidence.", "warn");
+    renderPyqBulkAuditScreen();
+    return;
+  }
   if (!mergeMode) {
     st.mismatches = [];
     st.proMergedBatches = 0;
   }
   st.lastError = "";
-  st.scannedDone = true;
-  st.usedModel = "Gemini App (Pro)";
-  st.scannedChaptersCount = pickedIds.length;
-  st.scannedQsCount = pickedIds.reduce((s, pid) => s + ((st.loadedBanks[pid] && st.loadedBanks[pid].length) || 0), 0);
+  st.usedModel = "Imported review";
 
   const existingByUid = new Map(st.mismatches.map((x) => [x.uid, x]));
   let newIssues = 0;
@@ -2315,15 +2415,15 @@ async function importBulkAuditProResult(mergeMode = true) {
   arr.forEach((item) => {
     const cIdx = item.c !== undefined ? parseInt(item.c, 10) : 0;
     const qIdx = item.q !== undefined ? parseInt(item.q, 10) : item.idx !== undefined ? parseInt(item.idx, 10) : NaN;
-    const pid = pickedIds[isNaN(cIdx) ? 0 : cIdx];
+    const pid = pickedIds[cIdx];
     const bank = pid && st.loadedBanks[pid];
     const meta = pid && pyqIndexCache.metas.find((m) => m.id === pid);
     if (!bank || isNaN(qIdx) || !bank[qIdx]) return;
 
     const q = bank[qIdx];
-    const uidKey = `${pid}_${qIdx}`;
-    const verdict = String(item.verdict || "ai_correct").trim().toLowerCase();
-    const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const uidKey = encodeURIComponent(pid) + ":" + encodeURIComponent(q.id);
+    const verdict = String(item.verdict || "").trim().toLowerCase();
+    const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
     const aiExp = String(item.explanation || item.exp || item.trick || "").trim();
     const issueNote = String(item.issueNote || item.whyWrong || item.note || item.reason || "").trim();
 
@@ -2383,7 +2483,7 @@ async function importBulkAuditProResult(mergeMode = true) {
   if (st.mismatches.length > 0 || newExps > 0) {
     showToast(`🚀 Merged! ${st.mismatches.length} Issues${newExps ? ` • +${newExps} Short Lines` : ""} ready!`, "success");
   } else {
-    showToast(`✅ All questions in this part are 100% correct!`, "success");
+    showToast(`Reviewed ${st.scannedQsCount}/${st.totalTargetQs}. Check pending rows.`, st.scannedDone ? "success" : "warn");
   }
   renderPyqBulkAuditScreen();
 }
@@ -2448,16 +2548,22 @@ function importStudioProAuditResult(mergeMode = true) {
     return;
   }
 
-  const arr = parseProAuditJsonArray(raw);
+  let arr = parseProAuditJsonArray(raw);
   if (arr === null) {
     showToast("No valid JSON found — paste the [...] reply from Gemini App.", "warn");
     return;
   }
 
+  const review = {loadedBanks:{studio:pyqStudio.questions}, auditMode:pyqStudio.expMode || "audit_and_exp",
+    reviewedKeys:pyqStudio.reviewedKeys || []};
+  arr = cbtReviewRows(review,["studio"],arr,mergeMode);
+  if (!arr?.length) return showToast("No matching complete rows. Review the original output.", "warn");
+  pyqStudio.reviewedKeys = review.reviewedKeys;
+  pyqStudio.pendingReview = review.pendingPass1Work.map(w => w.q.id);
   if (!mergeMode) {
     pyqStudio.questions.forEach((q) => {
       delete q._aiMismatch;
-      q._aiVerified = true;
+      q._aiVerified = false;
     });
   }
 
@@ -2467,8 +2573,8 @@ function importStudioProAuditResult(mergeMode = true) {
     const qIdx = item.q !== undefined ? parseInt(item.q, 10) : item.idx !== undefined ? parseInt(item.idx, 10) : NaN;
     if (isNaN(qIdx) || !pyqStudio.questions[qIdx]) return;
     const q = pyqStudio.questions[qIdx];
-    const verdict = String(item.verdict || "ai_correct").trim().toLowerCase();
-    const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const verdict = String(item.verdict || "").trim().toLowerCase();
+    const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
     const aiExp = String(item.explanation || item.exp || item.trick || "").trim();
     const issueNote = String(item.issueNote || item.whyWrong || item.note || item.reason || "").trim();
 
@@ -2499,7 +2605,7 @@ function importStudioProAuditResult(mergeMode = true) {
   if (flagged > 0 || expAdded > 0) {
     showToast(`🚨 Highlighted ${flagged} issues${expAdded ? ` • +${expAdded} exam notes added` : ""}!`, flagged ? "warn" : "success");
   } else {
-    showToast(`✅ All answers are 100% correct!`, "success");
+    showToast(`Review imported. Pending: ${pyqStudio.pendingReview.length}`);
   }
   renderPyqUploadStudio();
 }
@@ -2513,7 +2619,7 @@ async function verifySingleStudioQWithGoogle(qIdx) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in the Photo → AI tab first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -2543,18 +2649,19 @@ async function verifySingleStudioQWithGoogle(qIdx) {
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
-    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jAns = cbtAnswer(jItem.correct);
     const jExp = String(jItem.explanation || "").trim();
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
 
-    const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+    const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
       delete q._aiMismatch;
       q._aiVerified = true;
       if (jExp) q.explanation = jExp;
       haptic(18);
-      showToast(`🌐 Verified (${jRes.usedModel || "AI"}): Q#${qIdx + 1} Saved Answer (${q.correct}) is 100% CORRECT!${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
+      showToast(`🌐 Verified (${jRes.usedModel || "AI"}): Q#${qIdx + 1} Saved Answer (${q.correct}) was supported in this reply.${sources.length ? ` (${sources.length} sources)` : ""}`, "success");
     } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
       q._aiMismatch = { issueType: verdict, aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp, issueNote: jNote || jExp, sources };
       q._aiVerified = false;
@@ -2585,7 +2692,7 @@ async function verifySingleAuditQWithGoogle(uidVal) {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("Set up your ⚙️ API Key in PYQ Studio → Photo / PDF AI first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -2613,12 +2720,13 @@ async function verifySingleAuditQWithGoogle(uidVal) {
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
-    const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+    const jAns = cbtAnswer(jItem.correct);
     const jExp = String(jItem.explanation || "").trim();
     const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
     const sources = jRes.groundingSources || [];
 
-    const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+    const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
     if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
       const bank = st.loadedBanks[mm.pyqId];
       const qRef = bank && bank[mm.qIndex];
@@ -2658,7 +2766,7 @@ async function retryPendingBulkPass2() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -2697,10 +2805,11 @@ async function retryPendingBulkPass2() {
             if (!sup) return;
 
             const verdict = String(jItem.verdict || "").trim().toLowerCase();
-            const jAns = String(jItem.correct || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+            const jAns = cbtAnswer(jItem.correct);
             const jExp = String(jItem.explanation || "").trim();
             const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-            const jConf = jItem.confidence !== undefined ? parseInt(jItem.confidence, 10) : 95;
+            const jConf = jItem.confidence;
+              if (!cbtConfidence(jConf) || jConf < 90) return;
 
             if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
               st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
@@ -2745,9 +2854,9 @@ async function retryPendingBulkPass2() {
     if (st.pendingPass2Suspects.length > 0) {
       showToast(`⏸️ ${st.pendingPass2Suspects.length} Qs still pending — retry in 20s.`, "warn");
     } else if (st.mismatches.length > 0) {
-      showToast(`⚖️ Pass 2 Complete (${st.usedModel || "AI"}): ${st.mismatches.length} Confirmed Issues!`, "warn");
+      showToast(`⚖️ Pass 2 Complete (${st.usedModel || "AI"}): ${st.mismatches.length} Flagged items!`, "warn");
     } else {
-      showToast(`✅ Pass 2 Complete (${st.usedModel || "AI"}): All Questions 100% Correct!`, "success");
+      showToast(`✅ Pass 2 Complete (${st.usedModel || "AI"}): Review returned. Check pending items.`, "success");
     }
     renderPyqBulkAuditScreen();
   } finally {
@@ -2761,6 +2870,7 @@ async function copyPendingPass2Prompt() {
   st.proPass2Source = "pending";
   st.proBoxOpen = true;
   const formatted = st.pendingPass2Suspects.map((s) => ({
+    qId: s.qId,
     text: s.text,
     options: s.options,
     oldCorrect: s.oldCorrect,
@@ -2790,7 +2900,7 @@ async function resumePendingBulkPass1() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast("No API key found!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -2860,10 +2970,11 @@ async function resumePendingBulkPass1() {
           resHandled.add(work.idx);
           const q = work.q;
           const stFlag = String(item.status || "ok").trim().toLowerCase();
-          const aiAns = String(item.correct || item.answer || item.ans || "").trim().toUpperCase().replace(/[^A-D]/g, "").slice(0, 1);
+          const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence !== undefined ? parseInt(item.confidence, 10) : 95;
+          const confNum = item.confidence;
+          if (!cbtConfidence(confNum)) return;
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
           const needsWeb = stFlag === "verify_web";

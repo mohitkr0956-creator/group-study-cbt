@@ -24,9 +24,23 @@ function getSecondaryAuth() {
   return helperAuth;
 }
 
+// New usernames use a single canonical Auth address. Legacy IDs remain sign-in only.
+function cbtUsername(value) {
+  if (typeof value !== "string") return "";
+  const id = value.trim().normalize("NFKC");
+  return /^[A-Za-z][A-Za-z0-9]{1,23}$/.test(id) ? id.toLowerCase() : "";
+}
+function cbtLoginAddress(value) {
+  const raw = value.trim();
+  const username = cbtUsername(raw);
+  if (username) return username + "@groupcbt.app";
+  if (raw.includes("@")) return raw;
+  return raw.toLowerCase() + "@groupcbt.app";
+}
+
 // 4-digit PIN ko Firebase Auth ke 6+ char password me convert karna
 function pinToPassword(pin) {
-  return `CBT_PIN_${pin}`;
+  return /^\d{4}$/.test(pin) ? `CBT_PIN_${pin}` : pin;
 }
 
 /* =========================================================
@@ -119,7 +133,7 @@ function showToast(msg, type = "default") {
   if (!box) return;
   box.innerHTML = `<div class="toast ${type === "success" ? "toast-success" : type === "warn" ? "toast-warn" : ""}">${esc(msg)}</div>`;
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { box.innerHTML = ""; }, 2600);
+  toastTimer = setTimeout(() => { box.innerHTML = ""; }, type === "warn" ? 6500 : 3500);
 }
 
 function esc(str = "") {
@@ -138,6 +152,149 @@ function escJs(str = "") {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/\n/g, " ");
+}
+
+// Shared validation for manual imports, stored output and publication.
+function cbtAnswer(value) {
+  if (typeof value !== "string") return "";
+  const m = value.trim().match(/^(?:(?:ans(?:wer)?|correct(?: option)?|उत्तर|सही उत्तर)\s*[:.-]\s*)?(?:\(([a-d])\)|([a-d]))[.)]?$/i);
+  return m ? (m[1] || m[2]).toUpperCase() : "";
+}
+function cbtScalar(v) {
+  return typeof v === "string" || Number.isFinite(v) ? String(v).trim() : "";
+}
+function cbtComparable(v) { return v.normalize("NFC").replace(/\s+/g," ").toLowerCase(); }
+function cbtQuestion(item) {
+  if (!item || typeof item !== "object") throw Error("Invalid question");
+  const text = cbtScalar(item.text ?? item.question ?? item.q);
+  const raw = item.options ?? item.opts ?? item;
+  const options = Object.fromEntries(["A","B","C","D"].map(k => [k, cbtScalar(raw[k])]));
+  const values = Object.values(options);
+  const keys = [item.correct,item.answer,item.ans].filter(v => v != null).map(cbtAnswer);
+  const correct = keys[0];
+  if (!text || !correct || keys.some(k => k !== correct) || values.includes("") ||
+      new Set(values.map(cbtComparable)).size !== 4) throw Error("Check answer, question and four distinct options");
+  const id = item.id == null ? uid("pq") : cbtScalar(item.id);
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(id) || Object.hasOwn(Object.prototype,id)) throw Error("Invalid question ID");
+  const q = { id, text, options, correct };
+  const exp = cbtScalar(item.explanation ?? item.trick ?? item.exp ?? item.solution ?? item.sol ?? item.description ?? item.desc ?? item.definition ?? item.detail ?? item.details ?? item.note);
+  if (exp) q.explanation = exp;
+  for (const k of ["section","examTag","topic"]) if (cbtScalar(item[k])) q[k] = cbtScalar(item[k]);
+  return q;
+}
+function cbtHeldRows() {
+  if (!cbtValid(cbtSession())) return [];
+  const items = JSON.parse(localStorage.getItem(cbtOwnerKey("cbt_held_v18")) || "[]");
+  if (!Array.isArray(items)) throw Error("Invalid local review data");
+  return items;
+}
+// Store only question fields, never whole responses, headers or provider settings.
+function cbtHoldRows(rows) {
+  if (!cbtValid(cbtSession())) return false;
+  try {
+    const clean = v => typeof v === "string" || Number.isFinite(v) ? v : null;
+    const batch = rows.map(r => ({
+      id:clean(r?.id),text:clean(r?.text ?? r?.question ?? r?.q),
+      options:Object.fromEntries(["A","B","C","D"].map((k,i)=>[k,clean(r?.options?.[k] ?? r?.options?.[i] ?? r?.opts?.[k] ?? r?.opts?.[i] ?? r?.[k])])),
+      correct:clean(r?.correct),answer:clean(r?.answer),ans:clean(r?.ans),
+      section:clean(r?.section),explanation:clean(r?.explanation ?? r?.exp ?? r?.solution)
+    })).filter(r=>r.text || Object.values(r.options).some(v=>v != null));
+    const held = cbtHeldRows(), keys = new Set(held.map(x=>JSON.stringify(x)));
+    for (const row of batch) {
+      const key = JSON.stringify(row);
+      if (/AIza[\w-]{20}|sk-[\w-]{16}|bearer\s+|api[_ -]?key\s*[:=]/i.test(key)) throw Error();
+      if (!keys.has(key)) held.push(row);
+      keys.add(key);
+    }
+    const data = JSON.stringify(held);
+    if (!batch.length || data.length > 500000) throw Error();
+    localStorage.setItem(cbtOwnerKey("cbt_held_v18"),data);
+    return batch.length === rows.length;
+  } catch (_) { return false; }
+}
+function cbtReviewHeld() {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
+  try {
+    const held = cbtHeldRows();
+    if (!held.length) return showToast("No incomplete imports on this device.","info");
+    openModal("Incomplete imports",`<p>Local question fields only. Copy, repair and re-import manually. Missing explanations need review.</p>
+      <textarea readonly rows="10" style="width:100%" aria-label="Incomplete questions">${esc(JSON.stringify(held,null,2))}</textarea>
+      <button class="btn btn-outline" id="held-clear">Clear local review list</button>`);
+    document.getElementById("held-clear").onclick = () => {
+      if (!cbtValid(owner) || !confirm("Remove these local copies? Saved question banks stay unchanged.")) return;
+      try {
+        if (JSON.stringify(cbtHeldRows()) !== JSON.stringify(held)) return cbtReviewHeld();
+        localStorage.removeItem(cbtOwnerKey("cbt_held_v18"));
+        closeModal();
+      } catch (_) { showToast("Could not clear local copies.","warn"); }
+    };
+  } catch (_) { showToast("Local review unavailable.","warn"); }
+}
+function cbtQuestions(rows, partial = false) {
+  if (!Array.isArray(rows)) throw Error("Question list required");
+  const ids = new Set(), texts = new Set(), rejected = [], valid = [];
+  let repeats = 0;
+  rows.forEach((row,i) => {
+    try {
+      const q = cbtQuestion(row);
+      if (ids.has(q.id)) throw Error("Duplicate question ID");
+      ids.add(q.id);
+      const key = cbtComparable(q.text);
+      if (texts.has(key)) repeats++;
+      texts.add(key);
+      valid.push(q);
+    } catch (e) {
+      if (!partial) throw Error("Row " + (i+1) + " · " + e.message);
+      rejected.push(i+1);
+    }
+  });
+  if (repeats) showToast(repeats + " repeated question text(s). Review intentional variants.", "warn");
+  if (rejected.length) {
+    const note = "Invalid or duplicate rows " + rejected.join(", ");
+    const backed = cbtHoldRows(rejected.map(i=>rows[i-1]));
+    showToast(note + (backed ? ". Check Account → Incomplete imports." : ". Backup incomplete. Keep original input."), "warn");
+    if (!valid.length || !confirm(note + ". Exclude these rows and review only the valid subset?")) return [];
+  }
+  if (partial) {
+    const missing = valid.filter(q=>!q.explanation).length;
+    if (missing) showToast(missing + " explanations pending. Review before publishing.", "warn");
+  }
+  return valid;
+}
+function cbtCheckPaper(sub, sets) {
+  const expected = sub.paperAuthors;
+  if (expected) {
+    const ids = getEligibleAuthorIdsForUser(sub,currentUser.id);
+    if (ids.length !== sets.length || sets.some(({user,set},i) =>
+      ids[i] !== user.id ||
+      (expected.find(a=>a.id===user.id)?.content && set.questions.some((q,j)=>
+        expected.find(a=>a.id===user.id).content[j] !== cbtReviewToken({...q,correct:null}))) ||
+      JSON.stringify(expected.find(a => a.id === user.id)?.questions) !== JSON.stringify(set.questions.map(q => q.id)))) return false;
+  }
+  const all = sets.flatMap(x => x.set.questions.map(q => q.id));
+  return all.every(Boolean) && new Set(all).size === all.length;
+}
+async function cbtPublishPaper(sub, users, owner) {
+  const ref = fs.collection("subjects").doc(sub.id);
+  return fs.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.data().status !== "draft" || snap.data().archived) throw Error("Draft changed");
+    const authors = [], rows = [];
+    for (const u of users) {
+      const doc = await tx.get(fs.collection("sets").doc(sub.id + "_" + u.id));
+      const set = doc.exists && doc.data();
+      if (!set || set.status !== "submitted" || !set.questions?.length ||
+          set.questions.some(q => typeof q.id !== "string" || !q.id || !/^[A-D]$/.test(q.correct))) throw Error("Invalid or missing locked set");
+      rows.push(...set.questions);
+      authors.push({ id:u.id, name:u.name, questions:set.questions.map(q => q.id), content:set.questions.map(q=>cbtReviewToken({...q,correct:null})) });
+    }
+    cbtQuestions(rows);
+    if (!cbtValid(owner)) throw Error("Session changed");
+    const patch = {status:"live", paperAuthors:authors, updatedAt:Date.now()};
+    tx.update(ref, patch);
+    return patch;
+  });
 }
 
 function uid(prefix = "id") {
@@ -283,6 +440,10 @@ function isSubjectTimeLocked(sub) {
 }
 
 function getEligibleAuthorIdsForUser(sub, userId) {
+  if (sub?.paperAuthors) {
+    if (isSingleTest(sub) && getTestOwnerId(sub) === userId && sub.allowAdminAttempt === false) return [];
+    return sub.paperAuthors.filter(a => isSingleTest(sub) || a.id !== userId).map(a => a.id);
+  }
   if (!sub) return [];
   if (isSingleTest(sub)) {
     const ownerId = getTestOwnerId(sub);
@@ -306,6 +467,10 @@ function getEligibleAuthorIdsForUser(sub, userId) {
 function getEligibleSetsForUser(subId, userId) {
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub) return [];
+  if (sub.paperAuthors) return getEligibleAuthorIdsForUser(sub,userId).map(id => ({
+    user: db.users.find(u => u.id === id) || sub.paperAuthors.find(a => a.id === id),
+    set: db.sets[subId + "_" + id]
+  })).filter(x => x.set?.status === "submitted" && x.set.questions?.length);
   if (isSingleTest(sub)) {
     const ownerId = getTestOwnerId(sub);
     if (ownerId && userId === ownerId && sub.allowAdminAttempt === false) return [];
@@ -323,14 +488,19 @@ function getEligibleSetsForUser(subId, userId) {
    CLOUD DATA FETCHERS (ZERO-LEAK SAFE QUERIES)
 ========================================================= */
 async function loadMembersOnly() {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const snap = await fs.collection("members").orderBy("createdAt", "asc").get();
-  db.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  if (!cbtValid(owner)) return;
+  db.users = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 }
 
 let cbtCoreLoadPromise = null;
 let cbtLastCoreLoadMs = 0;
 
 async function loadCoreData() {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   if (cbtCoreLoadPromise) return cbtCoreLoadPromise;
   cbtCoreLoadPromise = (async () => {
     const [memSnap, subSnap, stSnap, attStSnap] = await Promise.all([
@@ -340,8 +510,9 @@ async function loadCoreData() {
       fs.collection("attemptStatus").get()
     ]);
 
-    db.users = memSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    db.subjects = subSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (!cbtValid(owner)) return;
+    db.users = memSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    db.subjects = subSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
 
     db.setStatuses = {};
     stSnap.forEach((d) => { db.setStatuses[d.id] = d.data(); });
@@ -352,18 +523,22 @@ async function loadCoreData() {
     if (currentUser) {
       const fresh = db.users.find((u) => u.id === currentUser.id);
       if (fresh) currentUser = fresh;
+      else if (!memSnap.metadata?.fromCache) return cbtLogout();
     }
     cbtLastCoreLoadMs = Date.now();
     saveCoreCache();
   })().finally(() => {
-    cbtCoreLoadPromise = null;
+    if (cbtValid(owner)) cbtCoreLoadPromise = null;
   });
   return cbtCoreLoadPromise;
 }
 
 async function fetchMySet(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const key = `${subId}_${currentUser.id}`;
   const doc = await fs.collection("sets").doc(key).get();
+  if (!cbtValid(owner)) return;
   if (doc.exists) {
     db.sets[key] = doc.data();
   } else {
@@ -373,8 +548,11 @@ async function fetchMySet(subId) {
 }
 
 async function saveMySetToCloud(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const key = `${subId}_${currentUser.id}`;
   const setObj = getSet(subId, currentUser.id);
+  cbtQuestions(setObj.questions);
   const statusObj = {
     subjectId: subId,
     authorId: currentUser.id,
@@ -387,26 +565,32 @@ async function saveMySetToCloud(subId) {
   batch.set(fs.collection("sets").doc(key), setObj);
   batch.set(fs.collection("setStatus").doc(key), statusObj);
   await batch.commit();
+  if (!cbtValid(owner)) return;
 
   db.setStatuses[key] = statusObj;
 }
 
 async function fetchLiveExamData(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const sub = db.subjects.find((s) => s.id === subId);
   const eligibleIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
 
   const setPromises = eligibleIds.map(async (authorId) => {
     const key = `${subId}_${authorId}`;
     const doc = await fs.collection("sets").doc(key).get();
+    if (!cbtValid(owner)) return;
     if (doc.exists) db.sets[key] = doc.data();
   });
 
   const attKey = `${subId}_${currentUser.id}`;
   const attPromise = fs.collection("attempts").doc(attKey).get().then((doc) => {
+    if (!cbtValid(owner)) return;
     if (doc.exists) db.attempts[attKey] = doc.data();
   });
 
   await Promise.all([...setPromises, attPromise]);
+  if (!cbtValid(owner)) return;
 }
 
 function cbtSyncLiveActivePack(subId) {
@@ -426,41 +610,134 @@ function cbtSyncLiveActivePack(subId) {
   cbtSaveActiveExamPack("live", subId, { setsByKey, attempt: cleanAtt });
 }
 
+// One queue per in-memory attempt. Rules compare the acknowledged revision.
+const cbtAttemptWrites = new WeakMap();
+function cbtWriteAttempt(key, att, final = false) {
+  const owner = cbtSession();
+  const copy = JSON.parse(JSON.stringify(att));
+  for (const k of Object.keys(copy)) if (k.startsWith("_")) delete copy[k];
+  const prior = cbtAttemptWrites.get(att) || Promise.resolve();
+  const pending = prior.catch(() => {}).then(async () => {
+    if (!cbtValid(owner) || db.attempts[key] !== att) throw Error("Stale attempt");
+    if (att._remoteConflict) throw Error(att._remoteConflict);
+    if ((copy.userId && copy.userId !== owner.uid) || (copy.subjectId && key !== copy.subjectId+"_"+owner.uid))
+      throw Error("Attempt identity changed");
+    if (!final && att.submittedAt) return;
+    copy.revision = (att.revision || 0) + 1;
+    const ref = fs.collection("attempts").doc(key);
+    try {
+      if (final) {
+        const batch = fs.batch();
+        batch.set(ref,copy);
+        batch.set(fs.collection("attemptStatus").doc(key), {
+          subjectId:copy.subjectId, userId:owner.uid, submitted:true, submittedAt:copy.submittedAt
+        });
+        await batch.commit();
+      } else await ref.set(copy);
+    } catch (err) {
+      if (["permission-denied","failed-precondition"].includes(err?.code) && cbtValid(owner)) {
+        const snap = await ref.get({source:"server"}).catch(()=>null);
+        const remote = snap?.exists && snap.data();
+        if (remote && cbtValid(owner) && db.attempts[key] === att &&
+            (remote.submittedAt || remote.startedAt !== copy.startedAt || (remote.revision || 0) >= copy.revision)) {
+          att._remoteConflict = remote.submittedAt ? "Already submitted elsewhere. Reload History." :
+            "Newer attempt detected. Local edits are unsynced. Note your answers before reloading.";
+        }
+      }
+      throw err;
+    }
+    if (cbtValid(owner) && db.attempts[key] === att) {
+      att.revision = copy.revision;
+      if (!final && !att.submittedAt && examSubjectId === att.subjectId) cbtSaveExamShieldNow(false);
+    }
+  });
+  cbtAttemptWrites.set(att,pending);
+  return pending;
+}
+function cbtApplyLiveBackup(att,snap) {
+  if (!snap || !att || att.submittedAt || snap.startedAt !== att.startedAt ||
+      (snap.revision || 0) !== (att.revision || 0)) return false;
+  const ts = Number(snap.editedAt ?? snap.savedAt);
+  if (!(ts > (att.updatedAt || 0))) return false;
+  att.answers = {...snap.answers};
+  att.marked = {...snap.marked};
+  att.updatedAt = ts;
+  return true;
+}
+// A retry must never replace another run or increment a completed run again.
+async function cbtPrivateCommit(ref, data, field, owner) {
+  const started = data[field].startedAt;
+  if (!Number.isFinite(started)) throw Error("Missing run identity");
+  if (typeof fs.runTransaction !== "function") {
+    await ref.set(data);
+    return { data, fresh:true };
+  }
+  return fs.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!cbtValid(owner)) throw Error("Session changed");
+    const remote = snap.exists ? snap.data() : null;
+    if (remote?.[field]?.startedAt === started) return { data:remote, fresh:false };
+    if ((field === "attempt" && !remote) || (remote?.attemptCount || 0) !== data.attemptCount-1 ||
+        remote?.[field]?.startedAt > started || remote?.history?.some(h => h.startedAt === started))
+      throw Error("Another run changed the record. Reload before retry.");
+    if (field === "lastAttempt" && remote) {
+      data = { ...remote, ...data, history:[...(remote.history || []), data.history.at(-1)] };
+    }
+    if (field === "attempt") {
+      data = { ...remote, attempt:data.attempt, bestPercent:data.bestPercent,
+        status:data.status, attemptCount:data.attemptCount };
+    }
+    tx.set(ref,data);
+    return { data, fresh:true };
+  });
+}
+
 function scheduleAttemptCloudSave(subId) {
   if (!currentUser || !subId) return;
   const liveKey = `${subId}_${currentUser.id}`;
   const liveAtt = db.attempts[liveKey];
   if (liveAtt && !liveAtt.submittedAt) {
-    liveAtt.updatedAt = Date.now();
+    liveAtt.updatedAt = Math.max(Date.now(), (liveAtt.updatedAt || 0) + 1);
     cbtSyncLiveActivePack(subId);
   }
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
+  const owner = cbtSession();
   attemptSaveTimer = setTimeout(async () => {
+    if (!cbtValid(owner)) return;
     if (!currentUser) return;
     const key = `${subId}_${currentUser.id}`;
     const att = db.attempts[key];
     if (!att || att.submittedAt) return;
     try {
-      const cleanAtt = { ...att };
-      delete cleanAtt._submitting;
-      delete cleanAtt._monoStart;
-      delete cleanAtt._baseElapsed;
-      delete cleanAtt._maxElapsed;
-      // Full .set(cleanAtt) (not merge:true) so Cleared answers and Un-starred flags delete cleanly in Firestore!
-      await fs.collection("attempts").doc(key).set(cleanAtt);
+      await cbtWriteAttempt(key,att);
     } catch (err) {
-      console.error("Auto-save warning:", err);
+      if (cbtValid(owner)) showToast(att._remoteConflict || "Attempt not synced. Keep your backup and reconnect or reload.", "warn");
     }
   }, 500);
 }
 
-async function fetchHistorySubjectData(subId) {
+const cbtHistoryJobs = new Map();
+function fetchHistorySubjectData(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return Promise.resolve(false);
+  const key = JSON.stringify([owner.epoch,owner.uid,subId,getCoreSig()]);
+  if (!cbtHistoryJobs.has(key)) {
+    const job = cbtFetchHistoryRows(subId).finally(() => cbtHistoryJobs.delete(key));
+    cbtHistoryJobs.set(key,job);
+  }
+  return cbtHistoryJobs.get(key);
+}
+
+async function cbtFetchHistoryRows(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const sub = db.subjects.find((s) => s.id === subId);
   const myAttKey = `${subId}_${currentUser.id}`;
   const myAttDoc = await fs.collection("attempts").doc(myAttKey).get();
+  if (!cbtValid(owner)) return;
   if (myAttDoc.exists) db.attempts[myAttKey] = myAttDoc.data();
 
-  const canView = sub.status === "completed" || (myAttDoc.exists && myAttDoc.data().submittedAt);
+  const canView = currentUser.role === "admin" || sub.status === "completed" || (myAttDoc.exists && myAttDoc.data().submittedAt);
   if (!canView) return false;
 
   const submittedAuthors = Object.values(db.setStatuses)
@@ -475,16 +752,18 @@ async function fetchHistorySubjectData(subId) {
     ...submittedAuthors.map(async (aid) => {
       const k = `${subId}_${aid}`;
       const d = await fs.collection("sets").doc(k).get();
+      if (!cbtValid(owner)) return;
       if (d.exists) db.sets[k] = d.data();
     }),
-    ...submittedUsers.map(async (uidVal) => {
+    ...submittedUsers.filter(id => id !== owner.uid).map(async (uidVal) => {
       const k = `${subId}_${uidVal}`;
       const d = await fs.collection("attempts").doc(k).get();
+      if (!cbtValid(owner)) return;
       if (d.exists) db.attempts[k] = d.data();
     })
   ]);
 
-  return true;
+  return cbtValid(owner);
 }
 
 /* =========================================================
@@ -526,7 +805,7 @@ let cbtCoreCacheTimer = null;
 function getCoreSig() {
   const uSig = db.users.map((u) => `${u.id}:${u.name}:${u.role}`).join("|");
   const sSig = db.subjects
-    .map((s) => `${s.id}:${s.status}:${s.title}:${s.startTimeMs || 0}:${s.targetQ || 0}:${s.timeMin || 0}:${s.updatedAt || 0}`)
+    .map((s) => `${s.id}:${!!s.archived}:${s.status}:${s.title}:${s.startTimeMs || 0}:${s.targetQ || 0}:${s.timeMin || 0}:${s.updatedAt || 0}`)
     .join("|");
   const stSig = Object.keys(db.setStatuses)
     .sort()
@@ -545,124 +824,203 @@ function getCoreSig() {
   return `${uSig}#${sSig}#${stSig}#${attSig}`;
 }
 
-function saveCoreCache() {
-  if (cbtCoreCacheTimer) clearTimeout(cbtCoreCacheTimer);
-  cbtCoreCacheTimer = setTimeout(() => {
-    cbtCoreCacheTimer = null;
-    try {
-      localStorage.setItem("cbt_core_cache", JSON.stringify({
-        users: db.users,
-        subjects: db.subjects,
-        setStatuses: db.setStatuses,
-        attemptStatuses: db.attemptStatuses
-      }));
-    } catch (_) {}
-  }, 1500);
+// Member data must never bootstrap a signed-out screen.
+function saveCoreCache() {}
+function loadCoreCache() { return false; }
+
+let cbtEpoch = 0, cbtLeaving = false, cbtFlushBuilder = null;
+function cbtSession() {
+  return { uid: currentUser?.id, epoch: cbtEpoch };
 }
-
-function loadCoreCache() {
-  try {
-    const c = JSON.parse(localStorage.getItem("cbt_core_cache") || "null");
-    if (!c || !Array.isArray(c.users) || !c.users.length) return false;
-    db.users = c.users;
-    db.subjects = c.subjects || [];
-    db.setStatuses = c.setStatuses || {};
-    db.attemptStatuses = c.attemptStatuses || {};
-    return true;
-  } catch (_) { return false; }
+function cbtValid(s) {
+  return !!s?.uid && !cbtLeaving && s.epoch === cbtEpoch && s.uid === currentUser?.id &&
+    (!auth || !("currentUser" in auth) || auth.currentUser?.uid === s.uid);
 }
-
-/* =========================================================
-   BOOT, FIRST-TIME ADMIN SETUP & LOGIN
-========================================================= */
-async function bootApp() {
-  if (!initFirebase()) return;
-  if (typeof cbtAttachEngineAuthListeners === "function") cbtAttachEngineAuthListeners();
-  const hasCache = loadCoreCache();
-  if (localStorage.getItem("cbt_has_session") === "1") {
-    document.getElementById("login-screen").classList.remove("active");
-  }
-  setLoading(true, "Connecting to Server...");
-
-  auth.onAuthStateChanged(async (fbUser) => {
-    if (isAuthBusy) return;
-    try {
-      if (fbUser && !currentUser) {
-        if (hasCache) {
-          const cachedUser = db.users.find((u) => u.id === fbUser.uid);
-          if (cachedUser) {
-            currentUser = cachedUser;
-            await enterAppScreen(true);
-            return;
-          }
-        }
-        try {
-          await loadCoreData();
-        } catch (netErr) {
-          console.warn("Cold start load failed (offline/weak network):", netErr);
-        }
-        const matched = db.users.find((u) => u.id === fbUser.uid);
-        if (matched) {
-          currentUser = matched;
-          await enterAppScreen(false);
-          return;
-        }
-        // P1-8a Fix: Never force sign-out on offline cold-start when members list couldn't load!
-        if (!navigator.onLine || db.users.length === 0) {
-          document.getElementById("login-screen").classList.remove("active");
-          document.getElementById("app-screen").classList.add("active");
-          const mv = document.getElementById("main-view");
-          if (mv) {
-            mv.innerHTML = `
-              <div class="card anim-in" style="text-align:center;padding:24px;margin-top:20px;">
-                <div style="font-size:32px;margin-bottom:8px;">📡</div>
-                <h3 style="margin-bottom:6px;">No Internet Connection</h3>
-                <p class="muted" style="font-size:13px;margin-bottom:14px;">Your login session is safe. Turn on internet and tap Retry.</p>
-                <button type="button" class="btn btn-primary btn-full" onclick="location.reload()">🔄 Retry Connection</button>
-              </div>`;
-          }
-          showToast("Offline — your session is safe. Tap Retry when online.", "warn");
-          return;
-        }
-        localStorage.removeItem("cbt_has_session");
-        localStorage.removeItem("cbt_core_cache");
-        clearSavedRoute();
-        await auth.signOut();
-        return;
-      }
-
-      if (!fbUser && !currentUser) {
-        localStorage.removeItem("cbt_has_session");
-        clearSavedRoute();
-        const [configDoc] = await Promise.all([
-          fs.collection("meta").doc("config").get(),
-          loadMembersOnly()
-        ]);
-        if (!configDoc.exists) {
-          document.getElementById("login-screen").classList.add("active");
-          document.getElementById("login-card").classList.add("hidden");
-          document.getElementById("setup-card").classList.remove("hidden");
-        } else {
-          populateLoginDropdown();
-          document.getElementById("login-screen").classList.add("active");
-        }
-      }
-    } catch (err) {
-      console.error(err);
-      document.getElementById("login-screen").classList.add("active");
-      showToast("Could not connect to Firebase. Check your config and rules.", "warn");
-    } finally {
-      setLoading(false);
+function cbtNewPassword(value) {
+  return value.length >= 12 && value.length <= 256 && !/^CBT_PIN_\d{4}$/.test(value);
+}
+function cbtOwnerKey(base) {
+  return base + ":" + (currentUser?.id || "signed-out");
+}
+function cbtOwnerRead(storage, base) {
+  if (!currentUser) return null;
+  const key = cbtOwnerKey(base);
+  const found = storage.getItem(key);
+  if (found) return found;
+  const legacy = storage.getItem(base);
+  if (!legacy || JSON.parse(legacy)?.uid !== currentUser.id) return null;
+  storage.setItem(key, legacy);
+  storage.removeItem(base);
+  return legacy;
+}
+function cbtForgetOldKey() {
+  try { localStorage.removeItem("cbt_gemini_key"); } catch (_) {}
+  try { sessionStorage.removeItem("cbt_gemini_key"); } catch (_) {}
+}
+function cbtEndSession() {
+  cbtForgetOldKey();
+  if (cbtLeaving) return;
+  // Persist local work before clearing state. Never write as the incoming user.
+  if (currentUser) {
+    for (const save of [cbtFlushBuilder, () => savePyqStudioDraft(true),
+      cbtSavePyqAuditSessionSnap, () => cbtSaveExamShieldNow(false)]) {
+      try { save?.(); } catch (_) {}
     }
+  }
+  cbtDialogs.length = 0;
+  cbtLeaving = true;
+  ++cbtEpoch;
+  currentUser = null;
+  clearTimeout(attemptSaveTimer);
+  clearTimeout(cbtCoreCacheTimer);
+  stopRealtimeCoreSync();
+  stopAllTimers();
+  cbtCloudSyncReset();
+  pyqAuditState = null;
+  pyqStudio = null;
+  pyqBulkQueue = [];
+  cbtCoreLoadPromise = pqLoadPromise = pyqIndexLoadPromise = null;
+  pyqBankLoadPromises = {};
+  resetPersonalQuizzesCache();
+  resetPyqCache();
+  db.users = []; db.subjects = [];
+  db.sets = {}; db.attempts = {}; db.setStatuses = {}; db.attemptStatuses = {};
+  clearSavedRoute();
+  try { localStorage.removeItem("cbt_has_session"); } catch (_) {}
+  document.getElementById("app-screen").classList.remove("active");
+  for (const id of ["main-view","modal-body","palette-content","user-badge","toast-container"]) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = "";
+  }
+  for (const id of ["modal-overlay","palette-overlay"]) document.getElementById(id)?.classList.add("hidden");
+}
+async function cbtLogout() {
+  if (cbtLeaving) return;
+  cbtEndSession();
+  try {
+    await auth.signOut();
+    location.reload();
+  } catch (_) {
+    setLoading(false);
+    document.getElementById("login-screen").classList.add("active");
+    const error = document.getElementById("login-error");
+    error.textContent = "Sign-out failed. Retry before sharing this device.";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "Retry sign-out";
+    retry.onclick = () => { cbtLeaving = false; cbtLogout(); };
+    error.appendChild(retry);
+  }
+}
+
+// Only the already authenticated setup account can finish an interrupted setup.
+function cbtSetupMarker(value) {
+  try {
+    if (value === null) localStorage.removeItem("cbt_setup_v17");
+    else if (value) localStorage.setItem("cbt_setup_v17",JSON.stringify(value));
+    return JSON.parse(localStorage.getItem("cbt_setup_v17") || "null");
+  } catch (_) { return null; }
+}
+async function cbtFinishSetup(user,name) {
+  if (!user?.uid || !user.email || !name.trim()) throw Error("Setup details missing");
+  const cfg = fs.collection("meta").doc("config");
+  const member = fs.collection("members").doc(user.uid);
+  return fs.runTransaction(async tx => {
+    const config = await tx.get(cfg);
+    if (config.exists && config.data().adminUid !== user.uid) throw Error("Another admin already exists.");
+    const old = await tx.get(member);
+    if (auth.currentUser?.uid !== user.uid) throw Error("Session changed");
+    if (old.exists && (!config.exists || old.data().role !== "admin")) throw Error("Membership conflict.");
+    const createdAt = Date.now();
+    const profile = old.exists ? old.data() : {name,email:user.email,role:"admin",createdAt};
+    const username = cbtUsername(user.email.split("@")[0]);
+    if (!old.exists && username && user.email === cbtLoginAddress(username)) profile.username = username;
+    if (!config.exists) tx.set(cfg,{adminUid:user.uid,createdAt});
+    if (!old.exists) tx.set(member,profile);
+    return {...profile,id:user.uid};
   });
 }
-
-function populateLoginDropdown() {
-  const sel = document.getElementById("login-user");
-  sel.innerHTML = db.users.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join("");
-  const pill = document.getElementById("login-brand-pill");
-  if (pill) pill.textContent = `${db.users.length} Friends • Cloud CBT`;
+async function cbtOfferSetupRecovery(user, same) {
+  if (!user?.email) return false;
+  const cfg = await fs.collection("meta").doc("config").get({source:"server"});
+  const marker = cbtSetupMarker();
+  if (!same() || (cfg.exists ? cfg.data().adminUid !== user.uid : marker?.email !== user.email)) return false;
+  const card = document.getElementById("setup-card");
+  document.getElementById("login-card").classList.add("hidden");
+  card.classList.remove("hidden");
+  document.getElementById("setup-name").value = marker?.email === user.email ? marker.name : "";
+  const pin = document.getElementById("setup-pin");
+  document.getElementById("resume-admin").classList.add("hidden");
+  pin.value = "";
+  const field = document.getElementById("setup-username");
+  field.disabled = true;
+  field.value = user.email.split("@")[0];
+  pin.required = false;
+  pin.disabled = true;
+  document.getElementById("setup-error").textContent = "Resume setup with the signed-in admin. Your password stays unchanged.";
+  document.getElementById("login-screen").classList.add("active");
+  return true;
 }
+
+async function cbtAuthChanged(fbUser) {
+  if (cbtLeaving) return;
+  if (currentUser) {
+    if (currentUser.id === fbUser?.uid) return;
+    cbtEndSession();
+    // A new document isolates all legacy global caches and outstanding callbacks.
+    location.reload();
+    return;
+  }
+  if (isAuthBusy) return;
+  const gen = ++cbtEpoch;
+  const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser?.uid;
+  setLoading(true, "Checking membership...");
+  try {
+    if (!fbUser) {
+      const cfg = await fs.collection("meta").doc("config").get();
+      if (!same()) return;
+      const pin = document.getElementById("setup-pin");
+      document.getElementById("setup-username").disabled = false;
+      document.getElementById("setup-username").value = "";
+      pin.required = true;
+      pin.disabled = false;
+      pin.value = "";
+      document.getElementById("setup-error").textContent = "";
+      const pending = !cfg.exists && cbtSetupMarker()?.email;
+      document.getElementById("resume-admin").classList.toggle("hidden",!pending);
+      document.getElementById("login-card").classList.toggle("hidden", !cfg.exists);
+      document.getElementById("setup-card").classList.toggle("hidden", cfg.exists);
+      document.getElementById("login-screen").classList.add("active");
+      return;
+    }
+    const member = await fs.collection("members").doc(fbUser.uid).get({ source: "server" });
+    if (!same()) return;
+    if (!member.exists) {
+      if (await cbtOfferSetupRecovery(fbUser,same)) return;
+      if (same()) return cbtLogout();
+      return;
+    }
+    if (cbtSetupMarker()?.email === fbUser.email) cbtSetupMarker(null);
+    currentUser = { ...member.data(), id: fbUser.uid };
+    await enterAppScreen(false);
+  } catch (err) {
+    if (!same()) return;
+    if (fbUser && err.code === "permission-denied") return cbtLogout();
+    document.getElementById("login-screen").classList.add("active");
+    document.getElementById("login-error").textContent = "Membership check unavailable. Reconnect and reload.";
+  } finally {
+    if (gen === cbtEpoch) setLoading(false);
+  }
+}
+async function bootApp() {
+  try {
+    cbtForgetOldKey();
+    localStorage.removeItem("cbt_core_cache");
+  } catch (_) {}
+  if (!initFirebase()) return;
+  cbtAttachEngineAuthListeners();
+}
+
 
 // FIRST-TIME ADMIN SETUP SUBMIT
 document.getElementById("setup-admin-form").addEventListener("submit", async (e) => {
@@ -671,8 +1029,10 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
   const pin = document.getElementById("setup-pin").value.trim();
   const errEl = document.getElementById("setup-error");
 
-  if (!/^\d{4}$/.test(pin)) {
-    errEl.textContent = "PIN must be an exact 4-digit number.";
+  if (isAuthBusy || currentUser || cbtLeaving) return;
+  const resume = auth.currentUser;
+  if (!resume && !cbtNewPassword(pin)) {
+    errEl.textContent = "Use a password of at least 12 characters.";
     return;
   }
 
@@ -681,71 +1041,84 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
   isAuthBusy = true;
 
   try {
-    const email = `admin_${Date.now()}@groupcbt.app`;
-    const cred = await auth.createUserWithEmailAndPassword(email, pinToPassword(pin));
-    const adminUid = cred.user.uid;
-
-    await fs.collection("meta").doc("config").set({ adminUid, createdAt: Date.now() });
-    await fs.collection("members").doc(adminUid).set({
-      name,
-      email,
-      role: "admin",
-      createdAt: Date.now()
-    });
+    let user = resume;
+    if (!user) {
+      const username = cbtUsername(document.getElementById("setup-username").value.trim() || name);
+      if (!username) {
+        errEl.textContent = "Choose 2–24 English letters or digits, starting with a letter.";
+        return;
+      }
+      const email = cbtLoginAddress(username);
+      cbtSetupMarker({email,name});
+      user = (await auth.createUserWithEmailAndPassword(email,pinToPassword(pin))).user;
+    }
+    const adminUid = user.uid;
+    const profile = await cbtFinishSetup(user,name);
+    if (auth.currentUser?.uid !== adminUid) return;
+    cbtSetupMarker(null);
 
     document.getElementById("setup-card").classList.add("hidden");
     document.getElementById("login-card").classList.remove("hidden");
 
-    currentUser = { id: adminUid, name, email, role: "admin" };
+    if (auth.currentUser?.uid !== adminUid) return;
+    document.getElementById("setup-pin").value = "";
+    currentUser = profile;
     showToast("Admin account created! Add other members from Friends.", "success");
     await enterAppScreen(false);
   } catch (err) {
     console.error(err);
-    errEl.textContent = err.message || "Setup failed.";
+    errEl.textContent = auth.currentUser
+      ? "Setup incomplete. Reconnect and retry with this account. No new UID is needed."
+      : err.code === "auth/email-already-in-use" ? "Username unavailable. Resume your own interrupted setup or choose another."
+      : "Setup failed. Verify connectivity and reload.";
   } finally {
     isAuthBusy = false;
     setLoading(false);
   }
 });
 
+document.getElementById("resume-admin").addEventListener("click",()=>{
+  const marker = cbtSetupMarker();
+  if (auth.currentUser || !marker?.email || isAuthBusy) return;
+  document.getElementById("setup-card").classList.add("hidden");
+  document.getElementById("login-card").classList.remove("hidden");
+  document.getElementById("login-user").value = marker.email;
+  document.getElementById("login-pin").focus();
+});
 // NORMAL LOGIN SUBMIT
 document.getElementById("login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const userId = document.getElementById("login-user").value;
-  const pin = document.getElementById("login-pin").value.trim();
-  const errEl = document.getElementById("login-error");
-  const user = db.users.find((u) => u.id === userId);
-
-  if (!user) {
-    errEl.textContent = "Please select a user.";
-    return;
-  }
-
-  setLoading(true, "Verifying PIN...");
-  errEl.textContent = "";
+  if (isAuthBusy || cbtLeaving || currentUser) return;
+  const id = document.getElementById("login-user").value.trim();
+  const field = document.getElementById("login-pin");
+  const secret = field.value.trim();
+  if (!id || !secret) return;
+  const error = document.getElementById("login-error");
+  error.textContent = "";
   isAuthBusy = true;
-
+  ++cbtEpoch;
+  setLoading(true, "Signing in...");
   try {
-    await auth.signInWithEmailAndPassword(user.email, pinToPassword(pin));
-    haptic(15);
-    currentUser = user;
-    document.getElementById("login-pin").value = "";
-    showToast(`Welcome, ${currentUser.name.split(" ")[0]}!`, "success");
-    await enterAppScreen(false);
-  } catch (err) {
-    haptic(35);
-    errEl.textContent = "Wrong PIN! Enter the correct 4-digit PIN.";
+    const email = cbtLoginAddress(id);
+    await auth.signInWithEmailAndPassword(email, pinToPassword(secret));
+  } catch (_) {
+    error.textContent = "Could not sign in. Check your username or old Login ID and password/PIN.";
   } finally {
+    field.value = "";
     isAuthBusy = false;
     setLoading(false);
   }
+  if (auth.currentUser && !currentUser) await cbtAuthChanged(auth.currentUser);
 });
 
+
 async function enterAppScreen(fromCache = false) {
+  const owner = cbtSession();
   if (!fromCache) setLoading(true, "Loading tests...");
   try {
-    localStorage.setItem("cbt_has_session", "1");
+    try { localStorage.setItem("cbt_has_session", "1"); } catch (_) {}
     if (!fromCache) await loadCoreData();
+    if (!cbtValid(owner)) return;
     const pendingV2 = typeof cbtGetPersistedSessionRoute === "function" ? cbtGetPersistedSessionRoute() : null;
     const isFullScreenRestore = Boolean(
       pendingV2 &&
@@ -765,13 +1138,15 @@ async function enterAppScreen(fromCache = false) {
       else await cbtCloudSyncLoad(false).catch(() => {});
     }
     if (!isFullScreenRestore) setLoading(false);
+    if (!cbtValid(owner)) return;
     await restoreSavedRoute();
+    if (!cbtValid(owner)) return;
     setLoading(false);
     // Silent background RAM pre-warm from Firestore (zero localStorage bloat!)
     if (typeof loadPyqIndex === "function" && currentUser) {
       const uidSnap = currentUser.id;
       setTimeout(() => {
-        if (currentUser && currentUser.id === uidSnap && !examSubjectId) {
+        if (cbtValid(owner) && currentUser.id === uidSnap && !examSubjectId) {
           loadPyqIndex(false).catch(() => {});
         }
       }, 250);
@@ -829,7 +1204,9 @@ async function enterAppScreen(fromCache = false) {
     }
   } catch (err) {
     console.error(err);
-    showToast("Failed to load data. Please try again.", "warn");
+    if (!cbtValid(owner)) return;
+    if (err.code === "permission-denied") return cbtLogout();
+    showToast("Failed to load data. Reconnect and reload.", "warn");
   } finally {
     setLoading(false);
   }
@@ -846,7 +1223,7 @@ async function restoreSavedRoute() {
   updateLiveNavDot();
 
   if (r && r.view === "builder" && r.subId) {
-    const sub = db.subjects.find((s) => s.id === r.subId && s.status === "draft");
+    const sub = db.subjects.find((s) => s.id === r.subId && s.status === "draft" && !s.archived);
     if (sub && (!isSingleTest(sub) || currentUser.role === "admin")) {
       await openBuilder(r.subId);
       return;
@@ -896,38 +1273,13 @@ async function restoreSavedRoute() {
   else renderCreateTab();
 }
 
-document.getElementById("btn-logout").addEventListener("click", async () => {
-  stopAllTimers();
-  activeQuestionId = null;
-  setExamChrome(false);
-  setLoading(true, "Logging out...");
-  isAuthBusy = true;
-  try {
-    if (typeof cbtCloudSyncFlushNow === "function") await cbtCloudSyncFlushNow().catch(() => {});
-    if (typeof cbtCloudSyncReset === "function") cbtCloudSyncReset();
-    await auth.signOut();
-    currentUser = null;
-    clearSavedRoute();
-    localStorage.removeItem("cbt_has_session");
-    localStorage.removeItem("cbt_core_cache");
-    db.sets = {};
-    db.attempts = {};
-    if (typeof resetPersonalQuizzesCache === "function") resetPersonalQuizzesCache();
-    if (typeof resetPyqCache === "function") resetPyqCache();
-    if (typeof cbtResetNavRoot === "function") cbtResetNavRoot({ type: "tab", tab: "create" });
-    await loadMembersOnly().catch(() => {});
-    populateLoginDropdown();
-    document.getElementById("app-screen").classList.remove("active");
-    document.getElementById("login-screen").classList.add("active");
-  } finally {
-    isAuthBusy = false;
-    setLoading(false);
-  }
-});
+document.getElementById("btn-logout").addEventListener("click", cbtLogout);
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     haptic(10);
+    ++cbtRestoreGeneration;
+    cbtIsRestoring = false;
     switchTab(btn.dataset.tab);
   });
 });
@@ -953,7 +1305,7 @@ async function switchTab(tab) {
   if (typeof pyqCurrentSubject !== "undefined") pyqCurrentSubject = null;
   if (typeof pyqReadState !== "undefined") pyqReadState = null;
   if (typeof pyqStudio !== "undefined") pyqStudio = null;
-  if (typeof pyqAuditState !== "undefined") pyqAuditState = null;
+  if (typeof pyqAuditState !== "undefined" && pyqAuditState) { cbtSavePyqAuditSessionSnap(); pyqAuditState = null; }
   if (typeof cbtClearPyqWrongRetrySnap === "function") cbtClearPyqWrongRetrySnap();
 
   document.querySelectorAll(".nav-item").forEach((b) => {
@@ -1007,54 +1359,107 @@ async function switchTab(tab) {
 /* =========================================================
    MODALS: SELF PIN CHANGE + ADMIN FRIENDS MANAGER
 ========================================================= */
+// The top overlay owns keyboard focus. A nested overlay returns to its opener.
+const cbtDialogs = [];
+function cbtDialogItems(node) {
+  return [...node.querySelectorAll('button,a[href],input,select,textarea,[tabindex]')]
+    .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length && !el.closest('[inert]'));
+}
+function cbtDialogShow(id) {
+  const node = document.getElementById(id);
+  node.classList.remove("hidden");
+  const previous = cbtDialogs.find(entry => entry.node === node);
+  if (!previous) cbtDialogs.push({node,trigger:document.activeElement});
+  if (cbtDialogs.at(-1)?.node !== node) return;
+  const focus = node.querySelector("[autofocus]") || cbtDialogItems(node)[0] || node;
+  focus.focus?.({preventScroll:true});
+}
+function cbtDialogHide(id) {
+  const node = document.getElementById(id);
+  node.classList.add("hidden");
+  node.querySelectorAll('input[type="password"]').forEach(field=>field.value="");
+  const i = cbtDialogs.findIndex(entry => entry.node === node);
+  if (i < 0) return;
+  const [{trigger}] = cbtDialogs.splice(i,1);
+  if (i !== cbtDialogs.length) return;
+  const parent = cbtDialogs.at(-1)?.node;
+  const fallback = parent || document.getElementById("main-view");
+  const target = trigger?.isConnected && !trigger.disabled && (!parent || parent.contains(trigger)) ? trigger : fallback;
+  target?.focus?.({preventScroll:true});
+}
+function cbtDialogKeys(ev) {
+  const node = cbtDialogs.at(-1)?.node;
+  if (!node || ev.isComposing || node.classList.contains("hidden")) return;
+  if (ev.key === "Escape") {
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (node.id === "palette-overlay") closePaletteDrawer();
+    else closeModal();
+    return;
+  }
+  if (ev.key !== "Tab") return;
+  const items = cbtDialogItems(node);
+  const i = items.indexOf(document.activeElement);
+  if (i < 0 || (ev.shiftKey ? i === 0 : i === items.length-1)) {
+    ev.preventDefault();
+    (items[ev.shiftKey ? items.length-1 : 0] || node).focus();
+  }
+}
+document.addEventListener("keydown",cbtDialogKeys,true);
+
 function openModal(title, html) {
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-body").innerHTML = html;
-  document.getElementById("modal-overlay").classList.remove("hidden");
+  cbtDialogShow("modal-overlay");
 }
 
 function closeModal() {
-  document.getElementById("modal-overlay").classList.add("hidden");
+  cbtDialogHide("modal-overlay");
 }
 
 document.getElementById("modal-close").addEventListener("click", closeModal);
 
 document.getElementById("btn-change-pin").addEventListener("click", () => {
   openModal(
-    "Change 4-Digit Secret PIN",
-    `<p class="muted" style="margin-bottom:12px;">Enter your current PIN and new 4-digit PIN.</p>
+    "Account security",
+    `<p class="muted" style="margin-bottom:12px;">${currentUser.username ? "Username" : "Login ID"} <b>${esc(currentUser.username || currentUser.email)}</b><br>New password must have at least 12 characters.</p>
      <div class="form-group">
-       <label>Current PIN</label>
-       <input type="password" id="old-pin-in" maxlength="4" inputmode="numeric" placeholder="••••" />
+       <label>Current password or PIN</label>
+       <input type="password" id="old-pin-in" autocomplete="current-password" />
      </div>
      <div class="form-group">
-       <label>New 4-Digit PIN</label>
-       <input type="password" id="new-pin-in" maxlength="4" inputmode="numeric" placeholder="••••" />
+       <label>New password</label>
+       <input type="password" id="new-pin-in" autocomplete="new-password" />
      </div>
-     <button class="btn btn-primary btn-full" onclick="updateMyPin()">Update PIN</button>`
+     <button class="btn btn-primary btn-full" onclick="updateMyPin()">Update password</button><button class="btn btn-outline btn-full" onclick="cbtReviewHeld()">Incomplete imports</button>`
   );
 });
 
 async function updateMyPin() {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const oldPin = document.getElementById("old-pin-in").value.trim();
   const newPin = document.getElementById("new-pin-in").value.trim();
-  if (!/^\d{4}$/.test(oldPin) || !/^\d{4}$/.test(newPin)) {
-    showToast("Both PINs must be 4-digit numbers.", "warn");
+  if (!oldPin || !cbtNewPassword(newPin)) {
+    showToast("Enter your current credential and a new password of at least 12 characters.", "warn");
     return;
   }
 
-  setLoading(true, "Updating PIN...");
+  setLoading(true, "Updating password...");
   try {
     const user = auth.currentUser;
     const cred = firebase.auth.EmailAuthProvider.credential(user.email, pinToPassword(oldPin));
     await user.reauthenticateWithCredential(cred);
+    if (!cbtValid(owner)) return;
     await user.updatePassword(pinToPassword(newPin));
+    if (!cbtValid(owner)) return;
     closeModal();
-    showToast("Your secret PIN has been updated!", "success");
+    showToast("Your password has been updated!", "success");
   } catch (err) {
-    showToast("Current PIN is incorrect!", "warn");
+    if (!cbtValid(owner)) return;
+    showToast("Current password or PIN is incorrect!", "warn");
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
 }
 
@@ -1065,7 +1470,7 @@ function openFriendsModal() {
     .map(
       (u, idx) => `
       <div class="friend-edit-row" style="grid-template-columns: 1fr auto;">
-        <input type="text" id="uname_${idx}" value="${esc(u.name)}" placeholder="Name" />
+        <div><input type="text" id="uname_${idx}" value="${esc(u.name)}" placeholder="Name" /><small style="overflow-wrap:anywhere">${u.username ? "Username" : "Login ID"} · ${esc(u.username || u.email)}</small></div>
         ${
           u.role === "admin"
             ? `<span class="badge badge-locked" style="text-align:center;">Admin</span>`
@@ -1077,7 +1482,7 @@ function openFriendsModal() {
 
   openModal(
     `Friends Setup (${db.users.length} Members)`,
-    `<p class="muted" style="margin-bottom:10px;">Add new members or update names. Every member can change their own PIN from the <b>PIN</b> button in the top bar.</p>
+    `<p class="muted" style="margin-bottom:10px;">Add new members or update names. Every member can change their own password from the <b>Account</b> button in the top bar.</p>
      ${rows}
      <button class="btn btn-primary btn-full" style="margin-top:6px;" onclick="saveFriendNames()">Save Names</button>
 
@@ -1085,14 +1490,18 @@ function openFriendsModal() {
        <div style="font-size:13.5px;font-weight:800;margin-bottom:8px;">+ Add New Member</div>
        <div class="grid-2" style="margin-bottom:8px;">
          <input type="text" id="new-friend-name" placeholder="Member name" />
-         <input type="text" id="new-friend-pin" maxlength="4" inputmode="numeric" placeholder="4-digit PIN" value="1234" />
+         <input type="text" id="new-friend-username" aria-label="Username" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Username (defaults to name)" />
+         <input type="password" id="new-friend-pin" autocomplete="new-password" placeholder="12+ character password" />
        </div>
+       <p class="muted">Username uses 2–24 English letters or digits, starting with a letter. Editing the display name keeps the username unchanged.</p>
        <button type="button" class="btn btn-success btn-sm btn-full" onclick="addNewFriend()">+ Add to Group</button>
      </div>`
   );
 }
 
 async function saveFriendNames() {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   setLoading(true, "Saving names...");
   try {
     const batch = fs.batch();
@@ -1106,67 +1515,96 @@ async function saveFriendNames() {
       }
     });
     await batch.commit();
+    if (!cbtValid(owner)) return;
     currentUser = getUser(currentUser.id);
     document.getElementById("user-badge").textContent = `${currentUser.name} • Admin`;
     closeModal();
     showToast("Names updated!", "success");
     switchTab(activeTab);
   } catch (err) {
+    if (!cbtValid(owner)) return;
     showToast("Failed to save.", "warn");
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
 }
 
+let cbtCreatingMember = false;
 async function addNewFriend() {
+  const owner = cbtSession();
+  if (!cbtValid(owner) || currentUser.role !== "admin" || cbtCreatingMember) return;
   const name = document.getElementById("new-friend-name").value.trim();
   const pin = document.getElementById("new-friend-pin").value.trim();
   if (!name) { showToast("Enter the new member's name.", "warn"); return; }
-  if (!/^\d{4}$/.test(pin)) { showToast("PIN must be an exact 4-digit number.", "warn"); return; }
+  if (!cbtNewPassword(pin)) { showToast("Use a password of at least 12 characters.", "warn"); return; }
 
+  const username = cbtUsername(document.getElementById("new-friend-username").value.trim() || name);
+  if (!username) return showToast("Choose 2–24 English letters or digits, starting with a letter.", "warn");
+  const email = cbtLoginAddress(username);
+  if (db.users.some(u => cbtUsername(u.username) === username || u.email?.toLowerCase() === email))
+    return showToast("Username unavailable. Choose another.", "warn");
+  cbtCreatingMember = true;
+  let created = false, linked = false;
   setLoading(true, "Creating friend account...");
   try {
     const secAuth = getSecondaryAuth();
-    const email = `member_${Date.now()}_${Math.random().toString(36).slice(2, 5)}@groupcbt.app`;
+    await secAuth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+    if (!cbtValid(owner)) return;
     const cred = await secAuth.createUserWithEmailAndPassword(email, pinToPassword(pin));
     const newUid = cred.user.uid;
+    created = true;
+    document.getElementById("new-friend-pin").value = "";
     await secAuth.signOut();
+    if (!cbtValid(owner)) return;
 
     await fs.collection("members").doc(newUid).set({
       name,
+      username,
       email,
       role: "student",
       createdAt: Date.now()
     });
 
+    linked = true;
+    if (!cbtValid(owner)) return;
     await loadCoreData();
+    if (!cbtValid(owner)) return;
     haptic(15);
-    showToast(`${name} added! (PIN: ${pin})`, "success");
+    showToast(`${name} added · Username ${username}`, "success");
     openFriendsModal();
     if (activeTab === "create") renderCreateTab();
   } catch (err) {
-    console.error(err);
-    showToast("Could not add member.", "warn");
+    if (!cbtValid(owner)) return;
+    showToast(linked ? "Member saved. Reload Friends." :
+      created ? "Auth account created. Verify membership by UID before retrying." :
+      err.code === "auth/email-already-in-use" ? "Username unavailable. Choose another." :
+      "Could not confirm account creation. Check Auth before retrying.", "warn");
   } finally {
-    setLoading(false);
+    cbtCreatingMember = false;
+    if (cbtValid(owner)) setLoading(false);
   }
 }
 
 async function removeFriend(userId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const target = getUser(userId);
   if (!confirm(`Remove "${target.name}" from the group? Their access will be revoked immediately.`)) return;
 
   setLoading(true, "Removing member...");
   try {
     await fs.collection("members").doc(userId).delete();
+    if (!cbtValid(owner)) return;
     await loadCoreData();
+    if (!cbtValid(owner)) return;
     showToast(`${target.name} removed from group`);
     openFriendsModal();
     if (activeTab === "create") renderCreateTab();
   } catch (err) {
+    if (!cbtValid(owner)) return;
     showToast("Failed to remove member.", "warn");
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
 }
 
@@ -1191,8 +1629,11 @@ function buildCreateLiveNoticeHtml() {
 
 function buildCreateDraftListHtml() {
   const isAdmin = currentUser && currentUser.role === "admin";
-  const draftSubjects = db.subjects.filter((s) => s.status === "draft");
-  return draftSubjects.length
+  const draftSubjects = db.subjects.filter((s) => s.status === "draft" && !s.archived);
+  const archived = isAdmin ? db.subjects.filter(s => s.archived && s.status === "draft") : [];
+  const restore = archived.length ? `<details class="card"><summary>Archived drafts (${archived.length})</summary>
+    ${archived.map(s => `<div class="btn-row">${esc(s.title)} <button class="btn btn-sm btn-outline" onclick="cbtSetSubjectArchived('${escJs(s.id)}', false)">Restore</button></div>`).join("")}</details>` : "";
+  return restore + (draftSubjects.length
     ? draftSubjects
         .slice()
         .reverse()
@@ -1223,7 +1664,7 @@ function buildCreateDraftListHtml() {
                      ${isOwnerReady ? "View Questions" : "Add Questions / AI"} (${ownerSt.count}/${sub.targetQ})
                    </button>
                    <button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${escJs(sub.id)}', 'live')">Publish Live</button>
-                   <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Delete</button>
+                   <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Archive</button>
                  </div>`
               : `<div class="muted" style="font-size:12.5px;margin-top:8px;">⏳ Admin (${esc(ownerUser.name.split(" ")[0])}) is preparing this test — once live, it will appear in the <b>Live Test</b> tab.</div>`;
 
@@ -1267,7 +1708,7 @@ function buildCreateDraftListHtml() {
 
           const adminControls = isAdmin
             ? `<button class="btn btn-sm btn-success" onclick="changeSubjectStatus('${escJs(sub.id)}', 'live')">Publish Live</button>
-               <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Delete</button>`
+               <button class="btn btn-sm btn-danger-outline" onclick="deleteSubject('${escJs(sub.id)}')">Archive</button>`
             : "";
 
           return `
@@ -1299,7 +1740,7 @@ function buildCreateDraftListHtml() {
             </div>`;
         })
         .join("")
-    : `<div class="card muted anim-in">No draft tests right now. Find active exams in <b>Live Test</b> and completed tests in <b>All Test</b>.</div>`;
+    : `<div class="card muted anim-in">No draft tests right now. Find active exams in <b>Live Test</b> and completed tests in <b>All Test</b>.</div>`);
 }
 
 function refreshCreateTabDynamicSlots() {
@@ -1478,9 +1919,11 @@ function renderCreateTab() {
 
 async function changeSubjectStatus(subId, newStatus) {
   const sub = db.subjects.find((s) => s.id === subId);
-  if (!sub) return;
+  if (!sub || sub.archived) return;
+  const owner = cbtSession();
+  let readyUsers;
   if (newStatus === "live") {
-    const readyUsers = db.users.filter((u) => {
+    readyUsers = db.users.filter((u) => {
       const st = getSetStatus(subId, u.id);
       return st.status === "submitted" && st.count > 0;
     });
@@ -1497,8 +1940,30 @@ async function changeSubjectStatus(subId, newStatus) {
 
   setLoading(true, "Updating test status...");
   try {
-    await fs.collection("subjects").doc(subId).update({ status: newStatus });
-    sub.status = newStatus;
+    if (newStatus === "live" && sub.status === "draft") {
+      const patch = await cbtPublishPaper(sub,readyUsers,owner);
+      if (!cbtValid(owner)) return;
+      Object.assign(sub,patch);
+    } else {
+      if (newStatus === "draft" && Object.values(db.attemptStatuses).some(a => a.subjectId === subId)) throw Error("Attempts exist");
+      const patch = newStatus === "draft" ? { status:newStatus, paperAuthors:null } : {status:newStatus};
+      const ref = fs.collection("subjects").doc(subId);
+      if (newStatus === "draft") {
+        if (!sub.paperAuthors) throw Error("Legacy paper. Verify attempt history before reopening.");
+        await fs.runTransaction(async tx => {
+          const doc = await tx.get(ref);
+          if (!doc.exists || doc.data().status !== "live") throw Error("Status changed");
+          for (const u of db.users) {
+            const status = await tx.get(fs.collection("attemptStatus").doc(subId + "_" + u.id));
+            if (status.exists) throw Error("Attempt already started");
+          }
+          if (!cbtValid(owner)) throw Error("Session changed");
+          tx.update(ref,patch);
+        });
+      } else await ref.update(patch);
+      if (!cbtValid(owner)) return;
+      Object.assign(sub,patch);
+    }
     saveCoreCache();
     haptic(18);
     if (newStatus === "live") {
@@ -1513,52 +1978,52 @@ async function changeSubjectStatus(subId, newStatus) {
     }
   } catch (err) {
     console.error(err);
-    showToast("Failed to update status.", "warn");
+    showToast(err.message || "Failed to update status.", "warn");
   } finally {
     setLoading(false);
   }
 }
 
 async function deleteSubject(subId) {
-  if (!confirm("Permanently delete this test and all its questions?")) return;
+  return cbtSetSubjectArchived(subId, true);
+}
 
-  setLoading(true, "Deleting test...");
+async function cbtSetSubjectArchived(subId, archived) {
+  const owner = cbtSession();
+  const sub = db.subjects.find(s => s.id === subId);
+  if (!cbtValid(owner) || currentUser.role !== "admin" || !sub || sub.status !== "draft") return;
+  const verb = archived ? "Archive" : "Restore";
+  if (!confirm(`${verb} "${sub.title}" for all members? This changes draft visibility only. All sets, attempts, statuses and results stay intact.`)) return;
+  setLoading(true, "Updating draft...");
   try {
-    const batch = fs.batch();
-    db.users.forEach((u) => {
-      const k = `${subId}_${u.id}`;
-      batch.delete(fs.collection("setStatus").doc(k));
-      batch.delete(fs.collection("sets").doc(k));
-      batch.delete(fs.collection("attemptStatus").doc(k));
-      batch.delete(fs.collection("attempts").doc(k));
+    const ref = fs.collection("subjects").doc(subId);
+    const patch = { archived, archivedAt: archived ? Date.now() : null };
+    await fs.runTransaction(async tx => {
+      const snap = await tx.get(ref);
+      if (!cbtValid(owner) || !snap.exists || snap.data().status !== "draft") throw Error("Draft unavailable");
+      tx.update(ref, patch);
     });
-    batch.delete(fs.collection("subjects").doc(subId));
-    await batch.commit();
-
-    db.subjects = db.subjects.filter((s) => s.id !== subId);
-    db.users.forEach((u) => {
-      const k = `${subId}_${u.id}`;
-      delete db.setStatuses[k];
-      delete db.sets[k];
-      delete db.attemptStatuses[k];
-      delete db.attempts[k];
-    });
-    saveCoreCache();
-    showToast("Test deleted");
-    switchTab(activeTab);
-  } catch (err) {
-    console.error(err);
-    showToast("Delete failed.", "warn");
+    if (!cbtValid(owner)) return;
+    const current = db.subjects.find(s => s.id === subId);
+    if (current) Object.assign(current, patch);
+  } catch (_) {
+    if (cbtValid(owner)) showToast("Draft update failed. Refresh and retry.", "warn");
+    return;
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
+  showToast(archived ? "Draft archived. Restore from Create." : "Draft restored.", "success");
+  if (activeTab === "create") renderCreateTab();
 }
 
 /* =========================================================
    PRIVATE QUESTION BUILDER (AUTO-GROW + BULK PASTE + AI)
 ========================================================= */
 async function openBuilder(subId) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   const sub = db.subjects.find((s) => s.id === subId);
+  if (sub?.archived) return switchTab("create");
   if (sub && isSingleTest(sub) && currentUser.role !== "admin") {
     showToast("Only the Admin can edit questions in a Single Test.", "warn");
     return switchTab("create");
@@ -1570,18 +2035,20 @@ async function openBuilder(subId) {
   setLoading(true, "Loading your private draft...");
   try {
     await fetchMySet(subId);
+    if (!cbtValid(owner)) return;
     saveRoute({ view: "builder", tab: "create", subId });
     renderBuilderView();
   } catch (err) {
+    if (!cbtValid(owner)) return;
     showToast("Could not load draft.", "warn");
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
 }
 
 function renderBuilderView() {
   const sub = db.subjects.find((s) => s.id === builderSubjectId);
-  if (!sub || sub.status !== "draft") return switchTab("create");
+  if (!sub || sub.archived || sub.status !== "draft") return switchTab("create");
   cbtSetNavActiveTab("create");
 
   const mySet = getSet(sub.id, currentUser.id);
@@ -1677,6 +2144,7 @@ function renderBuilderView() {
                 <div class="form-group">
                   <label>Correct Answer</label>
                   <select id="q-correct" required>
+                    <option value="" disabled ${editQ ? "" : "selected"}>Choose the answer</option>
                     ${["A", "B", "C", "D"].map((k) => `<option value="${k}" ${editQ && editQ.correct === k ? "selected" : ""}>Option ${k}</option>`).join("")}
                   </select>
                 </div>
@@ -1702,8 +2170,10 @@ function renderBuilderView() {
     ${qListHtml}
   `;
 
+  cbtFlushBuilder?.();
   const bDraftKey = currentUser ? `cbt_builder_draft_${currentUser.id}_${sub.id}` : "";
   const clearBuilderDraft = () => {
+    clearTimeout(bDraftTimer); cbtFlushBuilder = null;
     if (!bDraftKey) return;
     try { sessionStorage.removeItem(bDraftKey); } catch (_) {}
   };
@@ -1724,20 +2194,25 @@ function renderBuilderView() {
     } catch (_) {}
   }
 
+  const builderOwner = cbtSession();
   let bDraftTimer = null;
   const saveBuilderDraftSoon = () => {
     if (!bDraftKey || editingQuestionId) return;
     if (bDraftTimer) clearTimeout(bDraftTimer);
-    bDraftTimer = setTimeout(() => {
+    const g = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
+    const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp") };
+    const hasAny = payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim();
+    cbtFlushBuilder = () => {
+      clearTimeout(bDraftTimer);
+      cbtFlushBuilder = null;
       bDraftTimer = null;
-      const g = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
-      const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp") };
-      const hasAny = payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim();
+      if (builderOwner.epoch !== cbtEpoch || currentUser?.id !== builderOwner.uid) return;
       try {
         if (hasAny) sessionStorage.setItem(bDraftKey, JSON.stringify(payload));
         else sessionStorage.removeItem(bDraftKey);
       } catch (_) {}
-    }, 280);
+    };
+    bDraftTimer = setTimeout(cbtFlushBuilder, 280);
   };
 
   ["q-text", "opt-A", "opt-B", "opt-C", "opt-D", "q-exp"].forEach((id) => {
@@ -1790,12 +2265,14 @@ function renderBuilderView() {
       setLoading(true, "Saving...");
       try {
         await saveMySetToCloud(sub.id);
+        if (!cbtValid(builderOwner)) return;
         editingQuestionId = null;
         clearBuilderDraft();
         haptic(12);
         showToast(isEdit ? "Question updated!" : `Question #${mySet.questions.length} saved!`, "success");
         renderBuilderView();
       } catch (err) {
+        if (!cbtValid(builderOwner)) return;
         mySet.questions = prevQuestions;
         editingQuestionId = prevEditId;
         showToast("Save failed! Check if the test is already live.", "warn");
@@ -1987,7 +2464,8 @@ function renderLiveTab() {
 ========================================================= */
 async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0) {
   const sub = db.subjects.find((s) => s.id === subId);
-  if (!sub || isSubjectTimeLocked(sub)) {
+  const owner = cbtSession();
+  if (!sub || sub.status !== "live" || sub.archived || isSubjectTimeLocked(sub)) {
     showToast("This test hasn't started yet!", "warn");
     return renderLiveTab();
   }
@@ -2008,26 +2486,26 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     if (!usedInstantLive) {
       await fetchLiveExamData(subId);
     } else {
-      // P0-1 Fix: Silently verify ONLY submittedAt from cloud without overwriting active RAM db.attempts[key] or detaching timer closure!
-      const uidSnap = currentUser.id;
-      fs.collection("attempts").doc(key).get()
-        .then((doc) => {
-          if (!currentUser || currentUser.id !== uidSnap || examSubjectId !== subId) return;
-          if (doc.exists) {
-            const remoteData = doc.data();
-            if (remoteData && remoteData.submittedAt) {
-              db.attempts[key] = remoteData;
-              stopAllTimers();
-              jumpToMyResult(subId);
-            }
-          }
-        })
-        .catch(() => {});
+      try {
+        const doc = await fs.collection("attempts").doc(key).get();
+        if (!cbtValid(owner)) return;
+        if (doc.exists) {
+          const remote = doc.data(), local = db.attempts[key];
+          if (remote.submittedAt || remote.startedAt !== local.startedAt ||
+              (remote.revision || 0) > (local.revision || 0) ||
+              ((remote.revision || 0) === (local.revision || 0) && remote.updatedAt >= local.updatedAt)) db.attempts[key] = remote;
+        }
+      } catch (err) {
+        if (err.code !== "unavailable") throw err;
+      }
     }
+    if (!cbtValid(owner)) return;
+    const backup = cbtReadExamShield("live");
+    if (backup?.subId === subId) cbtApplyLiveBackup(db.attempts[key],backup);
 
     const sets = getEligibleSetsForUser(subId, currentUser.id);
-    if (!sets.length) {
-      showToast("No ready question sets found.", "warn");
+    if (!sets.length || !cbtCheckPaper(sub,sets)) {
+      showToast("Paper missing or question IDs conflict. Reload or contact admin.", "warn");
       setLoading(false);
       return;
     }
@@ -2047,12 +2525,14 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
       }
     }
 
+    if (!cbtValid(owner)) return;
     if (!db.attempts[key]) {
       const nowMs = typeof cbtNowMs === "function" ? cbtNowMs() : Date.now();
       db.attempts[key] = {
         subjectId: subId,
         userId: currentUser.id,
         startedAt: nowMs,
+        revision: 0,
         submittedAt: null,
         answers: {},
         visited: {},
@@ -2061,7 +2541,14 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
         updatedAt: nowMs,
         result: null
       };
-      await fs.collection("attempts").doc(key).set(db.attempts[key]);
+      try {
+        const start = fs.batch();
+        start.set(fs.collection("attempts").doc(key),db.attempts[key]);
+        start.set(fs.collection("attemptStatus").doc(key),{subjectId:subId,userId:owner.uid,submitted:false,submittedAt:null});
+        await start.commit();
+      }
+      catch (err) { if (cbtValid(owner)) delete db.attempts[key]; throw err; }
+      if (!cbtValid(owner)) return;
     }
     if (!db.attempts[key].qTimes) db.attempts[key].qTimes = {};
 
@@ -2195,9 +2682,9 @@ function getQStatusClass(attempt, qId) {
   return "";
 }
 
-function renderExamHeader(sub, attempt) {
+function renderExamHeader(sub, attempt, counts) {
   const left = getRemainingSeconds(sub, attempt);
-  const c = getExamCounts(sub.id, currentUser.id);
+  const c = counts || getExamCounts(sub.id, currentUser.id);
   const pct = c.total > 0 ? Math.round((c.answered / c.total) * 100) : 0;
 
   return `
@@ -2217,8 +2704,8 @@ function renderExamHeader(sub, attempt) {
     </div>`;
 }
 
-function renderQuickBar(sub) {
-  const c = getExamCounts(sub.id, currentUser.id);
+function renderQuickBar(sub, counts) {
+  const c = counts || getExamCounts(sub.id, currentUser.id);
   return `
     <div class="quick-bar">
       <button class="quick-pill qp-done" onclick="openExamSummary()">✓ Done: ${c.answered}/${c.total}</button>
@@ -2307,6 +2794,7 @@ function renderExamScreen() {
   const selected = attempt.answers[activeQ.id] || null;
   const isMarked = Boolean(attempt.marked[activeQ.id]);
 
+  const counts = getExamCounts(sub.id,currentUser.id);
   const topStrip =
     examScreenMode === "filtered"
       ? `<div class="review-banner ${filteredMode === "unattempted" ? "unatt-banner" : ""}">
@@ -2333,12 +2821,12 @@ function renderExamScreen() {
                </div>`
             : ""
         }
-         ${renderQuickBar(sub)}`;
+         ${renderQuickBar(sub,counts)}`;
 
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${escJs(activeQ.id)}', '${k}')">
+      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -2351,7 +2839,7 @@ function renderExamScreen() {
 
   document.getElementById("main-view").innerHTML = `
     <div class="exam-protected">
-      ${renderExamHeader(sub, attempt)}
+      ${renderExamHeader(sub, attempt,counts)}
       ${topStrip}
 
       <div class="exam-body">
@@ -2366,7 +2854,7 @@ function renderExamScreen() {
                   : `<span class="muted" style="margin-left:8px;font-size:12px;">By ${esc(activeAuthor.name)}</span>`
               }
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${escJs(activeQ.id)}')">
+            <button aria-pressed="${!!isMarked}" class="mark-toggle ${isMarked ? "active" : ""}" onclick="toggleMarkReview('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -2668,10 +3156,10 @@ function openPaletteDrawer(targetAuthorId = null) {
     </div>
   `;
 
-  document.getElementById("palette-overlay").classList.remove("hidden");
+  cbtDialogShow("palette-overlay");
 }
 
-function closePaletteDrawer() { document.getElementById("palette-overlay").classList.add("hidden"); }
+function closePaletteDrawer() { cbtDialogHide("palette-overlay"); }
 
 function jumpExamQ(idx, targetAuthorId = null) {
   if (examAuthorId) {

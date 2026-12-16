@@ -204,7 +204,7 @@ function parseBulkText(rawText, defaultTopic = "") {
 
   blocks.forEach((blk, bIdx) => {
     // Extract Answer line
-    let correct = "";
+    let correct = "", answerLines = 0;
     let explanation = "";
     const bodyLines = [];
 
@@ -212,9 +212,8 @@ function parseBulkText(rawText, defaultTopic = "") {
       const t = l.trim();
       if (!t) return;
 
-      const ansMatch = t.match(/^(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]\s*\(?([A-Da-d])\)?/i);
-      if (ansMatch) {
-        correct = ansMatch[1].toUpperCase();
+      if (/^(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:.\-)]/i.test(t)) {
+        correct = ++answerLines === 1 ? cbtAnswer(t) : "";
         return;
       }
 
@@ -272,6 +271,8 @@ function parseBulkText(rawText, defaultTopic = "") {
     if (defaultTopic) qObj.topic = defaultTopic;
     if (explanation) qObj.explanation = explanation;
 
+    try { cbtQuestion(qObj); } catch (e) { errors.push("Block " + (bIdx+1) + " · " + e.message); return; }
+    if (valid.some(q => cbtComparable(q.text) === cbtComparable(qObj.text))) showToast("Repeated question text. Review both variants.", "warn");
     valid.push(qObj);
   });
 
@@ -379,6 +380,7 @@ function cbtGetMissingAttemptedPyqBankIds() {
 // P1-6 & P1-11: Pure data loader (zero DOM flash when called from Vault uvViewer refresh!)
 async function ensureStatsDataLoaded(forceReload = false, awaitMissingBanks = false) {
   if (!currentUser) return { fetchedPrimary: false };
+  const owner = cbtSession();
   const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
@@ -400,14 +402,16 @@ async function ensureStatsDataLoaded(forceReload = false, awaitMissingBanks = fa
           const attKey = `${sub.id}_${currentUser.id}`;
           if (forceReload || !db.attempts[attKey]) {
             const d = await fs.collection("attempts").doc(attKey).get();
+            if (!cbtValid(owner)) return;
             if (d.exists) db.attempts[attKey] = d.data();
           }
           const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
           await Promise.all(
             authorIds.map(async (aid) => {
               const sKey = `${sub.id}_${aid}`;
-              if (!db.sets[sKey]) {
+              if (forceReload || !db.sets[sKey]) {
                 const sd = await fs.collection("sets").doc(sKey).get();
+                if (!cbtValid(owner)) return;
                 if (sd.exists) db.sets[sKey] = sd.data();
               }
             })
@@ -428,7 +432,8 @@ async function ensureStatsDataLoaded(forceReload = false, awaitMissingBanks = fa
   }
 
   if (tasks.length) await Promise.all(tasks);
-  statsLoadedForUid = currentUser.id;
+  if (!cbtValid(owner)) return { fetchedPrimary:false };
+  statsLoadedForUid = owner.uid;
 
   if (awaitMissingBanks) {
     const missing = cbtGetMissingAttemptedPyqBankIds();
@@ -2190,7 +2195,11 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
 
 async function saveFixedAnswerKey(subId, authorId, qId) {
   if (!currentUser || currentUser.role !== "admin") return;
-  const newCorrect = document.getElementById("fix-ans-correct").value;
+  const owner = cbtSession();
+  const newCorrect = cbtAnswer(document.getElementById("fix-ans-correct").value);
+  if (!newCorrect) return showToast("Invalid answer", "warn");
+  const staged = new Map();
+  let committed = false;
   const newExp = document.getElementById("fix-ans-exp").value.trim();
 
   setLoading(true, "Updating answer key & recalculating marks...");
@@ -2206,7 +2215,9 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
       return;
     }
 
-    const q = setObj.questions.find((x) => x.id === qId);
+    const candidate = setObj.questions.map(q => ({ ...q }));
+    if (candidate.filter(x => x.id === qId).length !== 1) throw Error("Question ID conflict");
+    const q = candidate.find((x) => x.id === qId);
     if (!q) {
       showToast("Question not found.", "warn");
       return;
@@ -2225,7 +2236,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     else delete q.explanation;
 
     const batch = fs.batch();
-    batch.update(fs.collection("sets").doc(setKey), { questions: setObj.questions });
+    batch.update(fs.collection("sets").doc(setKey), { questions: candidate });
     batch.update(fs.collection("subjects").doc(subId), { updatedAt: Date.now() });
 
     let updatedMembersCount = 0;
@@ -2237,10 +2248,11 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
       submittedUserIds.forEach((uidVal) => {
         const attKey = `${subId}_${uidVal}`;
         const att = db.attempts[attKey];
-        if (!att || !att.submittedAt) return;
+        if (!att || !att.submittedAt) throw Error("Attempt missing");
 
         const ansMap = att.answers || {};
         const sets = getEligibleSetsForUser(subId, uidVal);
+        if (!sets.length || (sub.paperAuthors && sets.length !== getEligibleAuthorIdsForUser(sub,uidVal).length)) throw Error("Incomplete paper");
         let totalQ = 0, attempted = 0, correct = 0, wrong = 0;
         const byAuthor = [];
 
@@ -2250,7 +2262,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
             const chosen = ansMap[itemQ.id];
             if (chosen) {
               aAtt++;
-              if (chosen === itemQ.correct) aCor++;
+              if (chosen === (user.id === authorId && itemQ.id === qId ? newCorrect : itemQ.correct)) aCor++;
               else aWrg++;
             }
           });
@@ -2292,13 +2304,18 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
           byAuthor
         };
 
-        att.result = newResult;
+        staged.set(att, newResult);
         batch.update(fs.collection("attempts").doc(attKey), { result: newResult });
         updatedMembersCount++;
       });
     }
 
+    if (!cbtValid(owner)) return;
     await batch.commit();
+    committed = true;
+    if (!cbtValid(owner)) return;
+    setObj.questions = candidate;
+    staged.forEach((result,att) => { att.result = result; });
     statsLoadedForUid = null;
     closeModal();
     haptic(20);
@@ -2315,7 +2332,7 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
     }
   } catch (err) {
     console.error(err);
-    showToast("Update failed! Please check your Firestore rules.", "warn");
+    showToast(committed ? "Saved. Reload review." : "Update failed. Edit retained for retry.", "warn");
   } finally {
     setLoading(false);
   }
@@ -2325,28 +2342,11 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
 ========================================================= */
 let aiSelectedFiles = [];
 let aiGeneratedPool = [];
-let aiCachedKeyRaw = null;
 let aiMode = "generate"; // 'generate' (Book/Notes) | 'extract' (PYQ Book)
 // Model cache & per-(model,key) cooldowns managed by js/ai-engine.js
 
-async function getSharedAiKeyRaw() {
-  if (aiCachedKeyRaw) return aiCachedKeyRaw;
-  try {
-    const doc = await fs.collection("meta").doc("ai").get();
-    if (doc.exists && doc.data().geminiKey) {
-      aiCachedKeyRaw = String(doc.data().geminiKey).trim();
-      return aiCachedKeyRaw;
-    }
-  } catch (_) {}
-  if (typeof cbtCloudSyncGet === "function") {
-    const cloudKey = String((cbtCloudSyncGet() || {}).personalAiKey || "").trim();
-    if (cloudKey) {
-      aiCachedKeyRaw = cloudKey;
-      return aiCachedKeyRaw;
-    }
-  }
-  return "";
-}
+const CBT_AI_PAUSED = "Direct AI is paused for credential safety. Use manual review or import.";
+async function getSharedAiKeyRaw() { return ""; }
 
 function parseAiKeysList(rawStr) {
   return String(rawStr || "")
@@ -2355,41 +2355,9 @@ function parseAiKeysList(rawStr) {
     .filter((k) => k.length >= 20);
 }
 
-async function saveSharedAiKey(rawKey) {
-  const keys = parseAiKeysList(rawKey);
-  if (!keys.length) {
-    showToast("Please paste at least 1 valid Gemini API key!", "warn");
-    return false;
-  }
-  const cleanValue = keys.join(", ");
-  setLoading(true, "Saving AI Key...");
-  try {
-    try {
-      await fs.collection("meta").doc("ai").set({
-        geminiKey: cleanValue,
-        updatedAt: Date.now(),
-        updatedBy: currentUser.id
-      });
-      aiCachedKeyRaw = cleanValue;
-      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-      if (typeof aiLiveModelsByKey !== "undefined") aiLiveModelsByKey = {};
-      if (typeof aiKeyModelSupport !== "undefined") aiKeyModelSupport = {};
-      if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
-      aiLastGoodMainModel = "";
-      aiModelCooldown = {};
-      if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
-      if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
-      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved! All members can now use Photo → AI.`, "success");
-      return true;
-    } catch (cloudErr) {
-      if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
-      aiCachedKeyRaw = cleanValue;
-      showToast("Key saved to your private cloud!", "success");
-      return true;
-    }
-  } finally {
-    setLoading(false);
-  }
+async function saveSharedAiKey() {
+  showToast(CBT_AI_PAUSED, "warn");
+  return false;
 }
 
 async function openAiPhotoQuizModal() {
@@ -2402,33 +2370,10 @@ async function openAiPhotoQuizModal() {
   aiGeneratedPool = [];
   aiMode = "generate";
 
-  const rawKey = await getSharedAiKeyRaw();
-  const keyCount = parseAiKeysList(rawKey).length;
-  const isAdmin = currentUser && currentUser.role === "admin";
 
   openModal(
     "📸 Photo → Auto Quiz AI",
-    `<div class="ai-header-bar">
-       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Not Set"}
-       </span>
-       ${
-         isAdmin || !keyCount
-           ? `<button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>`
-           : ""
-       }
-     </div>
-
-     <div id="ai-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
-       <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (Multi-Key Supported)</div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-         Add 1 key or separate 2–3 free keys with <b>commas (,)</b> — the app automatically switches keys when one hits its rate limit.
-       </p>
-       <div style="display:flex;gap:6px;">
-         <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(rawKey)}" />
-         <button type="button" class="btn btn-sm btn-success" onclick="handleSaveAiKeyClick()">Save</button>
-       </div>
-     </div>
+    `<div class="chip">Direct AI paused for credential safety. Manual import remains available.</div>
 
      <div class="ai-mode-grid">
        <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
@@ -2535,11 +2480,7 @@ function toggleProAppFallback() {
   if (el) el.classList.toggle("hidden");
 }
 
-async function handleSaveAiKeyClick() {
-  const val = document.getElementById("ai-key-input").value.trim();
-  const ok = await saveSharedAiKey(val);
-  if (ok) openAiPhotoQuizModal();
-}
+async function handleSaveAiKeyClick() { return saveSharedAiKey(); }
 
 function setAiMode(mode) {
   haptic(8);
@@ -2724,53 +2665,14 @@ function extractJsonArrayFromAiText(rawText) {
     .replace(/```/g, "")
     .trim();
 
-  let parsed = null;
-  try {
-    parsed = JSON.parse(cleaned);
-  } catch (_) {
-    const start = cleaned.indexOf("[");
-    const end = cleaned.lastIndexOf("]");
-    if (start !== -1 && end !== -1 && end > start) {
-      try {
-        parsed = JSON.parse(cleaned.slice(start, end + 1));
-      } catch (__) {
-        parsed = recoverPartialJsonObjects(cleaned);
-      }
-    } else {
-      parsed = recoverPartialJsonObjects(cleaned);
-    }
-  }
+  const parsed = cbtStrictReply(cleaned, rows=>{
+    if (rows.length) showToast(cbtHoldRows(rows) ? "Recovered fields in Account → Incomplete imports." :
+      "Backup incomplete. Keep original input.", "warn");
+  });
 
   if (!Array.isArray(parsed)) return [];
 
-  return parsed
-    .map((item) => {
-      const text = String(item.text || item.question || item.q || "").trim();
-      const opts = item.options || item.opts || {};
-      const A = String(opts.A || item.A || "").trim();
-      const B = String(opts.B || item.B || "").trim();
-      const C = String(opts.C || item.C || "").trim();
-      const D = String(opts.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || item.ans || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-D]/g, "")
-        .slice(0, 1);
-      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
-      const topic = String(item.topic || "").trim();
-
-      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
-      return {
-        id: uid("q"),
-        text,
-        options: { A, B, C, D },
-        correct,
-        ...(topic ? { topic } : {}),
-        ...(explanation ? { explanation } : {}),
-        _checked: true
-      };
-    })
-    .filter(Boolean);
+  return cbtQuestions(parsed, true);
 }
 
 /* --- STRICT LANGUAGE & EXAM PATTERN BUILDERS --- */
@@ -2870,8 +2772,7 @@ async function runAiPhotoGeneration() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    document.getElementById("ai-key-box").classList.remove("hidden");
-    showToast("Please save your Gemini API key first!", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -2962,7 +2863,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         } catch (batchErr) {
           if (aiGeneratedPool.length > 0) {
             const sec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions ready via ${lastUsedModel} (${sec}s)! Save them below.</div>`;
+            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions for review via ${lastUsedModel} (${sec}s)! Save them below.</div>`;
             haptic(18);
             return;
           }
@@ -2979,7 +2880,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Tap Save below.</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs for review via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Tap Save below.</div>`;
     haptic(20);
     renderAiPreviewList();
   } catch (err) {
@@ -3032,7 +2933,8 @@ function importFromProAppOutput() {
   let list = extractJsonArrayFromAiText(raw);
   if (!list.length && typeof parseBulkText === "function") {
     const bulk = parseBulkText(raw, commonTopic);
-    list = bulk.valid.map((q) => ({ ...q, _checked: true }));
+    if (bulk.errors.length && !confirm("Some rows failed validation. Review the valid subset?")) return;
+    list = bulk.valid.map((q) => ({ ...q, _checked: false }));
   }
 
   if (!list.length) {
@@ -3045,7 +2947,7 @@ function importFromProAppOutput() {
   const noteEl = document.getElementById("ai-progress-note");
   if (noteEl) {
     noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions Imported! Tap Save below.</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} questions imported. Review before saving.</div>`;
   }
   haptic(20);
   renderAiPreviewList();
@@ -3203,6 +3105,8 @@ function resetPersonalQuizzesCache() {
 let pqLoadPromise = null;
 
 async function loadPersonalQuizzes(force = false) {
+  const session = cbtSession();
+  if (!cbtValid(session)) return [];
   if (!currentUser) return [];
   if (!force && pqCache.uid === currentUser.id) return pqCache.list;
   if (!force && pqLoadPromise) return pqLoadPromise;
@@ -3215,6 +3119,7 @@ async function loadPersonalQuizzes(force = false) {
         .collection("quizzes")
         .orderBy("createdAt", "desc")
         .get();
+      if (!cbtValid(session)) return [];
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (currentUser && currentUser.id === uidSnap) {
         pqCache = { uid: uidSnap, list };
@@ -3222,7 +3127,7 @@ async function loadPersonalQuizzes(force = false) {
       return list;
     } catch (err) {
       console.error("Personal quiz load error:", err);
-      return pqCache.uid === uidSnap ? pqCache.list : [];
+      return cbtValid(session) && pqCache.uid === uidSnap ? pqCache.list : [];
     } finally {
       if (pqLoadPromise === req) pqLoadPromise = null;
     }
@@ -3232,6 +3137,8 @@ async function loadPersonalQuizzes(force = false) {
 }
 
 async function fetchSinglePersonalQuiz(quizId) {
+  const session = cbtSession();
+  if (!cbtValid(session)) return null;
   if (!currentUser || !quizId) return null;
   try {
     const doc = await fs
@@ -3240,7 +3147,7 @@ async function fetchSinglePersonalQuiz(quizId) {
       .collection("quizzes")
       .doc(quizId)
       .get();
-    if (!doc.exists) return null;
+    if (!cbtValid(session) || !doc.exists) return null;
     const quiz = { id: doc.id, ...doc.data() };
     const idx = pqCache.list.findIndex((x) => x.id === quiz.id);
     if (idx !== -1) pqCache.list[idx] = quiz;
@@ -3262,7 +3169,7 @@ function renderPersonalLauncherCardHtml() {
           <span class="private-pill">🔒 100% Private • Only For You</span>
           <h3 style="color:#fff;font-size:16.5px;margin-top:7px;">Create Your Own AI Quiz</h3>
           <p style="color:#cbd5e1;font-size:12.5px;margin-top:3px;line-height:1.45;">
-            Upload photos of today's study notes, generate AI MCQs, and take a private timed revision exam. No one else (not even Admin) can view your record.
+            Use bulk import for your private timed revision exam. Direct AI is paused. No one else (not even Admin) can view your record.
           </p>
         </div>
       </div>
@@ -3326,9 +3233,6 @@ async function openPersonalQuizCreator() {
   pqCreatorTab = "ai";
   pqCreatorMode = "generate";
 
-  const rawKey = await getSharedAiKeyRaw();
-  const keyCount = parseAiKeysList(rawKey).length;
-  const isAdmin = currentUser && currentUser.role === "admin";
 
   const subjectOpts = `
     <optgroup label="Core GK Subjects">
@@ -3340,25 +3244,7 @@ async function openPersonalQuizCreator() {
 
   openModal(
     "🔒 Create Your Own Quiz (Private)",
-    `<div class="ai-header-bar">
-       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? "🧠 AI Engine Ready • 100% Private" : "⚠️ AI Key Not Set"}
-       </span>
-       ${
-         isAdmin || !keyCount
-           ? `<button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('pq-key-box').classList.toggle('hidden')">⚙️ API Key</button>`
-           : ""
-       }
-     </div>
-
-     <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
-       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Key</div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Save your personal Gemini API key here (stored safely in your private cloud).</p>
-       <div style="display:flex;gap:6px;">
-         <input type="password" id="pq-key-in" placeholder="AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
-         <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
-       </div>
-     </div>
+    `<div class="chip">Direct AI paused for credential safety. Manual import remains available.</div>
 
      <div class="grid-2">
        <div class="form-group">
@@ -3475,22 +3361,7 @@ async function openPersonalQuizCreator() {
   );
 }
 
-async function savePqLocalKey() {
-  const val = (document.getElementById("pq-key-in").value || "").trim();
-  const keys = parseAiKeysList(val);
-  if (!keys.length) {
-    showToast("Enter a valid Gemini API key!", "warn");
-    return;
-  }
-  if (currentUser && currentUser.role === "admin") {
-    await saveSharedAiKey(val);
-  } else {
-    if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
-    aiCachedKeyRaw = keys.join(", ");
-    showToast("Your personal API key has been saved to your private cloud!", "success");
-  }
-  openPersonalQuizCreator();
-}
+async function savePqLocalKey() { return saveSharedAiKey(); }
 
 function switchPqCreatorTab(tab) {
   haptic(8);
@@ -3559,12 +3430,14 @@ async function renderPqThumbs() {
 }
 
 async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
+  const session = cbtSession();
+  if (!cbtValid(session)) return;
   const category = (document.getElementById("pq-category") && document.getElementById("pq-category").value) || "Other";
   const rawTitle = (document.getElementById("pq-title") && document.getElementById("pq-title").value.trim()) || "";
   const timeMin = Math.max(1, parseInt((document.getElementById("pq-time") && document.getElementById("pq-time").value) || "15", 10) || 15);
   const negMark = parseFloat((document.getElementById("pq-neg") && document.getElementById("pq-neg").value) || "0.25") || 0;
 
-  const cleanQs = questions.map((q) => {
+  const cleanQs = cbtQuestions(questions).map((q) => {
     const o = {
       id: q.id || uid("pq"),
       text: q.text,
@@ -3604,6 +3477,7 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
     .collection("quizzes")
     .doc(quizId)
     .set(quizObj);
+  if (!cbtValid(session)) return;
 
   if (pqCache.uid === currentUser.id) {
     pqCache.list.unshift(quizObj);
@@ -3650,8 +3524,7 @@ async function runPersonalAiQuizGen() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    document.getElementById("pq-key-box").classList.remove("hidden");
-    showToast("Set an AI API key first (or ask Admin to add one).", "warn");
+    showToast(CBT_AI_PAUSED, "warn");
     return;
   }
 
@@ -3750,7 +3623,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     await saveGeneratedPersonalQuiz(collected, `AI (${lastUsedModel || "Gemini"})`);
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${collected.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${collected.length} Qs for review via <b>${esc(lastUsedModel)}</b> (${totalSec}s)</div>`;
     haptic(22);
   } catch (err) {
     console.error(err);
@@ -3770,7 +3643,9 @@ async function buildPersonalQuizFromBulk() {
   }
   let list = extractJsonArrayFromAiText(raw);
   if (!list.length && typeof parseBulkText === "function") {
-    list = parseBulkText(raw, "").valid;
+    const bulk = parseBulkText(raw, "");
+    if (bulk.errors.length && !confirm("Some rows failed validation. Review the valid subset?")) return;
+    list = bulk.valid;
   }
   if (!list.length) {
     showToast("Invalid format — paste valid JSON or A–D + Ans text.", "warn");
@@ -4094,7 +3969,7 @@ function renderPersonalExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${escJs(activeQ.id)}', '${k}')">
+      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
         <span class="opt-text">${esc(activeQ.options[k])}</span>
       </button>`
@@ -4124,7 +3999,7 @@ function renderPersonalExamScreen() {
               <span class="q-num-badge">${qLabel}</span>
               <span id="pq-live-q-timer" class="q-num-badge" style="margin-left:6px;">⏱ ${formatClock(spent)}</span>
             </div>
-            <button class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${escJs(activeQ.id)}')">
+            <button aria-pressed="${!!isMarked}" class="mark-toggle ${isMarked ? "active" : ""}" onclick="togglePqMark('${escJs(activeQ.id)}')">
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
@@ -4247,7 +4122,7 @@ function openPqPaletteDrawer() {
       <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPersonalExamEarly();">Exit Without Submit</button>
     </div>`;
 
-  document.getElementById("palette-overlay").classList.remove("hidden");
+  cbtDialogShow("palette-overlay");
 }
 
 function jumpPqQ(idx) {
@@ -4266,6 +4141,8 @@ function exitPersonalExamEarly() {
 }
 
 async function finalizePersonalExam(isAuto) {
+  const session = cbtSession();
+  if (!cbtValid(session)) return;
   pqStopTimer();
   if (!pqActiveQuiz || !pqRun) return;
   flushPqQTime(true);
@@ -4290,7 +4167,7 @@ async function finalizePersonalExam(isAuto) {
   const marks = round2(correct * quiz.marksPerQ - pqDeduct);
   const percent = maxMarks > 0 ? round2((marks / maxMarks) * 100) : 0;
 
-  const updatedQuiz = {
+  let updatedQuiz = {
     ...quiz,
     status: "completed",
     attemptCount: (quiz.attemptCount || 0) + 1,
@@ -4315,28 +4192,29 @@ async function finalizePersonalExam(isAuto) {
     }
   };
 
+  let persisted = false;
   setLoading(true, "Saving private result...");
   try {
-    await fs
-      .collection("personal")
-      .doc(currentUser.id)
-      .collection("quizzes")
-      .doc(quiz.id)
-      .set(updatedQuiz);
-
+    const ref = fs.collection("personal").doc(session.uid).collection("quizzes").doc(quiz.id);
+    const saved = await cbtPrivateCommit(ref,updatedQuiz,"attempt",session);
+    persisted = true;
+    if (!cbtValid(session)) return;
+    updatedQuiz = saved.data;
     const idx = pqCache.list.findIndex((x) => x.id === quiz.id);
     if (idx !== -1) pqCache.list[idx] = updatedQuiz;
     else pqCache.list.unshift(updatedQuiz);
 
-    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
+    if (saved.fresh && typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
     const targetId = quiz.id;
     stopPersonalQuizMode();
     setExamChrome(false);
     haptic(25);
     showToast(isAuto ? "Time up! Private exam submitted." : "Private result saved!", "success");
-    openPersonalQuizReview(targetId);
+    await openPersonalQuizReview(targetId);
   } catch (err) {
     console.error(err);
+    if (!cbtValid(session)) return;
+    if (persisted) return showToast("Saved. Reopen personal history to retry review.", "warn");
     if (pqRun) pqRun._submitting = false;
     showToast("Save failed! Check your internet and try again.", "warn");
     if (pqActiveQuiz && pqRun && typeof getPqRemainingSec === "function" && getPqRemainingSec() > 0) {
@@ -4635,6 +4513,8 @@ function renderPersonalQuizReview() {
 }
 
 async function deletePersonalQuiz(quizId) {
+  const session = cbtSession();
+  if (!cbtValid(session)) return;
   if (!confirm("Permanently delete this private quiz?")) return;
   setLoading(true, "Deleting quiz...");
   try {
@@ -4644,6 +4524,7 @@ async function deletePersonalQuiz(quizId) {
       .collection("quizzes")
       .doc(quizId)
       .delete();
+    if (!cbtValid(session)) return;
     pqCache.list = pqCache.list.filter((q) => q.id !== quizId);
     showToast("Private quiz deleted");
     openPersonalHistoryView();

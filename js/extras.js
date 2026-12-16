@@ -1513,7 +1513,10 @@ function cbtExBindHooks() {
   if (typeof window.savePyqToCloud === "function" && !window.savePyqToCloud.__cbtSessWrapped) {
     const origSavePyq = window.savePyqToCloud;
     const wrappedSavePyq = async function (metaObj, questionsArr, ...rest) {
+      const saveOwner = cbtSession();
+      if (!cbtValid(saveOwner)) throw Error("Session changed");
       const res = await origSavePyq.call(this, metaObj, questionsArr, ...rest);
+      if (!cbtValid(saveOwner)) return;
       if (metaObj && metaObj.id && typeof pyqBankCacheMetaTs !== "undefined") {
         pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
       }
@@ -2221,11 +2224,24 @@ function cbtMountLiveNeighbor(dir) {
   return neighborEl;
 }
 
+function cbtReducedMotion() {
+  return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+}
 function cbtRunSmoothSlideTransition(target, direction, releaseDx = 0, existingNeighbor = null, existingStage = null, existingStride = 0, prevStageMinH = "") {
   if (!target) return;
   const mainView = document.getElementById("main-view");
   if (!mainView) return;
 
+  if (cbtReducedMotion()) {
+    existingNeighbor?.remove();
+    if (existingStage) {
+      existingStage.classList.remove("cbt-swipe-stage-live");
+      existingStage.style.minHeight = prevStageMinH;
+    }
+    if (target.cardEl) target.cardEl.style.transform = "";
+    cbtSwipeSuppressClickUntil = Date.now()+160;
+    return direction === "next" ? target.goNext() : target.goPrev();
+  }
   cbtSwipeAnimating = true;
 
   const curCard = target.cardEl;
@@ -2473,7 +2489,7 @@ function cbtExInitSmartSwipe() {
       cbtSwipeState.lastDy = dy;
 
       const card = cbtSwipeState.target && cbtSwipeState.target.cardEl;
-      if (card && !cbtSwipeDragRaf) {
+      if (card && !cbtReducedMotion() && !cbtSwipeDragRaf) {
         cbtSwipeDragRaf = requestAnimationFrame(() => {
           cbtSwipeDragRaf = 0;
           if (!cbtSwipeState.active || !cbtSwipeState.horizontalLocked || !cbtSwipeState.target) return;
@@ -2561,6 +2577,7 @@ function cbtExInitSmartSwipe() {
 
     if (wasHoriz) {
       cbtSwipeSuppressClickUntil = Date.now() + 160;
+      if (cbtReducedMotion() && !neighbor && !stage) return;
       cbtSnapBackCards(t.cardEl, neighbor, neighborDir || dir, stage, stride, prevStageMinH);
     } else if (neighbor && neighbor.parentNode) {
       neighbor.parentNode.removeChild(neighbor);

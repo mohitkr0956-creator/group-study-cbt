@@ -3348,3 +3348,45 @@ html[data-theme="dark"] .vault-ans-box .cbt-exp-title {
 html[data-theme="dark"] .vault-ans-box .cbt-exp-list li::marker {
   color: #34d399;
 }
+/* v18 — keep long labels, math and keyboard focus inside the viewport. */
+:is(button,a,input,textarea,select,[tabindex]):focus-visible {
+  outline: 3px solid #38bdf8;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px #10213c;
+}
+.modal-box, .drawer-sheet, .modal-body, .modal-header h3,
+.exam-title-wrap, .opt-text, .q-text, .btn-row > *, .friend-edit-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.modal-body, .drawer-sheet { overscroll-behavior: contain; overflow: auto; }
+.modal-body :is(input,textarea,select), .drawer-sheet img, .q-text img { max-width: 100%; }
+.modal-body pre, .q-text pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.modal-header .icon-btn { flex-shrink: 0; }
+.exam-header, .exam-right-controls, .q-topbar { flex-wrap: wrap; }
+.exam-right-controls { max-width: 100%; }
+.exam-footer, .exam-footer-right { min-width: 0; }
+.exam-footer .btn, .modal-body .btn, .btn-row .btn {
+  white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 42px;
+}
+@media (max-width: 480px) {
+  .exam-header { row-gap: 6px; }
+  .exam-title-wrap { flex: 1 1 110px; }
+  .exam-right-controls { flex: 1 1 auto; justify-content: flex-end; }
+  .exam-footer { grid-template-columns: auto auto minmax(0,1fr); gap: 5px; }
+  .exam-footer .btn { min-width: 0; padding-inline: 8px; }
+  .modal-box { padding-inline: 13px; }
+  .modal-body .grid-2 { grid-template-columns: minmax(0,1fr); }
+  .modal-header .icon-btn { width: 42px; height: 42px; }
+  .topbar-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+  .cbt-slide-in-prev, .cbt-slide-in-next { animation: none !important; }
+}

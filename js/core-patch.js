@@ -240,6 +240,12 @@ window.esc.__cbtMathWrapped = true;
 /* =========================================================
    3. ZERO-FLICKER FAST OPTION / CLEAR / STAR DOM UPDATES
 ========================================================= */
+function cbtTextChanged(el,text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+function cbtPressed(el,on) {
+  if (el.getAttribute("aria-pressed") !== String(on)) el.setAttribute("aria-pressed",String(on));
+}
 function cbtPatchOptionAndStarButtons(selectedOpt, isMarked) {
   const optBtns = document.querySelectorAll("#main-view .option-btn");
   if (!optBtns.length) return false;
@@ -247,13 +253,15 @@ function cbtPatchOptionAndStarButtons(selectedOpt, isMarked) {
   optBtns.forEach((btn) => {
     const keyEl = btn.querySelector(".opt-key");
     const k = keyEl ? keyEl.textContent.trim() : "";
-    btn.classList.toggle("selected", Boolean(selectedOpt && k === selectedOpt));
+    btn.classList.toggle("selected", k === selectedOpt);
+    cbtPressed(btn,k === selectedOpt);
   });
 
   const markBtn = document.querySelector("#main-view .mark-toggle");
   if (markBtn) {
     markBtn.classList.toggle("active", Boolean(isMarked));
-    markBtn.textContent = isMarked ? "★ Starred" : "☆ Star";
+    cbtPressed(markBtn,!!isMarked);
+    cbtTextChanged(markBtn,isMarked ? "★ Starred" : "☆ Star");
   }
   return true;
 }
@@ -261,21 +269,21 @@ function cbtPatchOptionAndStarButtons(selectedOpt, isMarked) {
 function cbtPatchExamCountersBar(counts, metaPrefix, starLabelPrefix) {
   const pct = counts.total > 0 ? Math.round((counts.answered / counts.total) * 100) : 0;
   const fillEl = document.querySelector("#main-view .exam-progress-fill");
-  if (fillEl) fillEl.style.width = `${pct}%`;
+  if (fillEl && fillEl.style.width !== `${pct}%`) fillEl.style.width = `${pct}%`;
 
   const metaEl = document.querySelector("#main-view .exam-sub-meta");
   if (metaEl && metaPrefix) {
-    metaEl.textContent = `${metaPrefix} • ${counts.answered}/${counts.total} Solved`;
+    cbtTextChanged(metaEl,`${metaPrefix} • ${counts.answered}/${counts.total} Solved`);
   }
 
   const doneBtn = document.querySelector("#main-view .qp-done");
-  if (doneBtn) doneBtn.textContent = `✓ Done: ${counts.answered}/${counts.total}`;
+  if (doneBtn) cbtTextChanged(doneBtn,`✓ Done: ${counts.answered}/${counts.total}`);
 
   const unattBtn = document.querySelector("#main-view .qp-unatt");
-  if (unattBtn) unattBtn.textContent = `⏭ Skip: ${counts.unattempted}`;
+  if (unattBtn) cbtTextChanged(unattBtn,`⏭ Skip: ${counts.unattempted}`);
 
   const starBtn = document.querySelector("#main-view .qp-star");
-  if (starBtn) starBtn.textContent = `${starLabelPrefix}: ${counts.marked}`;
+  if (starBtn) cbtTextChanged(starBtn,`${starLabelPrefix}: ${counts.marked}`);
 }
 
 // 3A. Live Group / Admin Exam Fast Tap
@@ -296,7 +304,7 @@ function cbtPatchLiveExamDom(qId) {
     const curSetObj = sets.find((x) => x.user.id === examAuthorId);
     if (curSetObj) {
       const done = curSetObj.set.questions.filter((q) => attempt.answers[q.id]).length;
-      activePillCnt.textContent = `${done}/${curSetObj.set.questions.length}`;
+      cbtTextChanged(activePillCnt,`${done}/${curSetObj.set.questions.length}`);
     }
   }
   if (typeof cbtSaveExamShieldNow === "function") cbtSaveExamShieldNow(false);
@@ -447,9 +455,11 @@ if (typeof window.selectPqAnswer === "function") {
 }
 
 /* =========================================================
-   4. HARDENED finalizeSubjectExam & CHUNKED deleteSubject
+   4. HARDENED finalizeSubjectExam
 ========================================================= */
 window.finalizeSubjectExam = async function (subId, isAuto) {
+  const owner = cbtSession();
+  if (!cbtValid(owner)) return;
   stopAllTimers();
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
 
@@ -462,9 +472,19 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
   if (typeof activeQMonoStart !== "undefined") activeQMonoStart = 0;
   if (typeof activeQWallStart !== "undefined") activeQWallStart = 0;
   if (!sub || !attempt || attempt.submittedAt || attempt._submitting) return;
+  if ((sub.status && !["live","completed"].includes(sub.status)) || sub.archived || isSubjectTimeLocked(sub) ||
+      !Number.isFinite(attempt.startedAt) || attempt.startedAt > cbtNowMs() || attempt.startedAt < (sub.startTimeMs || 0)) {
+    showToast("Exam status or clock mismatch. Reconnect and reload.", "warn");
+    return;
+  }
   attempt._submitting = true;
 
   const sets = getEligibleSetsForUser(subId, currentUser.id);
+  if (!sets.length || !cbtCheckPaper(sub,sets)) {
+    attempt._submitting = false;
+    showToast("Question identity conflict. Answers retained. Reload or contact admin.", "warn");
+    return;
+  }
   let totalQ = 0, attempted = 0, correct = 0, wrong = 0;
   const byAuthor = [];
 
@@ -517,24 +537,15 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     byAuthor
   };
 
+  let persisted = false;
   setLoading(true, isAuto ? "Time up! Auto-submitting exam..." : "Submitting exam to cloud...");
   try {
     const key = `${subId}_${currentUser.id}`;
-    const cleanAttempt = { ...attempt };
-    delete cleanAttempt._submitting;
-    delete cleanAttempt._monoStart;
-    delete cleanAttempt._baseElapsed;
-    delete cleanAttempt._maxElapsed;
-
-    const batch = fs.batch();
-    batch.set(fs.collection("attempts").doc(key), cleanAttempt);
-    batch.set(fs.collection("attemptStatus").doc(key), {
-      subjectId: subId,
-      userId: currentUser.id,
-      submitted: true,
-      submittedAt: attempt.submittedAt
-    });
-    await batch.commit();
+    attempt.subjectId = subId;
+    attempt.userId = owner.uid;
+    await cbtWriteAttempt(key,attempt,true);
+    persisted = true;
+    if (!cbtValid(owner)) return;
 
     db.attemptStatuses[key] = { subjectId: subId, userId: currentUser.id, submitted: true };
     try {
@@ -549,61 +560,27 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     showToast(isAuto ? "Time up! Exam auto-submitted." : "Exam submitted successfully!", "success");
     await jumpToMyResult(subId);
   } catch (err) {
+    if (!cbtValid(owner)) return;
     console.error(err);
+    if (persisted) {
+      showToast("Submission saved. Open History to retry loading the result.", "warn");
+      return;
+    }
     attempt.submittedAt = null;
     attempt.result = null;
     attempt._submitting = false;
-    showToast("Submission failed! Check your internet and try again.", "warn");
+    showToast(attempt._remoteConflict || "Submission failed! Check your internet and try again.", "warn");
     if (typeof examSubjectId !== "undefined" && examSubjectId === subId && sub && typeof getRemainingSeconds === "function" && getRemainingSeconds(sub, attempt) > 0) {
       if (typeof startExamTimerLoop === "function") startExamTimerLoop(sub);
       if (typeof renderExamScreen === "function") renderExamScreen();
     }
   } finally {
-    setLoading(false);
+    if (cbtValid(owner)) setLoading(false);
   }
 };
 window.finalizeSubjectExam.__cbtShieldWrapped = true;
 
-window.deleteSubject = async function (subId) {
-  if (!confirm("Permanently delete this test and all its questions?")) return;
-
-  setLoading(true, "Deleting test...");
-  try {
-    const refsToDelete = [];
-    db.users.forEach((u) => {
-      const k = `${subId}_${u.id}`;
-      refsToDelete.push(fs.collection("setStatus").doc(k));
-      refsToDelete.push(fs.collection("sets").doc(k));
-      refsToDelete.push(fs.collection("attemptStatus").doc(k));
-      refsToDelete.push(fs.collection("attempts").doc(k));
-    });
-    refsToDelete.push(fs.collection("subjects").doc(subId));
-
-    // Firestore hard limit = 500 writes/batch -> commit safely in chunks of 400
-    for (let i = 0; i < refsToDelete.length; i += 400) {
-      const batch = fs.batch();
-      refsToDelete.slice(i, i + 400).forEach((ref) => batch.delete(ref));
-      await batch.commit();
-    }
-
-    db.subjects = db.subjects.filter((s) => s.id !== subId);
-    db.users.forEach((u) => {
-      const k = `${subId}_${u.id}`;
-      delete db.setStatuses[k];
-      delete db.sets[k];
-      delete db.attemptStatuses[k];
-      delete db.attempts[k];
-    });
-    saveCoreCache();
-    showToast("Test deleted");
-    switchTab(activeTab);
-  } catch (err) {
-    console.error(err);
-    showToast("Delete failed.", "warn");
-  } finally {
-    setLoading(false);
-  }
-};
+// Use the reversible draft archive in app.js.
 
 /* =========================================================
    5. PAID API MODE TOGGLE + 1-CLICK LIVE MODEL DIAGNOSTIC
@@ -626,7 +603,7 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
   const rawKey = typeof getSharedAiKeyRaw === "function" ? await getSharedAiKeyRaw() : "";
   const apiKeys = typeof parseAiKeysList === "function" ? parseAiKeysList(rawKey) : [];
   if (!apiKeys.length) {
-    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Please save at least 1 Gemini API key first!</div>`;
+    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Direct AI is paused.</div>`;
     return;
   }
 

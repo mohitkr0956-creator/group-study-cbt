@@ -909,7 +909,7 @@ function cbtCleanAllModesForRestore(keepExamChrome = false) {
   if (typeof pyqReviewId !== "undefined") pyqReviewId = null;
   if (typeof pyqReadState !== "undefined") pyqReadState = null;
   if (typeof pyqStudio !== "undefined") pyqStudio = null;
-  if (typeof pyqAuditState !== "undefined") pyqAuditState = null;
+  if (typeof pyqAuditState !== "undefined" && pyqAuditState) { cbtSavePyqAuditSessionSnap(); pyqAuditState = null; }
   if (typeof pyqWrongRetryActiveSnap !== "undefined") pyqWrongRetryActiveSnap = null;
   if (!keepExamChrome) setExamChrome(false);
   cbtHideOverlaysSilent();
@@ -924,9 +924,29 @@ function cbtSetNavActiveTab(tab) {
 }
 window.cbtSetNavActiveTab = cbtSetNavActiveTab;
 
+let cbtRestoreGeneration = 0;
 function cbtRestoreRouteFast(route, opts = {}) {
-  if (!route || !currentUser) return Promise.resolve();
+  if (!route || !currentUser || (route.uid && route.uid !== currentUser.id)) return Promise.resolve(false);
   const forceFresh = Boolean(opts && opts.forceFresh);
+  const owner = cbtSession(), generation = ++cbtRestoreGeneration;
+  const active = () => cbtValid(owner) && generation === cbtRestoreGeneration;
+  const failed = () => {
+    if (!active()) return false;
+    setLoading(false);
+    setExamChrome(false);
+    showToast("Page could not load. Retry when connected.", "warn");
+    const view = document.getElementById("main-view");
+    const retry = document.createElement("button");
+    retry.className = "btn btn-primary";
+    retry.textContent = "Retry loading this page";
+    retry.onclick = () => {
+      if (active() && view.contains(retry)) cbtRestoreRouteFast(route,{forceFresh:true});
+    };
+    view.textContent = "Page unavailable. ";
+    view.appendChild(retry);
+    try { sessionStorage.setItem("cbt_route_v2",JSON.stringify({...route,uid:owner.uid})); } catch (_) {}
+    return false;
+  };
   const targetScrollY = route.scrollY || 0;
   cbtIsRestoring = true;
   let asyncPromise = null;
@@ -1212,7 +1232,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
           if (forceFresh || !db.subjects.some((s) => s.id === route.subId)) {
             await loadCoreData();
           }
-          const sub = db.subjects.find((s) => s.id === route.subId && s.status === "draft");
+          const sub = db.subjects.find((s) => s.id === route.subId && s.status === "draft" && !s.archived);
           if (!sub) { renderCreateTab(); return; }
           builderSubjectId = route.subId;
           editingQuestionId = null;
@@ -1458,13 +1478,14 @@ function cbtRestoreRouteFast(route, opts = {}) {
     if (asyncPromise && typeof asyncPromise.then === "function") {
       return asyncPromise
         .then(() => {
+          if (!active()) return false;
           if (!cbtIsFullScreenRoute(route)) {
             cbtRestoreScroll(targetScrollY);
           }
         })
-        .catch(() => {})
+        .catch(failed)
         .finally(() => {
-          cbtIsRestoring = false;
+          if (generation === cbtRestoreGeneration) cbtIsRestoring = false;
         });
     } else {
       if (!cbtIsFullScreenRoute(route)) {
@@ -1475,8 +1496,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
     }
   } catch (err) {
     cbtIsRestoring = false;
-    console.error("Route restore error:", err);
-    return Promise.resolve();
+    return Promise.resolve(failed());
   }
 }
 
@@ -1604,9 +1624,8 @@ function cbtBindAllNavWrappers() {
       const res = cbtOrigCloseModal.apply(this, args);
       cbtSyncBodyModalLock();
       if (cbtShieldActiveModalSnap) {
-        const snapToDrop = cbtShieldActiveModalSnap;
+        // Closing the recovery dialog is not an explicit discard.
         cbtShieldActiveModalSnap = null;
-        cbtDiscardShieldSnap(snapToDrop, true);
       }
       if (cbtExamBackConfirmOpen) {
         cbtResumeExamFromBackConfirm();
@@ -1806,9 +1825,8 @@ function initRealBackHistoryRouter() {
         return;
       }
       if (cbtShieldActiveModalSnap) {
-        const snapToDrop = cbtShieldActiveModalSnap;
+        // Closing the recovery dialog is not an explicit discard.
         cbtShieldActiveModalSnap = null;
-        cbtDiscardShieldSnap(snapToDrop, true);
       }
       if (cbtOrigCloseModal) cbtOrigCloseModal();
       cbtSyncBodyModalLock();
@@ -2101,18 +2119,20 @@ function startRealtimeCoreSync() {
   if (!fs || !currentUser) return;
   if (cbtLiveUid === currentUser.id && cbtLiveUnsubs.length) return;
   stopRealtimeCoreSync();
+  const listenerOwner = cbtSession();
   cbtLiveUid = currentUser.id;
 
   // 1. MEMBERS (Add / Rename / Remove friends auto-syncs on everyone's phone!)
   const unsubMem = fs.collection("members").orderBy("createdAt", "asc").onSnapshot(
     (snap) => {
+      if (!cbtValid(listenerOwner)) return;
       if (!currentUser) return;
+      if (snap.metadata?.fromCache) return;
       const prevSig = getCoreSig();
-      db.users = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      db.users = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       const freshMe = db.users.find((u) => u.id === currentUser.id);
       if (!freshMe) {
-        const outBtn = document.getElementById("btn-logout");
-        if (outBtn) outBtn.click();
+        if (!snap.metadata?.fromCache) cbtLogout();
         return;
       }
       currentUser = freshMe;
@@ -2125,15 +2145,16 @@ function startRealtimeCoreSync() {
         scheduleRealtimeViewRefresh();
       }
     },
-    (err) => console.warn("Live members sync:", err)
+    (err) => { if (cbtValid(listenerOwner) && err.code === "permission-denied") cbtLogout(); }
   );
 
   // 2. SUBJECTS (Group & Admin Direct Tests: Created / Live / Completed / Deleted / Answer Key Fixed)
   const unsubSub = fs.collection("subjects").orderBy("createdAt", "asc").onSnapshot(
     (snap) => {
+      if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
       const prevMap = new Map(db.subjects.map((s) => [s.id, s]));
-      db.subjects = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      db.subjects = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
 
       if (cbtLiveReady) {
         const newlyLive = db.subjects.find((s) => {
@@ -2175,6 +2196,7 @@ function startRealtimeCoreSync() {
   // 3. SET STATUS (Every Friend's Draft Question Count & Final Ready Lock!)
   const unsubSetSt = fs.collection("setStatus").onSnapshot(
     (snap) => {
+      if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
       const prevMap = db.setStatuses || {};
       const nextMap = {};
@@ -2204,6 +2226,7 @@ function startRealtimeCoreSync() {
   // 4. ATTEMPT STATUS (Every Friend's Exam Submission -> Live Counts + Live Ranking!)
   const unsubAttSt = fs.collection("attemptStatus").onSnapshot(
     (snap) => {
+      if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
       const nextMap = {};
       snap.forEach((d) => { nextMap[d.id] = d.data(); });
@@ -2219,8 +2242,9 @@ function startRealtimeCoreSync() {
   // 5. PYQ META (Admin Chapter PYQs & Full Mocks: Upload / Edit / AI Audit / Delete auto-syncs to all friends!)
   const unsubPyqMeta = fs.collection("pyqMeta").orderBy("createdAt", "asc").onSnapshot(
     (snap) => {
+      if (!cbtValid(listenerOwner)) return;
       if (!currentUser || typeof pyqIndexCache === "undefined") return;
-      const nextMetas = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const nextMetas = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
       const prevMetas = Array.isArray(pyqIndexCache.metas) ? pyqIndexCache.metas : [];
       const prevSig = cbtGetPyqMetasSig(prevMetas);
       const nextSig = cbtGetPyqMetasSig(nextMetas);
@@ -2272,7 +2296,9 @@ function startRealtimeCoreSync() {
 if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtLiveWrapped) {
   const origEnter = window.enterAppScreen;
   const wrappedEnter = async function (...args) {
+    const entryOwner = cbtSession();
     const res = await origEnter.apply(this, args);
+    if (!cbtValid(entryOwner)) return;
     startRealtimeCoreSync();
     return res;
   };
@@ -2465,12 +2491,12 @@ function cbtDiscardShieldSnap(snap, showNotice = true) {
 function cbtReadExamShield(kind) {
   if (!currentUser || !CBT_SHIELD_KEYS[kind]) return null;
   try {
-    const raw = localStorage.getItem(CBT_SHIELD_KEYS[kind]);
+    const raw = cbtOwnerRead(localStorage, CBT_SHIELD_KEYS[kind]);
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || obj.uid !== currentUser.id) return null;
     if (obj.savedAt && Date.now() - obj.savedAt > CBT_SHIELD_MAX_AGE_MS) {
-      localStorage.removeItem(CBT_SHIELD_KEYS[kind]);
+      localStorage.removeItem(cbtOwnerKey(CBT_SHIELD_KEYS[kind]));
       return null;
     }
     return obj;
@@ -2527,9 +2553,9 @@ function cbtClearExamShield(kind) {
   cbtClearActiveExamPack(kind || null);
   try {
     if (kind && CBT_SHIELD_KEYS[kind]) {
-      localStorage.removeItem(CBT_SHIELD_KEYS[kind]);
+      localStorage.removeItem(cbtOwnerKey(CBT_SHIELD_KEYS[kind]));
     } else {
-      Object.values(CBT_SHIELD_KEYS).forEach((k) => localStorage.removeItem(k));
+      Object.values(CBT_SHIELD_KEYS).forEach((k) => localStorage.removeItem(cbtOwnerKey(k)));
     }
   } catch (_) {}
 }
@@ -2549,7 +2575,7 @@ function cbtSaveExamShieldNow(flushCloud = false) {
           ? pyqRun.sections[0].questions.map((q) => q.id)
           : [];
       localStorage.setItem(
-        CBT_SHIELD_KEYS.pyq,
+        cbtOwnerKey(CBT_SHIELD_KEYS.pyq),
         JSON.stringify({
           kind: "pyq",
           uid: currentUser.id,
@@ -2580,7 +2606,7 @@ function cbtSaveExamShieldNow(flushCloud = false) {
       const answeredCount = Object.keys(pqRun.answers || {}).length;
       const maxElapsedSec = cbtGetTrueElapsedSec(`pq_${pqActiveQuiz.id}`, pqRun);
       localStorage.setItem(
-        CBT_SHIELD_KEYS.pq,
+        cbtOwnerKey(CBT_SHIELD_KEYS.pq),
         JSON.stringify({
           kind: "pq",
           uid: currentUser.id,
@@ -2610,7 +2636,7 @@ function cbtSaveExamShieldNow(flushCloud = false) {
         const c = typeof getExamCounts === "function" ? getExamCounts(sub.id, currentUser.id) : { total: 0, answered: Object.keys(att.answers || {}).length };
         const maxElapsedSec = cbtGetTrueElapsedSec(`live_${sub.id}`, att);
         localStorage.setItem(
-          CBT_SHIELD_KEYS.live,
+          cbtOwnerKey(CBT_SHIELD_KEYS.live),
           JSON.stringify({
             kind: "live",
             uid: currentUser.id,
@@ -2625,6 +2651,7 @@ function cbtSaveExamShieldNow(flushCloud = false) {
             visited: att.visited || {},
             marked: att.marked || {},
             qTimes: att.qTimes || {},
+            revision: att.revision || 0, editedAt: att.updatedAt || 0,
             startedAt: att.startedAt,
             maxElapsedSec,
             durationMin: sub.timeMin || 30,
@@ -2635,12 +2662,9 @@ function cbtSaveExamShieldNow(flushCloud = false) {
         cbtSyncLiveActivePack(sub.id);
         if (flushCloud && typeof fs !== "undefined" && fs) {
           const key = `${sub.id}_${currentUser.id}`;
-          const cleanAtt = { ...att, updatedAt: Date.now() };
-          delete cleanAtt._submitting;
-          delete cleanAtt._monoStart;
-          delete cleanAtt._baseElapsed;
-          delete cleanAtt._maxElapsed;
-          fs.collection("attempts").doc(key).set(cleanAtt).catch(() => {});
+          cbtWriteAttempt(key,att).catch(() => {
+            if (db.attempts[key] === att) showToast("Backup retained. Attempt sync pending.", "warn");
+          });
         }
       }
     }
@@ -2926,11 +2950,11 @@ function cbtBindExamShieldWrappers() {
 
   if (typeof window.startOrResumeExam === "function" && !window.startOrResumeExam.__cbtShieldWrapped) {
     const origStartLive = window.startOrResumeExam;
-    const wrappedStartLive = async function (subId, restoreAuthorId = null, restoreQIndex = 0) {
+    const wrappedStartLive = async function (subId, restoreAuthorId = null, restoreQIndex = null) {
       const snap = cbtReadExamShield("live");
       const matched = snap && snap.subId === subId ? snap : null;
       const aId = restoreAuthorId || (matched && matched.authorId) || null;
-      const qIdx = restoreQIndex || (matched && matched.qIndex) || 0;
+      const qIdx = restoreQIndex ?? matched?.qIndex ?? 0;
 
       // Agar local backup me zyada answers the aur exam already expired hai to merge karke auto-submit karo!
       if (matched) {
@@ -2939,16 +2963,7 @@ function cbtBindExamShieldWrappers() {
           await fetchLiveExamData(subId);
           const att = getAttempt(subId, currentUser.id);
           if (att && !att.submittedAt) {
-            const localTs = Number(matched.savedAt) || 0;
-            const cloudTs = Number(att.updatedAt) || 0;
-            if (localTs > cloudTs) {
-              att.answers = { ...(matched.answers || {}) };
-              att.marked = { ...(matched.marked || {}) };
-              att.updatedAt = localTs;
-            } else {
-              Object.entries(matched.answers || {}).forEach(([k, v]) => { if (!att.answers[k] && v) att.answers[k] = v; });
-              Object.entries(matched.marked || {}).forEach(([k, v]) => { if (v && !att.marked[k]) att.marked[k] = true; });
-            }
+            cbtApplyLiveBackup(att,matched);
             Object.entries(matched.visited || {}).forEach(([k, v]) => { if (v) att.visited[k] = true; });
             if (!att.qTimes) att.qTimes = {};
             Object.entries(matched.qTimes || {}).forEach(([k, v]) => { if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v; });
@@ -2968,28 +2983,7 @@ function cbtBindExamShieldWrappers() {
           const att = getAttempt(subId, currentUser.id);
           if (att && !att.submittedAt) {
             cbtAnchorExamClock(`live_${subId}`, att, matched.maxElapsedSec || 0);
-            const localTs = Number(matched.savedAt) || 0;
-            const cloudTs = Number(att.updatedAt) || 0;
-            let mergedNew = false;
-
-            if (localTs > cloudTs) {
-              const nextAns = { ...(matched.answers || {}) };
-              const nextMrk = { ...(matched.marked || {}) };
-              if (JSON.stringify(att.answers || {}) !== JSON.stringify(nextAns) || JSON.stringify(att.marked || {}) !== JSON.stringify(nextMrk)) {
-                att.answers = nextAns;
-                att.marked = nextMrk;
-                att.updatedAt = localTs;
-                mergedNew = true;
-              }
-            } else {
-              Object.entries(matched.answers || {}).forEach(([k, v]) => {
-                if (!att.answers[k] && v) { att.answers[k] = v; mergedNew = true; }
-              });
-              Object.entries(matched.marked || {}).forEach(([k, v]) => {
-                if (v && !att.marked[k]) { att.marked[k] = true; mergedNew = true; }
-              });
-            }
-
+            const mergedNew = cbtApplyLiveBackup(att,matched);
             Object.entries(matched.visited || {}).forEach(([k, v]) => {
               if (v) att.visited[k] = true;
             });
@@ -2997,7 +2991,7 @@ function cbtBindExamShieldWrappers() {
             Object.entries(matched.qTimes || {}).forEach(([k, v]) => {
               if ((v || 0) > (att.qTimes[k] || 0)) att.qTimes[k] = v;
             });
-            if (matched.authorIndices && typeof matched.authorIndices === "object") {
+            if (restoreQIndex == null && matched.authorIndices && typeof matched.authorIndices === "object") {
               examAuthorIndices = { ...examAuthorIndices, ...matched.authorIndices };
             }
             const wantSummary = matched.screenMode === "summary" && examScreenMode !== "summary";
@@ -3005,7 +2999,7 @@ function cbtBindExamShieldWrappers() {
             if (mergedNew) {
               scheduleAttemptCloudSave(subId);
               renderExamScreen();
-              showToast("⚡ Synced all answers from local backup!", "success");
+              showToast("Newer local answers restored. Sync pending.");
             } else if (wantSummary) {
               renderExamScreen();
             }
@@ -3040,9 +3034,11 @@ function cbtBindExamShieldWrappers() {
   if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtShieldWrapped) {
     const origEnter = window.enterAppScreen;
     const wrappedEnter = async function (...args) {
+      const entryOwner = cbtSession();
       const res = await origEnter.apply(this, args);
+      if (!cbtValid(entryOwner)) return;
       cbtBindExamShieldWrappers();
-      setTimeout(cbtCheckPendingExamShield, 350);
+      setTimeout(() => { if (cbtValid(entryOwner)) cbtCheckPendingExamShield(); }, 350);
       return res;
     };
     wrappedEnter.__cbtLiveWrapped = origEnter.__cbtLiveWrapped;
@@ -3149,7 +3145,6 @@ let cbtCloudSync = {
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
-    personalAiKey: "",
     paidAiMode: false
   }
 };
@@ -3161,7 +3156,6 @@ function cbtCloudSyncDefaultData() {
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
-    personalAiKey: "",
     paidAiMode: false
   };
 }
@@ -3169,11 +3163,18 @@ function cbtCloudSyncDefaultData() {
 function cbtCloudSyncGet() {
   if (!currentUser) return cbtCloudSyncDefaultData();
   if (cbtCloudSync.uid !== currentUser.id) {
+    cbtCloudSyncReset();
     cbtCloudSync.uid = currentUser.id;
-    cbtCloudSync.loaded = false;
-    cbtCloudSync.dirty = false;
-    cbtCloudSync.pendingPatch = null;
-    cbtCloudSync.data = cbtCloudSyncDefaultData();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("cbt_pending_v16:" + currentUser.id) || "null");
+      const patch = cbtSafePatch(saved?.patch);
+      if (Object.keys(patch).length) {
+        cbtCloudSync.pendingPatch = patch;
+        cbtCloudSync.mergeMaps = !!saved.merge;
+        Object.assign(cbtCloudSync.data, cbtSafePatch(patch));
+        cbtCloudSync.dirty = true;
+      }
+    } catch (_) {}
   }
   return cbtCloudSync.data;
 }
@@ -3220,7 +3221,6 @@ function cbtCloudSyncTrimData(d) {
   }
 
   d.theme = d.theme === "dark" ? "dark" : "light";
-  d.personalAiKey = typeof d.personalAiKey === "string" ? d.personalAiKey : "";
   d.paidAiMode = Boolean(d.paidAiMode);
   return d;
 }
@@ -3285,15 +3285,8 @@ function cbtCloudSyncMergeLegacyLocal(uidVal, cloudObj) {
     legacyKeysToClean.push("cbt_pref_font_scale_v1");
   } catch (_) {}
 
-  // 4. Legacy Personal AI key & Paid mode
+  // Only migrate the non-secret mode flag.
   try {
-    const rawKey = (localStorage.getItem("cbt_gemini_key") || "").trim();
-    if (rawKey && !cloudObj.personalAiKey) {
-      cloudObj.personalAiKey = rawKey;
-      migrated = true;
-    }
-    if (rawKey) legacyKeysToClean.push("cbt_gemini_key");
-
     const rawPaid = localStorage.getItem("cbt_ai_paid_mode_v1");
     if (rawPaid === "1" && !cloudObj.paidAiMode) {
       cloudObj.paidAiMode = true;
@@ -3352,175 +3345,148 @@ function cbtCloudSyncApplyAfterLoad() {
   }
 }
 
+// Only these study preferences can enter the outbox. Acknowledgements are
+// serialized, with a distinct version for edits made during an outstanding set.
+const cbtSyncFields = ["leitner", "stars", "daily", "blitz", "theme", "paidAiMode"];
+function cbtSafePatch(p) {
+  const out = {};
+  for (const key of cbtSyncFields) {
+    if (p?.[key] !== undefined) out[key] = JSON.parse(JSON.stringify(p[key]));
+  }
+  return out;
+}
+function cbtRememberPending(state) {
+  try {
+    const key = "cbt_pending_v16:" + state.uid;
+    if (!state.dirty) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify({ patch: state.pendingPatch, merge: state.mergeMaps }));
+  } catch (_) {
+    showToast("Local backup unavailable. Keep this tab open until sync finishes.", "warn");
+  }
+}
+function cbtSyncActive(state, owner) {
+  return cbtCloudSync === state && cbtValid(owner) && state.uid === owner.uid;
+}
 async function cbtCloudSyncLoad(force = false) {
   if (!currentUser || !fs) return cbtCloudSyncDefaultData();
-  const uidVal = currentUser.id;
-
-  if (!force && cbtCloudSync.uid === uidVal && cbtCloudSync.loaded) {
-    return cbtCloudSync.data;
+  cbtCloudSyncGet();
+  const state = cbtCloudSync, owner = cbtSession();
+  if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
+  if (state.loadingPromise) return state.loadingPromise;
+  if (state.loaded && (state.dirty || state.writing)) {
+    await cbtCloudSyncFlushNow();
+    return cbtSyncActive(state, owner) ? state.data : cbtCloudSyncDefaultData();
   }
-  if (cbtCloudSync.loadingPromise && cbtCloudSync.uid === uidVal && !force) {
-    return cbtCloudSync.loadingPromise;
-  }
-
-  cbtCloudSync.uid = uidVal;
-  cbtCloudSync.loadingPromise = (async () => {
+  if (state.loaded && !force) return state.data;
+  const job = (async () => {
     try {
-      const ref = fs.collection("personal").doc(uidVal).collection("sync").doc("state");
-      const snap = await ref.get();
-      const base = cbtCloudSyncDefaultData();
-      let hasCloudTheme = false;
-
-      if (snap.exists) {
-        const raw = snap.data() || {};
-        if (raw.leitner && typeof raw.leitner === "object") base.leitner = { ...raw.leitner };
-        if (raw.stars && typeof raw.stars === "object") base.stars = { ...raw.stars };
-        if (raw.daily && typeof raw.daily === "object") base.daily = { ...raw.daily };
-        if (raw.blitz && typeof raw.blitz === "object") {
-          base.blitz = {
-            sessionNo: Number(raw.blitz.sessionNo) || 0,
-            history: raw.blitz.history && typeof raw.blitz.history === "object" ? { ...raw.blitz.history } : {},
-            chapCounts: raw.blitz.chapCounts && typeof raw.blitz.chapCounts === "object" ? { ...raw.blitz.chapCounts } : {}
-          };
-        }
-        if (raw.theme === "dark" || raw.theme === "light") {
-          base.theme = raw.theme;
-          hasCloudTheme = true;
-        }
-        if (typeof raw.personalAiKey === "string") base.personalAiKey = raw.personalAiKey;
-        if (typeof raw.paidAiMode === "boolean") base.paidAiMode = raw.paidAiMode;
-      }
-
-      base._hasCloudTheme = hasCloudTheme;
-      const { migrated, legacyKeysToClean } = cbtCloudSyncMergeLegacyLocal(uidVal, base);
+      const snap = await fs.collection("personal").doc(owner.uid).collection("sync").doc("state").get({ source: "server" });
+      if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
+      const raw = snap.exists ? cbtSafePatch(snap.data()) : {};
+      const base = Object.assign(cbtCloudSyncDefaultData(), raw);
+      base._hasCloudTheme = !!raw.theme;
+      const { migrated, legacyKeysToClean } = cbtCloudSyncMergeLegacyLocal(owner.uid, base);
       delete base._hasCloudTheme;
-
-      let clean = cbtCloudSyncTrimData(base);
-      let hadPending = false;
-      if (cbtCloudSync.pendingPatch && typeof cbtCloudSync.pendingPatch === "object") {
-        const pp = cbtCloudSync.pendingPatch;
-        cbtCloudSync.pendingPatch = null;
-        if (pp.leitner) clean.leitner = { ...clean.leitner, ...pp.leitner };
-        if (pp.stars) clean.stars = { ...clean.stars, ...pp.stars };
-        if (pp.daily) clean.daily = { ...clean.daily, ...pp.daily };
-        if (pp.blitz) clean.blitz = pp.blitz;
-        if (pp.theme !== undefined) clean.theme = pp.theme;
-        if (pp.personalAiKey !== undefined) clean.personalAiKey = pp.personalAiKey;
-        if (pp.paidAiMode !== undefined) clean.paidAiMode = pp.paidAiMode;
-        clean = cbtCloudSyncTrimData(clean);
-        hadPending = true;
+      const patch = state.pendingPatch || {};
+      for (const k of Object.keys(patch)) {
+        base[k] = state.mergeMaps && ["leitner","stars","daily"].includes(k)
+          ? { ...base[k], ...patch[k] } : patch[k];
       }
-
-      cbtCloudSync.data = clean;
-      cbtCloudSync.loaded = true;
-
-      if (migrated || hadPending) {
-        cbtCloudSync.dirty = false;
-        await ref.set({ ...clean, updatedAt: Date.now() }, { merge: true });
-        legacyKeysToClean.forEach((k) => {
-          try { localStorage.removeItem(k); } catch (_) {}
-        });
-      } else if (legacyKeysToClean.length) {
-        legacyKeysToClean.forEach((k) => {
-          try { localStorage.removeItem(k); } catch (_) {}
-        });
+      state.data = cbtCloudSyncTrimData(base);
+      state.loaded = true;
+      state.mergeMaps = false;
+      if (migrated || state.dirty) {
+        state.pendingPatch = cbtSafePatch(migrated ? state.data :
+          Object.fromEntries(Object.keys(patch).map(k => [k,state.data[k]])));
+        state.legacy = legacyKeysToClean;
+        state.dirty = true;
+        ++state.version;
+        cbtRememberPending(state);
+        await cbtCloudSyncFlushNow();
       }
-
+      if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
       cbtCloudSyncApplyAfterLoad();
-      return cbtCloudSync.data;
-    } catch (err) {
-      console.warn("Cloud sync load warning:", err);
-      return cbtCloudSync.data;
-    } finally {
-      cbtCloudSync.loadingPromise = null;
+      return state.data;
+    } catch (_) {
+      if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
+      showToast("Preferences unavailable. Pending edits retained.", "warn");
+      return state.data;
     }
   })();
-
-  return cbtCloudSync.loadingPromise;
-}
-
-async function cbtCloudSyncFlushNow() {
-  if (cbtCloudSync.saveTimer) {
-    clearTimeout(cbtCloudSync.saveTimer);
-    cbtCloudSync.saveTimer = null;
-  }
-  // P1-7 Fix: NEVER flush default empty object to Firestore before initial cloud load finishes!
-  if (!currentUser || !fs || !cbtCloudSync.dirty || !cbtCloudSync.loaded) return;
-  const uidVal = currentUser.id;
-  if (cbtCloudSync.uid !== uidVal) return;
-
-  const payload = cbtCloudSyncTrimData(cbtCloudSync.data);
-  cbtCloudSync.dirty = false;
-  try {
-    await fs
-      .collection("personal")
-      .doc(uidVal)
-      .collection("sync")
-      .doc("state")
-      .set({ ...payload, updatedAt: Date.now() }, { merge: true });
-  } catch (err) {
-    cbtCloudSync.dirty = true;
-    console.warn("Cloud sync save warning:", err);
-  }
-}
-
-function cbtCloudSyncSave(partial, immediate = false) {
-  if (!currentUser) return;
-  const cur = cbtCloudSyncGet();
-  if (partial && typeof partial === "object") {
-    if (partial.leitner !== undefined) cur.leitner = partial.leitner;
-    if (partial.stars !== undefined) cur.stars = partial.stars;
-    if (partial.daily !== undefined) cur.daily = partial.daily;
-    if (partial.blitz !== undefined) cur.blitz = partial.blitz;
-    if (partial.theme !== undefined) cur.theme = partial.theme === "dark" ? "dark" : "light";
-    if (partial.personalAiKey !== undefined) cur.personalAiKey = String(partial.personalAiKey || "");
-    if (partial.paidAiMode !== undefined) cur.paidAiMode = Boolean(partial.paidAiMode);
-  }
-  cbtCloudSync.data = cbtCloudSyncTrimData(cur);
-
-  // P1-7 Fix: Queue ONLY changed fields if cloud sync hasn't finished initial load yet!
-  if (!cbtCloudSync.loaded) {
-    if (!cbtCloudSync.pendingPatch) cbtCloudSync.pendingPatch = {};
-    const pp = cbtCloudSync.pendingPatch;
-    if (partial && typeof partial === "object") {
-      if (partial.leitner !== undefined) pp.leitner = { ...(pp.leitner || {}), ...partial.leitner };
-      if (partial.stars !== undefined) pp.stars = { ...(pp.stars || {}), ...partial.stars };
-      if (partial.daily !== undefined) pp.daily = { ...(pp.daily || {}), ...partial.daily };
-      if (partial.blitz !== undefined) pp.blitz = partial.blitz;
-      if (partial.theme !== undefined) pp.theme = partial.theme === "dark" ? "dark" : "light";
-      if (partial.personalAiKey !== undefined) pp.personalAiKey = String(partial.personalAiKey || "");
-      if (partial.paidAiMode !== undefined) pp.paidAiMode = Boolean(partial.paidAiMode);
+  state.loadingPromise = job;
+  try { return await job; }
+  finally {
+    if (cbtSyncActive(state, owner) && state.loadingPromise === job) {
+      state.loadingPromise = null;
+      if (state.loaded && state.dirty && state.retryAfterLoad) cbtCloudSyncFlushNow();
+      state.retryAfterLoad = false;
     }
-    cbtCloudSync.dirty = true;
-    cbtCloudSyncLoad(false).catch(() => {});
-    return;
-  }
-
-  cbtCloudSync.dirty = true;
-
-  if (immediate) {
-    cbtCloudSyncFlushNow();
-  } else {
-    if (cbtCloudSync.saveTimer) clearTimeout(cbtCloudSync.saveTimer);
-    cbtCloudSync.saveTimer = setTimeout(() => {
-      cbtCloudSync.saveTimer = null;
-      cbtCloudSyncFlushNow();
-    }, 1200);
   }
 }
-
+async function cbtCloudSyncFlushNow() {
+  const state = cbtCloudSync, owner = cbtSession();
+  if (!fs || !cbtSyncActive(state, owner)) return false;
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  if (!state.loaded) {
+    await cbtCloudSyncLoad(false);
+    return cbtSyncActive(state, owner) && !state.dirty;
+  }
+  if (state.writing) return state.writing;
+  if (!state.dirty) return true;
+  const job = (async () => {
+    while (cbtSyncActive(state, owner) && state.dirty) {
+      const version = state.version;
+      const payload = { ...cbtSafePatch(state.pendingPatch), updatedAt: Date.now() };
+      try {
+        await fs.collection("personal").doc(owner.uid).collection("sync").doc("state")
+          .set(payload, { mergeFields: Object.keys(payload) });
+      } catch (_) {
+        if (cbtSyncActive(state, owner)) showToast("Sync pending. Changes retained for retry.", "warn");
+        return false;
+      }
+      if (!cbtSyncActive(state, owner)) return false;
+      if (version !== state.version) continue;
+      state.dirty = false;
+      state.pendingPatch = null;
+      cbtRememberPending(state);
+      for (const k of state.legacy || []) { try { localStorage.removeItem(k); } catch (_) {} }
+      state.legacy = [];
+    }
+    return cbtSyncActive(state, owner);
+  })();
+  state.writing = job;
+  try { return await job; }
+  finally { if (cbtSyncActive(state, owner) && state.writing === job) state.writing = null; }
+}
+function cbtCloudSyncSave(partial, immediate = false) {
+  if (!cbtValid(cbtSession())) return false;
+  const data = cbtCloudSyncGet(), state = cbtCloudSync;
+  const patch = cbtSafePatch(partial);
+  if (!Object.keys(patch).length) return false;
+  state.data = cbtCloudSyncTrimData(Object.assign(data, patch));
+  state.pendingPatch = { ...state.pendingPatch, ...cbtSafePatch(patch) };
+  state.dirty = true;
+  ++state.version;
+  cbtRememberPending(state);
+  if (!state.loaded) return cbtCloudSyncLoad();
+  if (state.loadingPromise && !state.writing) {
+    state.retryAfterLoad = true;
+    return state.loadingPromise;
+  }
+  if (immediate) return cbtCloudSyncFlushNow();
+  clearTimeout(state.saveTimer);
+  const owner = cbtSession();
+  state.saveTimer = setTimeout(() => {
+    if (cbtSyncActive(state, owner)) cbtCloudSyncFlushNow();
+  }, 1200);
+}
 function cbtCloudSyncReset() {
-  if (cbtCloudSync.saveTimer) {
-    clearTimeout(cbtCloudSync.saveTimer);
-    cbtCloudSync.saveTimer = null;
-  }
-  cbtCloudSync.uid = "";
-  cbtCloudSync.loaded = false;
-  cbtCloudSync.dirty = false;
-  cbtCloudSync.pendingPatch = null;
-  cbtCloudSync.loadingPromise = null;
-  cbtCloudSync.data = cbtCloudSyncDefaultData();
+  clearTimeout(cbtCloudSync.saveTimer);
+  cbtCloudSync = { uid: "", loaded: false, dirty: false, version: 0, mergeMaps: true,
+    data: cbtCloudSyncDefaultData(), pendingPatch: null, loadingPromise: null, writing: null, saveTimer: null };
 }
+
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && cbtCloudSync.dirty) cbtCloudSyncFlushNow();
@@ -3560,31 +3526,26 @@ function cbtToggleQuestionStar(starKey, examMarked = false) {
 let cbtEngineAuthBound = false;
 
 function cbtAttachEngineAuthListeners() {
-  if (cbtEngineAuthBound) return;
-  if (typeof auth === "undefined" || !auth || typeof auth.onAuthStateChanged !== "function") return;
+  if (cbtEngineAuthBound || !auth) return;
   cbtEngineAuthBound = true;
-  auth.onAuthStateChanged((fbUser) => {
-    if (!fbUser) {
-      stopRealtimeCoreSync();
-      cbtShieldPromptShown = false;
-      cbtClearExamShield();
-    }
-  });
+  auth.onAuthStateChanged(cbtAuthChanged);
 }
 
 // Offline -> Online Auto-Sync Recovery (zero UI clutter, zero data loss)
 window.addEventListener("offline", () => {
   if (typeof showToast === "function") {
-    showToast("📡 Offline — your progress is saved locally", "warn");
+    showToast("📡 Offline — keep this tab open until sync completes", "warn");
   }
 });
 
 window.addEventListener("online", () => {
-  if (!currentUser) return;
+  const onlineOwner = cbtSession();
+  if (!cbtValid(onlineOwner)) return;
   if (typeof showToast === "function") {
     showToast("🌐 Back online — syncing saved progress...", "success");
   }
   cbtSyncServerTimeOffset(true).then(() => {
+    if (!cbtValid(onlineOwner)) return;
     if (typeof cbtEnforceActiveExamTimeoutsNow === "function") cbtEnforceActiveExamTimeoutsNow();
   }).catch(() => {});
   if (cbtCloudSync.dirty) {
@@ -3595,7 +3556,7 @@ window.addEventListener("online", () => {
   } else if (typeof loadCoreData === "function") {
     const oldSig = getCoreSig();
     loadCoreData().then(() => {
-      if (currentUser && getCoreSig() !== oldSig) scheduleRealtimeViewRefresh();
+      if (cbtValid(onlineOwner) && getCoreSig() !== oldSig) scheduleRealtimeViewRefresh();
     }).catch(() => {});
   }
 });

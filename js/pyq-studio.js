@@ -11,7 +11,7 @@ function cbtPyqEditDraftKey(editId) {
 }
 
 function cbtEmptyPyqManualDraft() {
-  return { text: "", A: "", B: "", C: "", D: "", correct: "A", examTag: "", explanation: "" };
+  return { text: "", A: "", B: "", C: "", D: "", correct: "", examTag: "", explanation: "" };
 }
 
 function cbtHasPyqManualDraftData(md) {
@@ -54,7 +54,7 @@ function cbtCapturePyqStudioDomInputs() {
       B: g("ps-m-b") ? g("ps-m-b").value : prevM.B,
       C: g("ps-m-c") ? g("ps-m-c").value : prevM.C,
       D: g("ps-m-d") ? g("ps-m-d").value : prevM.D,
-      correct: g("ps-m-ans") ? g("ps-m-ans").value : (prevM.correct || "A"),
+      correct: g("ps-m-ans") ? g("ps-m-ans").value : (prevM.correct || ""),
       examTag: g("ps-m-tag") ? g("ps-m-tag").value : prevM.examTag,
       explanation: g("ps-m-exp") ? g("ps-m-exp").value : prevM.explanation
     };
@@ -85,7 +85,10 @@ function cbtPyqStudioEditSig(st) {
 
 function savePyqStudioDraft(immediate = false) {
   if (!currentUser || !pyqStudio) return;
+  const draftOwner = cbtSession();
+  const draftStudio = pyqStudio;
   const writeNow = () => {
+    if (pyqStudio !== draftStudio || draftOwner.epoch !== cbtEpoch || currentUser?.id !== draftOwner.uid) return;
     if (pyqDraftSaveTimer) {
       clearTimeout(pyqDraftSaveTimer);
       pyqDraftSaveTimer = null;
@@ -105,7 +108,7 @@ function savePyqStudioDraft(immediate = false) {
         return;
       }
       localStorage.setItem(
-        CBT_PYQ_STUDIO_DRAFT_KEY,
+        cbtOwnerKey(CBT_PYQ_STUDIO_DRAFT_KEY),
         JSON.stringify({
           uid: currentUser.id,
           savedAt: Date.now(),
@@ -141,12 +144,12 @@ function loadPyqStudioDraft(editId = null) {
       }
       return objE;
     }
-    const raw = localStorage.getItem(CBT_PYQ_STUDIO_DRAFT_KEY);
+    const raw = cbtOwnerRead(localStorage, CBT_PYQ_STUDIO_DRAFT_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (!obj || obj.uid !== currentUser.id || !obj.studio) return null;
     if (Date.now() - (obj.savedAt || 0) > 12 * 60 * 60 * 1000) {
-      localStorage.removeItem(CBT_PYQ_STUDIO_DRAFT_KEY);
+      localStorage.removeItem(cbtOwnerKey(CBT_PYQ_STUDIO_DRAFT_KEY));
       return null;
     }
     return obj;
@@ -162,7 +165,7 @@ function clearPyqStudioDraft(editId = null) {
       const eKey = cbtPyqEditDraftKey(editId);
       if (eKey) sessionStorage.removeItem(eKey);
     } else {
-      localStorage.removeItem(CBT_PYQ_STUDIO_DRAFT_KEY);
+      localStorage.removeItem(cbtOwnerKey(CBT_PYQ_STUDIO_DRAFT_KEY));
     }
   } catch (_) {}
 }
@@ -234,6 +237,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       pyqStudio = {
         id: meta.id,
         isEdit: true,
+        baseRevision: cbtBankRevisions.get(editId),
         type: meta.type,
         fullPattern: isMixedEdit ? "mixed" : "sectional",
         subject: meta.subject || "Polity",
@@ -514,27 +518,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Add from Bulk Paste</button>`;
   } else if (pyqStudio.inputTab === "ai") {
     const isExt = pyqStudio.aiMode !== "generate";
-    const cachedRawKey = (typeof aiCachedKeyRaw !== "undefined" && aiCachedKeyRaw) || "";
-    const cachedKeyCnt = typeof parseAiKeysList === "function" ? parseAiKeysList(cachedRawKey).length : 0;
-
-    uploaderBody = `
-      <div class="ai-header-bar">
-        <span id="ps-ai-key-pill" class="ai-status-pill ${cachedKeyCnt ? "ai-ready" : "ai-missing"}">
-          ${cachedKeyCnt ? `⚡ 4 Hydrogen Ready (${cachedKeyCnt} ${cachedKeyCnt > 1 ? "Keys" : "Key"})` : "⏳ AI Keys checking..."}
-        </span>
-        <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('ps-ai-key-box').classList.toggle('hidden')">⚙️ API Key</button>
-      </div>
-
-      <div id="ps-ai-key-box" class="ai-key-box hidden">
-        <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Keys (Multi-Key Supported)</div>
-        <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-          Separate 2–3 free keys with <b>commas (,)</b> — automatic key rotation avoids rate-limit delays.
-        </p>
-        <div style="display:flex;gap:6px;">
-          <input type="password" id="ps-ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(cachedRawKey)}" />
-          <button type="button" class="btn btn-sm btn-success" onclick="handlePyqStudioSaveAiKey()">Save</button>
-        </div>
-      </div>
+    uploaderBody = `<div class="chip">Direct AI paused for credential safety. Manual upload remains available.</div>
 
       <div class="ai-mode-grid">
         <button type="button" id="ps-mode-ext" class="ai-mode-btn ${isExt ? "active" : ""}" onclick="setPyqStudioAiMode('extract')">
@@ -621,7 +605,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       </div>`;
   } else {
     const md = pyqStudio.manualDraft || cbtEmptyPyqManualDraft();
-    const mAns = ["A", "B", "C", "D"].includes(md.correct) ? md.correct : "A";
+    const mAns = ["A", "B", "C", "D"].includes(md.correct) ? md.correct : "";
     uploaderBody = `
       <div class="form-group">
         <label>Question Text</label>
@@ -637,6 +621,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
         <div class="form-group">
           <label>Correct Option</label>
           <select id="ps-m-ans" onchange="syncPyqStudioFormFields()">
+            <option value="" disabled ${mAns ? "" : "selected"}>Choose the answer</option>
             <option value="A" ${mAns === "A" ? "selected" : ""}>A</option>
             <option value="B" ${mAns === "B" ? "selected" : ""}>B</option>
             <option value="C" ${mAns === "C" ? "selected" : ""}>C</option>
@@ -669,7 +654,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
   const mismatchPanelHtml = mismatchItems.length
     ? `<div class="card anim-in" style="border:1.5px solid #fda4af;background:#fff5f7;padding:13px;">
          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Double-Verified Issues Found!</strong>
+           <strong style="font-size:14px;color:#be123c;">🚨 ${mismatchItems.length} Suggestions to review</strong>
            <div style="display:flex;gap:6px;flex-wrap:wrap;">
              <button type="button" class="btn btn-sm btn-primary" onclick="reverifyStudioFlaggedOnly()">⚖️ 2nd-Pass Re-Check (${mismatchItems.length})</button>
              ${answerFixableCount > 0 ? `<button type="button" class="btn btn-sm btn-success" onclick="applyAllStudioAiFixes()">✓ Fix ${answerFixableCount} Answers</button>` : ""}
@@ -697,7 +682,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                  const isAi = !isFault && k === mm.aiCorrect;
                  const bg = isAi ? "#ecfdf5" : isOld ? "#ffe4e6" : "#fff";
                  const bd = isAi ? "#6ee7b7" : isOld ? "#fda4af" : "var(--border)";
-                 const tag = isAi ? ` <b style="color:var(--success);">(AI Verified ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
+                 const tag = isAi ? ` <b style="color:var(--success);">(Suggested)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
                  return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(q.options[k])}${tag}</div>`;
                })
                .join("");
@@ -900,7 +885,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             return `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
              <div class="ai-header-bar" style="margin-bottom:8px;">
                <strong style="font-size:13.5px;color:#312e81;">🛡️ 2-Stage Deep AI Audit & Short Lines</strong>
-               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen + Neon</span>
+               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">Direct AI paused</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
                <b>Pass 1 + Pass 2 Strict Judge:</b> Flags suspect questions/options/answers, then runs a <b>2nd-pass deep check only on flagged items</b>${missingExpCount > 0 ? ` + <b>${missingExpCount} missing exam notes</b>.` : "."}
@@ -1004,39 +989,13 @@ function exitPyqUploadStudio() {
 
 function normalizeImportedPyqList(rawItems) {
   const isSectionalFull = pyqStudio.type === "full" && pyqStudio.fullPattern !== "mixed";
-  return rawItems
-    .map((item) => {
-      const text = String(item.text || item.question || item.q || "").trim();
-      const opts = item.options || item.opts || {};
-      const A = String(opts.A || item.A || "").trim();
-      const B = String(opts.B || item.B || "").trim();
-      const C = String(opts.C || item.C || "").trim();
-      const D = String(opts.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || item.ans || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-D]/g, "")
-        .slice(0, 1);
-
-      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
-      const cleanId = item.id ? String(item.id).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48) : "";
-      const obj = {
-        id: cleanId || uid("pq"),
-        text,
-        options: { A, B, C, D },
-        correct
-      };
-      const expRaw = item.explanation || item.trick || item.exp || item.solution || item.sol || item.description || item.desc || item.definition || item.detail || item.details || item.note || "";
-      if (String(expRaw).trim()) obj.explanation = String(expRaw).trim();
-      if (item.examTag) obj.examTag = String(item.examTag).trim();
-      if (isSectionalFull) {
-        const secName = String(item.section || pyqStudio.activeSection || pyqStudio.sections[0]).trim();
-        obj.section = secName;
-        if (!pyqStudio.sections.includes(secName)) pyqStudio.sections.push(secName);
-      }
-      return obj;
-    })
-    .filter(Boolean);
+  return cbtQuestions(rawItems,true).map(q => {
+    if (isSectionalFull) {
+      q.section ||= pyqStudio.activeSection || pyqStudio.sections[0];
+      if (!pyqStudio.sections.includes(q.section)) pyqStudio.sections.push(q.section);
+    }
+    return q;
+  });
 }
 
 function cleanFileNameToTitle(fileName = "") {
@@ -1051,6 +1010,7 @@ function parseMultiChapterJsonPayload(rawText, fallbackTitle = "") {
   const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
   try {
     const parsed = JSON.parse(cleaned);
+    if (parsed?.finishReason && parsed.finishReason !== "STOP" && !confirm("Partial output. Review the recovered questions?")) return {mode:"single",questions:[]};
 
     // Format 1: { "chapters": [ { "title": "...", "questions": [...] }, ... ] }
     if (parsed && Array.isArray(parsed.chapters)) {
@@ -1388,6 +1348,7 @@ function importPyqFromBulkText() {
   if (!raw) return showToast("Please paste questions first!", "warn");
   const parsed = parseBulkText(raw, "");
   if (!parsed.valid.length) return showToast("Invalid format — use options A–D + Ans: X.", "warn");
+  if (parsed.errors.length && !confirm("Some rows were rejected. Review only the valid questions?")) return;
   const normalized = normalizeImportedPyqList(parsed.valid);
   pyqStudio.questions.push(...normalized);
   pyqStudio.bulkPasteDraft = "";
@@ -1433,37 +1394,10 @@ async function renderPyqStudioAiThumbs() {
 }
 
 function hydratePyqStudioAiKeyBadges() {
-  if (typeof getSharedAiKeyRaw !== "function") return;
-  getSharedAiKeyRaw().then((rawKey) => {
-    const keys = parseAiKeysList(rawKey);
-    const cnt = keys.length;
-    const pill = document.getElementById("ps-ai-key-pill");
-    if (pill) {
-      pill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
-      pill.textContent = cnt
-        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
-        : "⚠️ AI Key Not Set";
-    }
-    const keyBox = document.getElementById("ps-ai-key-box");
-    const keyInp = document.getElementById("ps-ai-key-input");
-    if (keyInp && !keyInp.value && rawKey) keyInp.value = rawKey;
-    if (keyBox && !cnt) keyBox.classList.remove("hidden");
-
-    const expPill = document.getElementById("ps-exp-key-pill");
-    if (expPill) {
-      expPill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
-      expPill.textContent = cnt
-        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
-        : "⚠️ Key Missing";
-    }
-  });
+  const pill = document.getElementById("ps-exp-key-pill");
+  if (pill) { pill.className = "ai-status-pill ai-missing"; pill.textContent = "Direct AI paused"; }
 }
-
-async function handlePyqStudioSaveAiKey() {
-  const val = ((document.getElementById("ps-ai-key-input") && document.getElementById("ps-ai-key-input").value) || "").trim();
-  const ok = await saveSharedAiKey(val);
-  if (ok) renderPyqUploadStudio();
-}
+async function handlePyqStudioSaveAiKey() { return saveSharedAiKey(); }
 
 function setPyqStudioAiMode(mode) {
   haptic(8);
@@ -1510,6 +1444,7 @@ function importPyqStudioFromProApp() {
   let list = parseFlexibleJsonPayload(raw);
   if (!list.length && typeof parseBulkText === "function") {
     const bulk = parseBulkText(raw, "");
+    if (bulk.errors.length && !confirm("Review only valid rows?")) return;
     list = normalizeImportedPyqList(bulk.valid);
   }
   if (!list.length) {
@@ -1529,7 +1464,7 @@ async function runPyqStudioAiImport() {
   if (!apiKeys.length) {
     const kb = document.getElementById("ps-ai-key-box");
     if (kb) kb.classList.remove("hidden");
-    return showToast("Please save your Gemini API key first!", "warn");
+    return showToast(CBT_AI_PAUSED, "warn");
   }
   if (!pyqStudioFiles.length) return showToast("Select at least 1 photo or PDF first!", "warn");
 
@@ -1622,7 +1557,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     pyqStudioFiles = [];
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
     haptic(22);
-    showToast(`🚀 ${normalized.length} PYQs Ready via ${lastUsedModel || "Gemini"} (${totalSec}s)!`, "success");
+    showToast(`🚀 ${normalized.length} PYQs for review via ${lastUsedModel || "Gemini"} (${totalSec}s)!`, "success");
     renderPyqUploadStudio();
   } catch (err) {
     console.error(err);
@@ -1651,6 +1586,7 @@ function addPyqManualQuestion() {
     return showToast("Enter the question and all 4 options (A–D)!", "warn");
   }
   const normalized = normalizeImportedPyqList([{ text, options: { A, B, C, D }, correct, examTag, explanation }]);
+  if (!normalized.length) return;
   pyqStudio.questions.push(...normalized);
   pyqStudio.manualDraft = cbtEmptyPyqManualDraft();
   haptic(12);
