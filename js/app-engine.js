@@ -234,12 +234,13 @@ function cbtCancelScroll(){++cbtScrollTask;++cbtInteraction;}
 function cbtTouchMode(ev){
   if(ev.pointerType==="touch" || ev.pointerType==="pen" || ev.type==="touchstart")
     document.documentElement.setAttribute("data-cbt-pointer","touch");
-  else document.documentElement.removeAttribute("data-cbt-pointer");
+  else document.documentElement.setAttribute("data-cbt-pointer","mouse");
   cbtCancelScroll();
 }
 document.addEventListener("pointerdown",cbtTouchMode,{capture:true,passive:true});
 document.addEventListener("touchstart",cbtTouchMode,{capture:true,passive:true});
-function cbtKeyboardMode(){
+function cbtKeyboardMode(ev){
+  if(ev && ev.key!=="Tab" && ev.key!=="Escape" && !ev.key?.startsWith("Arrow"))return;
   document.documentElement.removeAttribute("data-cbt-pointer");
   cbtCancelScroll();
 }
@@ -1072,7 +1073,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
         if (t === "live") {
           renderLiveTab();
         } else if (t === "history") {
-          asyncPromise=Promise.all([loadPyqIndex(forceFresh,true),loadPersonalQuizzes(forceFresh,true)])
+          asyncPromise=Promise.all([loadPyqIndex(forceFresh&&!cbtEntering,true),loadPersonalQuizzes(forceFresh&&!cbtEntering,true)])
             .then(()=>{if(active())renderHistoryTab();});
         } else if (t === "stats" && typeof renderStatsTab === "function") {
           if (route.statsScopeFilter && typeof statsScopeFilter !== "undefined") statsScopeFilter = route.statsScopeFilter;
@@ -1505,29 +1506,119 @@ function cbtRestoreRouteFast(route, opts = {}) {
   }
 }
 
-function cbtResumeExamFromBackConfirm() {
-  if (cbtOrigCloseModal) cbtOrigCloseModal();
-  cbtSyncBodyModalLock();
-  cbtExamBackConfirmOpen = false;
-  cbtExamNeedsRearm = false;
-  const examRoute = cbtGetActiveExamRoute();
-  if (examRoute) {
-    cbtNavIdx++;
-    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
-    cbtNavStack.push(examRoute);
-    try {
-      window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: examRoute }, "", `#s${cbtNavIdx}`);
-    } catch (_) {}
-    cbtPersistNavStack();
-    cbtPersistSessionRoute(examRoute);
+// One owner for browser Back, gesture Back and the explicit Exit buttons.
+// The confirmation uses the existing focus-trapped dialog, never a second history entry.
+let cbtExitPrompt=null;
+function cbtGuardMode(){
+  if(!cbtValid(cbtSession()))return null;
+  if(cbtUvActive&&cbtUvState && !cbtUvState.finished)
+    return {kind:"viewer",run:cbtUvState,label:cbtUvState.mode==="solution"?"Review":"Practice"};
+  if(cbtBlitzActive&&cbtBlitzRun&&!cbtBlitzRun.finished)
+    return {kind:"blitz",run:cbtBlitzRun,label:"Blitz"};
+  if(revQuizActive&&!revQuizFinished)
+    return {kind:"revQuiz",run:revQuizItems,label:revFlashMode?"Flashcards":"Revision"};
+  if(pyqActiveMeta&&pyqRun)return {kind:"pyqExam",run:pyqRun,label:pyqRun.isWrongRetry?"Retry":pyqActiveMeta.type==="full"?"Mock":"Test"};
+  if(pqActiveQuiz&&pqRun)return {kind:"pqExam",run:pqRun,label:"Quiz"};
+  if(examSubjectId){
+    const run=getAttempt(examSubjectId,currentUser.id);
+    if(run&&!run.submittedAt)return {kind:"exam",run,label:"Test"};
   }
+  return null;
 }
-
-function cbtConfirmExitExamFromBack() {
-  if (cbtOrigCloseModal) cbtOrigCloseModal();
+function cbtGuardExpired(mode){
+  if(mode.run._submitting)return true;
+  if(mode.kind==="blitz"){
+    if(cbtNowMs()-mode.run.startedAt>=mode.run.durationSec*1000){
+      cbtFinishDailyBlitz(true);return true;
+    }
+    return false;
+  }
+  if(mode.kind==="exam"||mode.kind==="pyqExam"||mode.kind==="pqExam"){
+    cbtEnforceActiveExamTimeoutsNow();
+    return !!mode.run._submitting||cbtGuardMode()?.run!==mode.run;
+  }
+  return false;
+}
+function cbtRequestExit(){
+  const mode=cbtGuardMode();
+  if(!mode||cbtExitPrompt||cbtGuardExpired(mode))return;
+  if(typeof cbtFinishPendingSwipeNow==="function")cbtFinishPendingSwipeNow();
+  if(!document.getElementById("palette-overlay").classList.contains("hidden"))closePaletteDrawer();
+  if(!document.getElementById("modal-overlay").classList.contains("hidden"))return;
+  const message=mode.kind==="exam"?"Your timer keeps running. Exit does not submit. Only saved changes can be recovered.":
+    mode.kind==="viewer"&&mode.label==="Review"?"Return to your results or notebook? Your score stays unchanged.":
+    mode.kind==="revQuiz"?"This round will close. Saved revision progress stays on your account.":
+    mode.kind==="viewer"?"This practice round will close. Unfinished picks may be lost.":
+    "Your timer is still running. Exit ends this run without submitting. Unsubmitted answers will be lost.";
+  cbtExitPrompt={...mode,token:cbtViewToken(),y:cbtGetScrollY()};
+  cbtExamBackConfirmOpen=true;
+  cbtSkipNextModalNavRecord=true;
+  openModal("Exit "+mode.label+"?",'<div class="exit-guard"><p>'+message+'</p>'+
+    '<div><button autofocus type="button" class="btn btn-primary" onclick="cbtResumeExamFromBackConfirm()">Continue '+mode.label+'</button>'+
+    '<button type="button" class="btn btn-danger-outline" onclick="cbtConfirmExitExamFromBack()">Exit '+mode.label+'</button></div></div>');
+  cbtSkipNextModalNavRecord=false;
+}
+function cbtDismissExit(closed=false){
+  const p=cbtExitPrompt;
+  if(!p)return null;
+  cbtExitPrompt=null;
+  cbtExamBackConfirmOpen=false;
+  if(!closed)(cbtOrigCloseModal||closeModal)();
   cbtSyncBodyModalLock();
-  cbtExamBackConfirmOpen = false;
-  cbtExamNeedsRearm = false;
+  return p;
+}
+function cbtResumeExamFromBackConfirm(closed=false){
+  const p=cbtDismissExit(closed);
+  if(!p||!cbtViewValid(p.token)||cbtGuardMode()?.run!==p.run||cbtGuardExpired(p))return;
+  if(cbtGetScrollY()!==p.y)cbtRestoreScroll(p.y);
+  if(cbtIsAnyExamRunning())cbtSaveExamShieldNow(false);
+  cbtPersistSessionRoute({...cbtGetCurrentRenderedRoute(),scrollY:p.y});
+}
+function cbtGuardPop(st){
+  const mode=cbtGuardMode();
+  if(!mode)return false;
+  if(!cbtExitPrompt && cbtDialogs.length)return false;
+  const viewer=mode.kind==="viewer";
+  if(cbtPendingOverlayPop){
+    clearTimeout(cbtPendingOverlayTimer);
+    cbtPendingOverlayPop=false;
+    if(cbtNavStack[cbtNavIdx]?.type==="overlay"&&cbtNavIdx>0){
+      cbtNavIdx--;
+      cbtNavStack.length=cbtNavIdx+1;
+      if(cbtExitPrompt)cbtResumeExamFromBackConfirm();
+      return true;
+    }
+  }
+  // Refill only the entry just consumed. Never push on Continue or on normal navigation.
+  if(viewer? !st?.cbtUvDirect : (!st?.cbtNav || st.idx<cbtNavIdx)){
+    const r=cbtGetActiveExamRoute();
+    const state=viewer?{cbtUvDirect:true,src:mode.run.source}:{cbtNav:true,idx:cbtNavIdx,route:r};
+    try{history.pushState(state,"",viewer?"#uv":"#s"+cbtNavIdx);}catch(_){}
+  }
+  if(cbtExitPrompt)cbtResumeExamFromBackConfirm();
+  else cbtRequestExit();
+  return true;
+}
+function cbtConfirmExitExamFromBack(){
+  const p=cbtDismissExit();
+  if(!p||!cbtViewValid(p.token)||cbtGuardMode()?.run!==p.run||cbtGuardExpired(p))return;
+  if(p.kind==="viewer"){
+    const y=p.run.originY;
+    cbtCloseUniversalViewer(false);
+    if(Number.isFinite(y))cbtRestoreScroll(y);
+    return;
+  }
+  const active=cbtGetActiveExamRoute();
+  if(p.kind==="exam")cbtSaveExamShieldNow(true);
+  if(cbtNavStack[cbtNavIdx]?.type===p.kind&&cbtNavIdx>0){
+    cbtNavIdx--;
+    cbtNavStack.length=cbtNavIdx+1;
+    if(history.state?.cbtNav&&history.state.idx>cbtNavIdx){
+      cbtIgnoreNextPop++;
+      try{history.back();}catch(_){cbtIgnoreNextPop--;}
+    }
+  }
+  if(p.kind==="blitz"){cbtExitDailyBlitz(true);return;}
   // P1-4 Fix: Credit solved Leitner Revision / Flashcard streak & flush cloud sync on early Back exit!
   if (typeof revQuizActive !== "undefined" && revQuizActive) {
     const isHistPrac = Boolean(typeof revQuizMeta !== "undefined" && revQuizMeta && revQuizMeta.backToSubId);
@@ -1541,24 +1632,10 @@ function cbtConfirmExitExamFromBack() {
     try { sessionStorage.removeItem("cbt_rev_reload_v1"); } catch (_) {}
     if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   }
-  const targetRoute = cbtNavStack[cbtNavIdx] || { type: "tab", tab: "live", scrollY: 0 };
+  const targetRoute = cbtNavStack[cbtNavIdx]?.type===p.kind ? cbtGetDefaultParentRoute(active) : (cbtNavStack[cbtNavIdx] || cbtGetDefaultParentRoute(active));
   cbtPersistSessionRoute(targetRoute);
   cbtPersistNavStack();
   cbtRestoreRouteFast(targetRoute);
-}
-
-function cbtShowExamBackConfirmModal(msgHtml) {
-  cbtExamBackConfirmOpen = true;
-  if (!cbtOrigOpenModal) return;
-  cbtOrigOpenModal(
-    "Exam in Progress",
-    `<p class="muted" style="margin-bottom:14px;">${msgHtml}</p>
-     <div class="btn-row">
-       <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtResumeExamFromBackConfirm()">Continue Exam</button>
-       <button type="button" class="btn btn-danger-outline" onclick="cbtConfirmExitExamFromBack()">Exit Exam</button>
-     </div>`
-  );
-  cbtSyncBodyModalLock();
 }
 
 function cbtWrapNavFn(fnName, routeBuilder) {
@@ -1634,7 +1711,7 @@ function cbtBindAllNavWrappers() {
         cbtShieldActiveModalSnap = null;
       }
       if (cbtExamBackConfirmOpen) {
-        cbtResumeExamFromBackConfirm();
+        cbtResumeExamFromBackConfirm(true);
         return res;
       }
       cbtScheduleOverlayPop("modal");
@@ -1743,7 +1820,7 @@ function initRealBackHistoryRouter() {
   cbtNavInitDone = true;
 
   let lastFlush=0, checkpointTimer;
-  const saveBeforeRefresh = (event) => {
+  const saveBeforeRefresh = (event,scrollOnly=false) => {
     if(cbtEntering||cbtBootBlocked)return;
     const flush=!!event && Date.now()-lastFlush>300;
     if(flush)lastFlush=Date.now();
@@ -1751,10 +1828,10 @@ function initRealBackHistoryRouter() {
     if (typeof cbtSaveExamShieldNow === "function" && cbtIsAnyExamRunning()) {
       cbtSaveExamShieldNow(flush);
     }
-    if(cbtBlitzActive)cbtSaveBlitzReloadSnap();
+    if(!scrollOnly&&cbtBlitzActive)cbtSaveBlitzReloadSnap();
     if (flush && typeof cbtSavePyqIndexSessionCache === "function") cbtSavePyqIndexSessionCache();
-    if (pyqAuditState) cbtSavePyqAuditSessionSnap();
-    if(revQuizActive)cbtSaveRevQuizReloadSnap();
+    if (!scrollOnly&&pyqAuditState) cbtSavePyqAuditSessionSnap();
+    if(!scrollOnly&&revQuizActive)cbtSaveRevQuizReloadSnap();
     cbtSnapshotCurrentEntry();
     cbtPersistNavStack();
     const curR = cbtGetCurrentRenderedRoute();
@@ -1762,17 +1839,22 @@ function initRealBackHistoryRouter() {
       const top = cbtNavStack && cbtNavStack[cbtNavIdx];
       const merged = top && cbtRouteKey(top) === cbtRouteKey(curR) ? { ...top, ...curR } : curR;
       merged.scrollY=cbtGetScrollY();
-      if(merged.type==="pyqStudio")savePyqStudioDraft(true);
-      cbtCheckpointWork(merged);
+      if(!scrollOnly&&merged.type==="pyqStudio")savePyqStudioDraft(true);
+      if(!scrollOnly)cbtCheckpointWork(merged);
       cbtPersistSessionRoute(merged,cbtCaptureFields(merged));
     }
   };
+  let edited=false;
   const scheduleCheckpoint=(event)=>{
     if(!currentUser||cbtIsRestoring||cbtBlockedRoute||document.hidden)return;
     const t=cbtViewToken();
     if(event.type==="scroll"&&cbtIsAnyExamRunning())return;
+    if(event.type!=="scroll")edited=true;
     clearTimeout(checkpointTimer);
-    checkpointTimer=setTimeout(()=>{if(cbtViewValid(t)&&!document.hidden)saveBeforeRefresh();},220);
+    checkpointTimer=setTimeout(()=>{
+      if(cbtViewValid(t)&&!document.hidden)saveBeforeRefresh(null,!edited);
+      edited=false;
+    },220);
   };
   for(const name of ["input","change","click","scroll"])window.addEventListener(name,scheduleCheckpoint,{passive:true,capture:true});
   window.addEventListener("pagehide", saveBeforeRefresh);
@@ -1791,7 +1873,7 @@ function initRealBackHistoryRouter() {
         }
       } catch (_) {}
     }
-    if (cbtExamNeedsRearm && !cbtExamBackConfirmOpen && !(typeof cbtBlitzBackConfirmOpen !== "undefined" && cbtBlitzBackConfirmOpen)) {
+    if (cbtExamNeedsRearm && !cbtExamBackConfirmOpen) {
       const examRoute = cbtGetActiveExamRoute();
       if (examRoute) {
         cbtExamNeedsRearm = false;
@@ -1826,6 +1908,14 @@ function initRealBackHistoryRouter() {
 
     const st = ev.state ? {...ev.state} : null;
     if(!cbtValid(cbtSession()) || st?.route?.uid && st.route.uid!==currentUser.id)return;
+    if(!cbtGuardMode() && st?.cbtNav && st.idx>cbtNavIdx && cbtIsExamRoute(st.route)){
+      // A browser Forward after explicit Exit cannot start a new attempt.
+      const parent=cbtNavStack[cbtNavIdx];
+      try{history.replaceState({cbtNav:true,idx:cbtNavIdx,route:parent},"",cbtBaseUrl());}catch(_){}
+      return;
+    }
+    if(cbtGuardPop(st))return;
+    if(cbtUvActive&&cbtUvState?.finished&&!cbtDialogs.length){cbtCloseUniversalViewer(true);return;}
     const saved=st?.cbtNav && cbtNavStack[st.idx];
     if(saved && st.route && cbtRouteKey(saved)===cbtRouteKey(st.route))st.route=saved;
     const prevTop = cbtNavStack[cbtNavIdx];
@@ -1839,75 +1929,13 @@ function initRealBackHistoryRouter() {
       cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
     }
 
-    const palOv = document.getElementById("palette-overlay");
-    if (palOv && !palOv.classList.contains("hidden")) {
-      if (cbtOrigClosePalette) cbtOrigClosePalette();
+    const top=cbtDialogs.at(-1)?.node;
+    if(top){
+      if(top===document.getElementById("palette-overlay"))(cbtOrigClosePalette||closePaletteDrawer)();
+      else {cbtShieldActiveModalSnap=null;(cbtOrigCloseModal||closeModal)();}
       cbtSyncBodyModalLock();
       return;
     }
-    const modOv = document.getElementById("modal-overlay");
-    if (modOv && !modOv.classList.contains("hidden")) {
-      if (cbtExamBackConfirmOpen) {
-        cbtConfirmExitExamFromBack();
-        return;
-      }
-      if (cbtShieldActiveModalSnap) {
-        // Closing the recovery dialog is not an explicit discard.
-        cbtShieldActiveModalSnap = null;
-      }
-      if (cbtOrigCloseModal) cbtOrigCloseModal();
-      cbtSyncBodyModalLock();
-      return;
-    }
-
-    if (examSubjectId) {
-      if (examScreenMode !== "runner") {
-        examScreenMode = "runner";
-        cbtExamNeedsRearm = true;
-        renderExamScreen();
-        cbtScrollTopInstant();
-      } else {
-        cbtShowExamBackConfirmModal("Exit the exam screen? (The timer will keep running on the server, and you can return anytime.)");
-      }
-      return;
-    }
-
-    if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && pqRun) {
-      if (pqRun.screenMode !== "runner") {
-        pqRun.screenMode = "runner";
-        cbtExamNeedsRearm = true;
-        renderPersonalExamScreen();
-        cbtScrollTopInstant();
-      } else {
-        cbtShowExamBackConfirmModal("Exit exam without submitting? Your quiz will stay saved in <b>All Test → My Self Quiz</b>.");
-      }
-      return;
-    }
-
-    if (typeof pyqActiveMeta !== "undefined" && pyqActiveMeta && pyqRun) {
-      if (pyqRun.screenMode !== "runner") {
-        pyqRun.screenMode = "runner";
-        cbtExamNeedsRearm = true;
-        renderPyqExamScreen();
-        cbtScrollTopInstant();
-      } else {
-        cbtShowExamBackConfirmModal("Exit this PYQ exam without submitting?");
-      }
-      return;
-    }
-
-    // P1-4 Fix: Hardware Back protection for Leitner Revision Quiz & Flashcards!
-    if (typeof revQuizActive !== "undefined" && revQuizActive && (typeof revQuizFinished === "undefined" || !revQuizFinished)) {
-      const solvedCnt = typeof revQuizAnswers !== "undefined" && revQuizAnswers ? Object.keys(revQuizAnswers).length : 0;
-      const modeName = typeof revFlashMode !== "undefined" && revFlashMode ? "Flashcards" : "Revision Practice";
-      cbtShowExamBackConfirmModal(
-        solvedCnt > 0
-          ? `Exit ${modeName}? Your <b>${solvedCnt} solved</b> questions & daily streak will be saved.`
-          : `Exit ${modeName} and return to My Stats?`
-      );
-      return;
-    }
-
     const targetRoute = (st && st.cbtNav && st.route) ? st.route : cbtNavStack[cbtNavIdx];
     if (targetRoute && targetRoute.type !== "overlay") {
       if (prevTop && prevTop.type === "overlay") return;
@@ -1939,6 +1967,27 @@ let cbtLiveUid = "";
 let cbtLiveReady = false;
 let cbtLiveSetStReady = false;
 let cbtLivePyqReady = false;
+let cbtCatalog=null;
+function cbtObserveCatalog(query,next,fail,owner,bootstrap){
+  if(!bootstrap)return query.onSnapshot(next,fail);
+  const catalog=cbtCatalog={owner};
+  catalog.ready=new Promise(resolve=>catalog.resolve=resolve);
+  const timer=setTimeout(()=>catalog.resolve(null),6000);
+  const off=query.onSnapshot({includeMetadataChanges:true},snap=>{
+    if(!cbtValid(owner)||cbtCatalog!==catalog||snap.metadata?.fromCache)return;
+    if(catalog.current&&snap.docChanges&&!snap.docChanges().length)return;
+    clearTimeout(timer);
+    catalog.current=snap;
+    catalog.resolve(snap);
+    next(snap);
+  },e=>{
+    clearTimeout(timer);
+    catalog.current=null;catalog.resolve(null);
+    if(cbtCatalog===catalog)cbtCatalog=null;
+    fail(e);
+  });
+  return ()=>{clearTimeout(timer);catalog.resolve(null);if(cbtCatalog===catalog)cbtCatalog=null;off();};
+}
 let cbtLiveRenderTimer = null;
 let cbtLivePyqRenderTimer = null;
 let cbtRealtimePendingCore = false;
@@ -2083,6 +2132,7 @@ function cbtApplyRealtimeCoreRefreshNow() {
 }
 
 function scheduleRealtimeViewRefresh() {
+  if(cbtEntering&&!cbtIsRestoring)return;
   if (cbtLiveRenderTimer) clearTimeout(cbtLiveRenderTimer);
   const token=cbtViewToken();
   cbtLiveRenderTimer = setTimeout(() => {
@@ -2156,15 +2206,35 @@ function cbtGetPyqMetasSig(metas) {
     .join("|");
 }
 
-function startRealtimeCoreSync() {
+function startRealtimeCoreSync(bootstrap=false) {
   if (!fs || !currentUser) return;
   if (cbtLiveUid === currentUser.id && cbtLiveUnsubs.length) return;
   stopRealtimeCoreSync();
   const listenerOwner = cbtSession();
   cbtLiveUid = currentUser.id;
 
+  // On verified cold entry, the first server snapshots replace four duplicate get() calls.
+  // Cached membership never opens the app. Initial events do not repaint the restored page.
+  const ready=[];
+  function observe(query,apply,onError){
+    if(!bootstrap)return query.onSnapshot(apply,onError);
+    let resolve,reject,first=true;
+    const gate=new Promise((ok,no)=>{resolve=ok;reject=no;});
+    ready.push(gate);
+    const timeout=setTimeout(()=>reject(Error("Initial snapshot unavailable")),15000);
+    const off=query.onSnapshot({includeMetadataChanges:true},snap=>{
+      if(!cbtValid(listenerOwner)||snap.metadata?.fromCache)return;
+      if(!first && snap.docChanges && !snap.docChanges().length)return;
+      try{
+        apply(snap);
+        if(first){first=false;clearTimeout(timeout);resolve();}
+      }catch(e){if(first)reject(e);else console.warn("Snapshot refresh failed");}
+    },err=>{clearTimeout(timeout);reject(err);onError(err);});
+    return ()=>{clearTimeout(timeout);off();if(first)reject(Error("Closed session"));};
+  }
+
   // 1. MEMBERS (Add / Rename / Remove friends auto-syncs on everyone's phone!)
-  const unsubMem = fs.collection("members").orderBy("createdAt", "asc").onSnapshot(
+  const unsubMem = observe(fs.collection("members").orderBy("createdAt", "asc"),
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       if (!currentUser) return;
@@ -2190,7 +2260,7 @@ function startRealtimeCoreSync() {
   );
 
   // 2. SUBJECTS (Group & Admin Direct Tests: Created / Live / Completed / Deleted / Answer Key Fixed)
-  const unsubSub = fs.collection("subjects").orderBy("createdAt", "asc").onSnapshot(
+  const unsubSub = observe(fs.collection("subjects").orderBy("createdAt", "asc"),
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
@@ -2235,7 +2305,7 @@ function startRealtimeCoreSync() {
   );
 
   // 3. SET STATUS (Every Friend's Draft Question Count & Final Ready Lock!)
-  const unsubSetSt = fs.collection("setStatus").onSnapshot(
+  const unsubSetSt = observe(fs.collection("setStatus"),
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
@@ -2265,7 +2335,7 @@ function startRealtimeCoreSync() {
   );
 
   // 4. ATTEMPT STATUS (Every Friend's Exam Submission -> Live Counts + Live Ranking!)
-  const unsubAttSt = fs.collection("attemptStatus").onSnapshot(
+  const unsubAttSt = observe(fs.collection("attemptStatus"),
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       const prevSig = getCoreSig();
@@ -2281,7 +2351,7 @@ function startRealtimeCoreSync() {
   );
 
   // 5. PYQ META (Admin Chapter PYQs & Full Mocks: Upload / Edit / AI Audit / Delete auto-syncs to all friends!)
-  const unsubPyqMeta = fs.collection("pyqMeta").orderBy("createdAt", "asc").onSnapshot(
+  const unsubPyqMeta = cbtObserveCatalog(fs.collection("pyqMeta").orderBy("createdAt", "asc"),
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       if (!currentUser || typeof pyqIndexCache === "undefined") return;
@@ -2323,15 +2393,16 @@ function startRealtimeCoreSync() {
       if (pyqIndexCache.uid === currentUser.id && typeof cbtSavePyqIndexSessionCache === "function") {
         cbtSavePyqIndexSessionCache();
       }
-      if (prevSig !== nextSig) {
+      if (prevSig !== nextSig && !cbtEntering) {
         scheduleRealtimePyqRefresh();
       }
       cbtLivePyqReady = true;
     },
-    (err) => console.warn("Live pyqMeta sync:", err)
+    (err) => console.warn("Live pyqMeta sync:", err),listenerOwner,bootstrap
   );
 
   cbtLiveUnsubs = [unsubMem, unsubSub, unsubSetSt, unsubAttSt, unsubPyqMeta];
+  if(bootstrap)return Promise.all(ready).then(()=>cbtPerf("core"));
 }
 
 if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtLiveWrapped) {
@@ -2373,6 +2444,7 @@ function cbtResumeNow() {
   if(document.hidden || !currentUser||cbtEntering||cbtBootBlocked)return;
   const t=cbtViewToken();
   if(!cbtViewValid(t))return;
+  if(cbtBlitzActive&&cbtBlitzRun&&!cbtBlitzRun.finished&&cbtNowMs()-cbtBlitzRun.startedAt>=cbtBlitzRun.durationSec*1000)cbtFinishDailyBlitz(true);
   cbtEnforceActiveExamTimeoutsNow();
   const now=Date.now(), away=cbtHiddenAtMs?now-cbtHiddenAtMs:0;
   cbtHiddenAtMs=0;

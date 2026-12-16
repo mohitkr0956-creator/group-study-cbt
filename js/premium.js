@@ -370,7 +370,8 @@ function cbtBankScope() {
 }
 function cbtBankStamp(id) {
   const meta=pyqIndexCache.metas?.find(m=>m.id===id);
-  return JSON.stringify([meta?.updatedAt,meta?.revision,!!meta]);
+  const a=pyqIndexCache.attempts?.[id];
+  return JSON.stringify([meta?.updatedAt,meta?.revision,!!meta,a?.lastAttempt?.submittedAt,a?.attemptCount]);
 }
 function cbtAttemptedBanks() {
   if (pyqIndexCache.uid!==currentUser?.id) return [];
@@ -379,10 +380,21 @@ function cbtAttemptedBanks() {
 function cbtBankState(id) {
   cbtBankScope();
   const s=statsBankStates.get(id);
+  if(pyqIndexCache.attempts?.[id]?._idConflict)return "unavailable";
   if(s?.stamp===cbtBankStamp(id) && s.status==="loading") return "loading";
   const meta=pyqIndexCache.metas.find(m=>m.id===id);
+  if(s?.stamp===cbtBankStamp(id) && ["failed","unavailable"].includes(s.status) &&
+      (!s.source || !pyqBankCache[id] || s.source===pyqBankCache[id]))return s.status;
   if(!meta)return "unavailable";
-  if (pyqBankCache[id]?.length && !(Number(meta?.updatedAt)>Number(pyqBankCacheMetaTs[id]||0))) return "ready";
+  if(s?.manual&&s.status==="idle")return "idle";
+  if (pyqBankCache[id]?.length && !(Number(meta?.updatedAt)>Number(pyqBankCacheMetaTs[id]||0))){
+    if(s?.source!==pyqBankCache[id]||s.stamp!==cbtBankStamp(id)){
+      const rows=pyqBankCache[id], v=cbtVerifyBankRows(rows,pyqIndexCache.attempts[id]);
+      const reason=cbtBankEvidence.get(rows)||v.reason;
+      statsBankStates.set(id,{source:rows,rows:v.questions,reason,stamp:cbtBankStamp(id),status:reason?"unavailable":"ready"});
+    }
+    return statsBankStates.get(id).status;
+  }
   return s?.stamp===cbtBankStamp(id) && s.status!=="ready" ? s.status : "idle";
 }
 function cbtGetMissingAttemptedPyqBankIds() {
@@ -394,16 +406,107 @@ function cbtBankSummary() {
   statsPyqBanksPending=sum.loading;
   return sum;
 }
-function cbtBankBadge(count) {
+// Resolve by stored IDs only. Labels are for display and never for matching.
+const cbtIssueText={
+  metadata:"Chapter is absent from the index. Retry checks the exact document.",
+  deleted:"Chapter metadata is missing on the server. It may have been removed or replaced.",
+  missing:"The chapter exists but its question bank is missing.",
+  empty:"The bank contains no questions.",
+  malformed:"The bank has invalid records or duplicate question IDs.",
+  identity:"Stored IDs or question counts do not match this attempt.",
+  permission:"Access was denied. Ask the admin to verify membership and access.",
+  offline:"The network or server is unavailable. Retry when connected.",
+  failed:"The request failed. Retry when connected."
+};
+function cbtReadFault(e){
+  const code=String(e?.code||"").split("/").pop();
+  if(["permission-denied","unauthenticated"].includes(code))return "permission";
+  return ["unavailable","deadline-exceeded","network-request-failed","aborted"].includes(code)?"offline":"failed";
+}
+function cbtVerifyBankRows(rows,a){
+  if(!Array.isArray(rows))return {reason:"malformed"};
+  if(!rows.length)return {reason:"empty"};
+  const ids=new Set(),questions=[];
+  try{
+    for(const item of rows){
+      if(!item?.id||ids.has(String(item.id)))throw Error();
+      const q=cbtQuestion(item);
+      if(ids.has(q.id))throw Error();
+      ids.add(q.id);questions.push(q);
+    }
+  }catch(_){return {reason:"malformed"};}
+  const last=a?.lastAttempt;
+  if(last?.result?.totalQ!=null && Number(last.result.totalQ)!==rows.length)return {reason:"identity"};
+  for(const map of [last?.answers,last?.marked,last?.qTimes]){
+    if(Object.keys(map||{}).some(id=>!ids.has(id)))return {reason:"identity"};
+  }
+  return {questions};
+}
+function cbtHistoricalRows(id){
+  const a=pyqIndexCache.attempts?.[id],last=a?.lastAttempt;
+  // U06 normally saves only picks. Never substitute an active exam pack or another chapter.
+  if(pyqIndexCache.uid!==currentUser?.id || a?.pyqId!==id || a._idConflict ||
+     !last?.submittedAt || !last.result?.totalQ || !Array.isArray(last.questions))return [];
+  return cbtVerifyBankRows(last.questions,a).questions||[];
+}
+function cbtVaultRows(id){
+  if(!currentUser||pyqIndexCache.uid!==currentUser.id)return [];
+  if(cbtBankState(id)!=="ready")return cbtHistoricalRows(id);
+  const state=statsBankStates.get(id);
+  if(state?.source===pyqBankCache[id]&&state.rows)return state.rows;
+  return cbtVerifyBankRows(pyqBankCache[id],pyqIndexCache.attempts[id]).questions||[];
+}
+function cbtBankDetails(){
+  return cbtAttemptedBanks().map(id=>{
+    const status=cbtBankState(id);
+    if(!["unavailable","failed"].includes(status))return "";
+    const meta=pyqIndexCache.metas.find(m=>m.id===id);
+    const a=pyqIndexCache.attempts[id],reason=a?._idConflict?"identity":statsBankStates.get(id)?.reason||(meta?"failed":"metadata");
+    const name=String(a?.title||meta?.title||a?.subject||"Unnamed chapter");
+    return '<li><strong>'+esc(name)+'</strong> <small>'+esc(id)+'</small><br>'+esc(cbtIssueText[reason])+
+      (cbtHistoricalRows(id).length?' Verified saved questions are available for revision.':'')+'</li>';
+  }).join("");
+}
+function cbtBankBadge(count){
   const s=cbtBankSummary();
+  if(!s.failed&&!s.unavailable&&!s.idle&&!s.loading)return "";
   const labels=[];
-  if(s.ready) labels.push("Ready "+s.ready);
-  if(s.loading) labels.push("Loading "+s.loading);
-  if(s.failed) labels.push("Failed "+s.failed);
-  if(s.unavailable) labels.push("Unavailable "+s.unavailable);
-  if(s.idle) labels.push("Not loaded "+s.idle);
-  return '<span class="cbt-bank-status" tabindex="-1" role="status">'+(labels.join(" · ") || count+" questions")+'</span>'+
-    ((s.failed||s.unavailable) ? '<button class="btn btn-sm btn-outline" onclick="cbtRetryStatsBanks()">Retry chapters</button>' : s.loading ? '<span class="btn btn-sm btn-outline vault-reserved" aria-hidden="true">Retry chapters</span>' : '');
+  if(s.ready)labels.push("Ready "+s.ready);
+  if(s.loading)labels.push("Loading "+s.loading);
+  if(s.failed)labels.push("Failed "+s.failed);
+  if(s.unavailable)labels.push("Unavailable "+s.unavailable);
+  if(s.idle)labels.push("Not loaded "+s.idle);
+  return '<span class="cbt-bank-status" tabindex="-1" role="status">'+labels.join(" · ")+'</span>'+
+    ((s.failed||s.unavailable)?'<button class="btn btn-sm btn-outline" onclick="cbtRetryStatsBanks()">Retry chapters</button>'+
+    '<details class="bank-details"><summary>Details · partial revision totals</summary><ul>'+cbtBankDetails()+
+    '</ul>Scores are preserved. For missing content, ask the admin to verify the original ID and a trusted backup. A similar title is insufficient.</details>':
+    '<span class="btn btn-sm btn-outline vault-reserved" aria-hidden="true">Retry chapters</span>');
+}
+async function cbtResolveBank(id,state,owner){
+  const a=pyqIndexCache.attempts[id];
+  if(a?._idConflict || !id || id.includes("/") || Object.hasOwn(Object.prototype,id)){
+    state.reason="identity";state.status="unavailable";return;
+  }
+  for(let attempt=0;attempt<2;attempt++){
+    if(!cbtValid(owner))return;
+    try{
+      const rows=await fetchPyqQuestions(id,!!state.manual);
+      if(!cbtValid(owner))return;
+      const check=cbtVerifyBankRows(rows,a);
+      const reason=cbtBankEvidence.get(rows);
+      state.reason=reason||check.reason;
+      state.status=state.reason?"unavailable":"ready";
+      state.source=rows;
+      if(!state.reason)state.rows=check.questions;
+      return;
+    }catch(e){
+      const reason=cbtReadFault(e);
+      if(reason!=="offline"||attempt||document.hidden||navigator.onLine===false){
+        state.reason=reason;state.status="failed";return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,450));
+    }
+  }
 }
 function cbtPumpBanks() {
   while(statsBankBusy<4 && statsBankQueue.length) {
@@ -412,24 +515,23 @@ function cbtPumpBanks() {
     job().finally(()=>{statsBankBusy--;cbtPumpBanks();});
   }
 }
-function cbtLoadPyqBanksLimited(ids) {
+function cbtLoadPyqBanksLimited(ids,manual=false) {
   const owner=cbtSession(),scope=cbtBankScope();
   const tasks=[];
   for(const id of new Set(ids)) {
     if(statsJobs.has(id)){tasks.push(statsJobs.get(id));continue;}
     if(cbtBankState(id)!=="idle") continue;
-    const state={stamp:cbtBankStamp(id),status:"loading"};
+    const state={stamp:cbtBankStamp(id),status:"loading",manual};
     statsBankStates.set(id,state);
     const promise=new Promise(resolve=>statsBankQueue.push(async()=>{
       try {
         if(!cbtValid(owner)) return;
-        const qs=await fetchPyqQuestions(id,false);
-        if(cbtValid(owner)) state.status=qs?.length?"ready":"unavailable";
-      } catch (_) { if(cbtValid(owner)) state.status="failed"; }
+        await cbtResolveBank(id,state,owner);
+      }catch(_){state.status="failed";state.reason="failed";}
       finally {
         if(cbtValid(owner) && scope===statsBankOwner && statsJobs.get(id)===promise) {
           statsJobs.delete(id);
-          cbtBankSummary();
+          if(!statsJobs.size)cbtBankSummary();
         }
         resolve();
       }
@@ -451,14 +553,19 @@ function cbtStatsVisible() {
 function cbtPatchStatsVault(){
   const root=document.getElementById("stats-vault-root");
   if(!root || !cbtStatsVisible())return;
+  const expanded=root.querySelector(".bank-details")?.open;
   const focused=document.activeElement;
   const controls=node=>[...node.querySelectorAll("button,select")];
+  const onSummary=focused&&focused===root.querySelector(".bank-details summary");
   const index=controls(root).indexOf(focused);
   const key=focused?.getAttribute?.("onclick")||focused?.getAttribute?.("onchange");
   const y=cbtGetScrollY(), top=root.getBoundingClientRect?.().top;
   const before=root.querySelector("#vault-source-strip")?.scrollLeft||0;
   const data=collectMyVaultAndStats();
   root.innerHTML=buildStatsVaultInnerHtml(data);
+  const details=root.querySelector(".bank-details");
+  if(expanded&&details)details.open=true;
+  if(onSummary)details?.querySelector("summary")?.focus({preventScroll:true});
   const stars=document.getElementById("stats-star-count");
   if(stars) stars.textContent=data.testRecords.filter(r=>statsScopeFilter==="all"||r.sourceType===statsScopeFilter)
     .reduce((n,r)=>n+(r.starCount||0),0);
@@ -470,21 +577,44 @@ function cbtPatchStatsVault(){
   }
   if(top<0 && root.getBoundingClientRect().top!==top)window.scrollTo(0,y+root.getBoundingClientRect().top-top);
 }
+let cbtBankRetryJob=null;
 async function cbtRetryStatsBanks(){
   if(!cbtStatsVisible())return;
-  const token=cbtViewToken();
-  const ids=cbtAttemptedBanks().filter(id=>["failed","unavailable"].includes(cbtBankState(id)));
-  if(!ids.length)return;
-  if(ids.some(id=>!pyqIndexCache.metas.some(m=>m.id===id))){
-    try{await loadPyqIndex(true,true);}
-    catch(_){if(cbtViewValid(token))showToast("Chapter list unavailable. Retry when connected.","warn");return;}
-    if(!cbtViewValid(token)||!cbtStatsVisible())return;
-  }
-  for(const id of ids)statsBankStates.delete(id);
-  const job=cbtLoadPyqBanksLimited(ids);
-  cbtPatchStatsVault();
-  await job;
-  if(cbtViewValid(token))cbtPatchStatsVault();
+  if(cbtBankRetryJob&&cbtViewValid(cbtBankRetryJob))return;
+  const token=cbtBankRetryJob=cbtViewToken();
+  try{
+    const retry=[];
+    for(const id of cbtAttemptedBanks()){
+      if(!["failed","unavailable"].includes(cbtBankState(id)))continue;
+      if(!pyqIndexCache.metas.some(m=>m.id===id)){
+        let reason="deleted";
+        try{
+          if(id.includes("/")||Object.hasOwn(Object.prototype,id))continue;
+          const doc=await fs.collection("pyqMeta").doc(id).get({source:"server"});
+          if(!cbtViewValid(token))return;
+          if(doc.exists){
+            const m=doc.data();
+            if(m.id && m.id!==id)reason="identity";
+            else{
+              if(!pyqIndexCache.metas.some(x=>x.id===id))pyqIndexCache.metas.push({...m,id});
+              reason=null;
+            }
+          }
+        }catch(e){reason=cbtReadFault(e);}
+        if(!cbtViewValid(token))return;
+        if(reason){
+          statsBankStates.set(id,{reason,stamp:cbtBankStamp(id),status:["deleted","identity"].includes(reason)?"unavailable":"failed"});
+          continue;
+        }
+      }
+      statsBankStates.set(id,{stamp:cbtBankStamp(id),status:"idle",manual:true});
+      retry.push(id);
+    }
+    const job=cbtLoadPyqBanksLimited(retry,true);
+    cbtPatchStatsVault();
+    await job;
+    if(cbtViewValid(token)&&retry.length)cbtPatchStatsVault();
+  }finally{if(cbtBankRetryJob===token)cbtBankRetryJob=null;}
 }
 
 // P1-6 & P1-11: Pure data loader (zero DOM flash when called from Vault uvViewer refresh!)
@@ -568,22 +698,23 @@ function renderStatsTab(forceReload=false) {
   cbtSetNavActiveTab("stats");
   const view=document.getElementById("main-view");
   const job=statsRenderJob={token};
+  const visible=!!view.querySelector("#pyq-stats-widget");
+  const placeholder=!visible&&!cbtEntering&&!cbtStartupActive?setTimeout(()=>{
+    if(cbtViewValid(token)&&statsRenderJob===job&&cbtStatsVisible()&&!document.hidden){
+      view.innerHTML='<div class="stats-geometry" aria-hidden="true"><i></i><i></i><i></i><i></i></div>';
+    }
+  },140):null;
+  view.setAttribute("aria-busy","true");
   job.promise=(async()=>{
     try {
-      if(!view.querySelector("#pyq-stats-widget"))view.innerHTML='<div class="card cbt-stats-loading" role="status">Loading My Stats…</div>';
       await ensureStatsDataLoaded(forceReload,false);
       if(!cbtViewValid(token)||!cbtStatsVisible())return;
       if(forceReload)for(const id of cbtAttemptedBanks())if(["failed","unavailable"].includes(cbtBankState(id)))statsBankStates.delete(id);
       const pending=cbtLoadPyqBanksLimited(cbtAttemptedBanks());
-      // Let fast reads settle before restoring the viewport, without blocking slow networks.
-      if(statsPyqBanksPending){
-        let timer;
-        try {await Promise.race([pending,new Promise(resolve=>{timer=setTimeout(resolve,180);})]);}
-        finally {clearTimeout(timer);}
-        if(!cbtViewValid(token)||!cbtStatsVisible())return;
-      }
       const loading=statsPyqBanksPending;
-      renderStatsDashboard();
+      if(!visible||forceReload||!view.querySelector("#stats-vault-root"))renderStatsDashboard();
+      else cbtPatchStatsVault();
+      cbtPerf("stats");
       if(loading) pending.then(()=>{
         if(cbtViewValid(token)&&cbtStatsVisible())cbtPatchStatsVault();
       });
@@ -592,7 +723,10 @@ function renderStatsTab(forceReload=false) {
       if(cbtIsRestoring)throw err;
       if(view.querySelector("#pyq-stats-widget"))showToast("Stats sync failed. Tap Sync to retry.","warn");
       else view.innerHTML='<div role="alert" class="card">My Stats could not load. <button class="btn btn-outline" onclick="renderStatsTab(true)">Retry</button></div>';
-    }finally{if(statsRenderJob===job) statsRenderJob=null;}
+    }finally{
+      clearTimeout(placeholder);
+      if(statsRenderJob===job){statsRenderJob=null;view.removeAttribute("aria-busy");}
+    }
   })();
   return job.promise;
 }
@@ -709,10 +843,7 @@ function collectMyVaultAndStats() {
       const answersMap = lastAtt.answers || {};
       const markedMap = lastAtt.marked || {};
       const qTimes = lastAtt.qTimes || {};
-      const questions =
-        typeof pyqBankCache !== "undefined" && cbtBankState(attDoc.pyqId)==="ready" && Array.isArray(pyqBankCache[attDoc.pyqId])
-          ? pyqBankCache[attDoc.pyqId]
-          : [];
+      const questions=cbtVaultRows(attDoc.pyqId);
 
       let testStarCount = Object.values(markedMap).filter(Boolean).length;
       let testTimeSec = Number(r.totalTimeSec) || 0;
@@ -1185,7 +1316,7 @@ function renderStatsDashboard() {
         <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
       </div>
       <div id="pyq-stats-widget"></div>
-      <div class="card muted anim-in">You haven't submitted any PYQ Chapter, Full Mock, or Group Test yet. Complete your first test to unlock Subject Analysis and the Leitner Mistake Vault.</div>`;
+      <div class="card muted">You haven't submitted any PYQ Chapter, Full Mock, or Group Test yet. Complete your first test to unlock Subject Analysis and the Leitner Mistake Vault.</div>`;
     if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
@@ -1342,7 +1473,7 @@ function renderStatsDashboard() {
       <button class="filter-pill ${statsScopeFilter === "group" ? "active" : ""}" onclick="statsScopeFilter='group'; renderStatsDashboard();">👥 Group (${groupCount})</button>
     </div>
 
-    <div class="card hero-result-card anim-in">
+    <div class="card hero-result-card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
         <div>
           <h3 style="font-size:18px;">${esc(currentUser.name)}</h3>
@@ -1361,7 +1492,7 @@ function renderStatsDashboard() {
       </div>
     </div>
 
-    <div class="card anim-in">
+    <div class="card">
       <div class="section-title" style="margin-top:0;">
         <span>Subject-Wise Analysis (Weakest First)</span>
       </div>
@@ -1369,7 +1500,7 @@ function renderStatsDashboard() {
       ${masteryHtml}
     </div>
 
-    <div class="card anim-in">
+    <div class="card">
       <div class="section-title" style="margin-top:0;">
         <span>Score Progression (${recentTests.length} Tests)</span>
         ${recentTests.length > 4 ? `<span class="muted" style="font-size:11px;font-weight:700;">← Swipe →</span>` : ""}
@@ -1616,6 +1747,7 @@ function cbtFlashNextCard() {
 }
 
 function exitRevisionQuiz() {
+  if(revQuizActive&&!revQuizFinished)return cbtRequestExit();
   const isHistPrac = Boolean(revQuizMeta && revQuizMeta.backToSubId);
   if (!isHistPrac && !revQuizStreakCredited && revQuizAnswers) {
     const solved = Object.keys(revQuizAnswers).length;
@@ -3199,7 +3331,7 @@ async function loadPersonalQuizzes(force = false, strict=false) {
   if (!cbtValid(session)) return [];
   if (!currentUser) return [];
   if (!force && pqCache.uid === currentUser.id) return pqCache.list;
-  if (!strict && !force && pqLoadPromise) return pqLoadPromise;
+  if (!force && pqLoadPromise && (!strict||pqLoadPromise.strict)) return pqLoadPromise;
   const uidSnap = currentUser.id;
   const req = (async () => {
     try {
@@ -3223,6 +3355,7 @@ async function loadPersonalQuizzes(force = false, strict=false) {
       if (pqLoadPromise === req) pqLoadPromise = null;
     }
   })();
+  req.strict=strict;
   pqLoadPromise = req;
   return req;
 }
@@ -4214,7 +4347,7 @@ function openPqPaletteDrawer() {
     <div class="palette-grid">${dots}</div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pqRun.screenMode='summary'; renderPersonalExamScreen();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPersonalExamEarly();">Exit Without Submit</button>
+      <button class="btn btn-outline btn-full" onclick="cbtRequestExit()">Exit Without Submit</button>
     </div>`;
 
   cbtDialogShow("palette-overlay");
@@ -4228,14 +4361,10 @@ function jumpPqQ(idx) {
   renderPersonalExamScreen();
 }
 
-function exitPersonalExamEarly() {
-  if (!confirm("Exit exam without submitting? Your quiz stays saved in All Test → My Self Quiz.")) return;
-  stopPersonalQuizMode();
-  setExamChrome(false);
-  openPersonalHistoryView();
-}
+function exitPersonalExamEarly() { return cbtRequestExit(); }
 
 async function finalizePersonalExam(isAuto) {
+  if(cbtExitPrompt?.kind==="pqExam")cbtDismissExit();
   const session = cbtSession();
   if (!cbtValid(session)) return;
   pqStopTimer();

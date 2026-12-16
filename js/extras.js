@@ -868,7 +868,7 @@ function cbtCollectLocalBlitzPool() {
       if (!attDoc || !attDoc.pyqId) return;
       const wasAttempted = Boolean((attDoc.attemptCount || 0) > 0 || (attDoc.lastAttempt && attDoc.lastAttempt.submittedAt));
       if (!wasAttempted) return;
-      const qs = pyqBankCache[attDoc.pyqId];
+      const qs = cbtVaultRows(attDoc.pyqId);
       if (!Array.isArray(qs) || !qs.length) return;
       const meta = metaById.get(attDoc.pyqId);
       const isFull = (attDoc.type || (meta && meta.type)) === "full";
@@ -1000,6 +1000,7 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
 let cbtBlitzLaunching = false;
 
 async function cbtStartDailyBlitz(triggerBtn = null) {
+  const token=cbtViewToken();
   if (!currentUser || cbtBlitzLaunching) return;
   if (typeof haptic === "function") haptic(14);
   cbtBlitzLaunching = true;
@@ -1030,6 +1031,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
       if (needCloudSync) initTasks.push(cbtCloudSyncLoad(false));
       if (needPyqIdx) initTasks.push(loadPyqIndex(false));
       if (initTasks.length) await Promise.all(initTasks);
+      if(!cbtViewValid(token))return;
     }
 
     if (typeof cbtCloudSyncGet === "function") {
@@ -1075,7 +1077,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
         if (!db.attempts[attKey]) {
           missingGroupFetches.push(() =>
             fs.collection("attempts").doc(attKey).get().then((d) => {
-              if (d.exists) db.attempts[attKey] = d.data();
+              if (cbtViewValid(token)&&d.exists) db.attempts[attKey] = d.data();
             }).catch(() => {})
           );
         }
@@ -1085,7 +1087,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
           if (!db.sets[sKey]) {
             missingGroupFetches.push(() =>
               fs.collection("sets").doc(sKey).get().then((sd) => {
-                if (sd.exists) db.sets[sKey] = sd.data();
+                if (cbtViewValid(token)&&sd.exists) db.sets[sKey] = sd.data();
               }).catch(() => {})
             );
           }
@@ -1096,7 +1098,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     if (missingPyqs.length || missingGroupFetches.length) {
       setBtnBusy(true);
       await Promise.all([
-        ...missingPyqs.map((pid) => fetchPyqQuestions(pid, false).catch(() => [])),
+        cbtLoadPyqBanksLimited(missingPyqs),
         ...missingGroupFetches.map((fn) => fn())
       ]);
     }
@@ -1105,6 +1107,7 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     cbtBlitzLaunching = false;
   }
 
+  if(!cbtViewValid(token))return;
   const pool = cbtCollectLocalBlitzPool();
   if (!pool.length) {
     showToast("Could not load questions from your attempted tests. Tap Sync and try again.", "warn");
@@ -1229,6 +1232,7 @@ function cbtBlitzToggleStar(qIdx, btnEl = null) {
 }
 
 function cbtExitDailyBlitz(fromBackConfirm = false) {
+  if(!fromBackConfirm&&cbtBlitzActive&&cbtBlitzRun&&!cbtBlitzRun.finished)return cbtRequestExit();
   const blitzBackTab = (cbtBlitzRun && cbtBlitzRun.originTab) || (activeTab === "history" ? "history" : "stats");
   if (typeof cbtCloudSyncFlushNow === "function") cbtCloudSyncFlushNow();
   cbtStopBlitzMode();
@@ -1267,6 +1271,7 @@ function cbtExitDailyBlitz(fromBackConfirm = false) {
 }
 
 function cbtFinishDailyBlitz(isAuto = false) {
+  if(cbtExitPrompt?.kind==="blitz")cbtDismissExit();
   if (!cbtBlitzRun || cbtBlitzRun.finished) return;
   if (cbtBlitzTimer) {
     clearInterval(cbtBlitzTimer);
@@ -1609,24 +1614,6 @@ function cbtExBindHooks() {
     window.renderStatsDashboard.__cbtExWrapped = true;
   }
 
-  // Re-arm Blitz history guard if user closes back-confirm modal via X or backdrop
-  if (typeof window.closeModal === "function" && !window.closeModal.__cbtBlitzWrapped) {
-    const prevClose = window.closeModal;
-    window.closeModal = function (...args) {
-      if (cbtBlitzBackConfirmOpen) {
-        cbtBlitzResumeFromBackConfirm();
-        return;
-      }
-      if (cbtUvBackConfirmOpen) {
-        cbtUvResumeFromBackConfirm();
-        return;
-      }
-      return prevClose.apply(this, args);
-    };
-    window.closeModal.__cbtWrapped = prevClose.__cbtWrapped;
-    window.closeModal.__cbtBlitzWrapped = true;
-  }
-
   // Stop Blitz, Direct Quick Practice & Universal Viewer cleanly on tab switch or global timer stop
   if (typeof window.stopAllTimers === "function" && !window.stopAllTimers.__cbtExWrapped) {
     const orig = window.stopAllTimers;
@@ -1634,8 +1621,6 @@ function cbtExBindHooks() {
       const wasOverlayExam = cbtBlitzActive || cbtUvActive;
       if (typeof cbtFinishPendingSwipeNow === "function") cbtFinishPendingSwipeNow();
       cbtStopBlitzMode();
-      cbtUvBackConfirmOpen = false;
-      cbtUvBackFromPop = false;
       if (cbtUvActive) {
         cbtUvFlushCloudIfNeeded();
         cbtUvActive = false;
@@ -1677,96 +1662,6 @@ function cbtExBindHooks() {
 
   cbtExInitSmartSwipe();
 }
-
-// Capture-phase Back-Button Protection for Daily 10-Q Blitz (Synced with app.js router)
-let cbtBlitzBackConfirmOpen = false;
-
-function cbtBlitzResumeFromBackConfirm() {
-  cbtBlitzBackConfirmOpen = false;
-  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
-  else if (typeof closeModal === "function") closeModal();
-  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  const blitzRoute = { type: "blitz", scrollY: 0 };
-  if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
-    cbtNavIdx++;
-    cbtNavStack = cbtNavStack.slice(0, cbtNavIdx);
-    cbtNavStack.push(blitzRoute);
-    try {
-      window.history.pushState({ cbtNav: true, idx: cbtNavIdx, route: blitzRoute }, "", `#s${cbtNavIdx}`);
-    } catch (_) {}
-    if (typeof cbtPersistNavStack === "function") cbtPersistNavStack();
-    if (typeof cbtPersistSessionRoute === "function") cbtPersistSessionRoute(blitzRoute);
-  }
-}
-
-function cbtBlitzConfirmExitFromBack() {
-  cbtBlitzBackConfirmOpen = false;
-  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
-  else if (typeof closeModal === "function") closeModal();
-  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  cbtExitDailyBlitz(true);
-}
-
-window.addEventListener(
-  "popstate",
-  (ev) => {
-    if (!cbtBlitzActive || !cbtBlitzRun) return;
-    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
-    const modOv = document.getElementById("modal-overlay");
-    if (modOv && !modOv.classList.contains("hidden")) {
-      if (cbtBlitzBackConfirmOpen) {
-        ev.stopImmediatePropagation();
-        const st2 = ev.state;
-        if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
-          if (st2 && st2.cbtNav && typeof st2.idx === "number") {
-            cbtNavIdx = st2.idx;
-            cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
-            if (st2.route) cbtNavStack[cbtNavIdx] = st2.route;
-          } else if (cbtNavIdx > 0) {
-            cbtNavIdx--;
-            cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
-          }
-        }
-        cbtBlitzConfirmExitFromBack();
-      }
-      return;
-    }
-    if (!cbtBlitzRun.finished) {
-      ev.stopImmediatePropagation();
-      const st = ev.state;
-      if (typeof cbtNavIdx === "number" && typeof cbtNavStack !== "undefined" && Array.isArray(cbtNavStack)) {
-        if (st && st.cbtNav && typeof st.idx === "number") {
-          cbtNavIdx = st.idx;
-          cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
-          if (st.route) cbtNavStack[cbtNavIdx] = st.route;
-        } else if (cbtNavIdx > 0) {
-          cbtNavIdx--;
-          cbtNavStack = cbtNavStack.slice(0, cbtNavIdx + 1);
-        }
-      }
-      cbtBlitzBackConfirmOpen = true;
-      const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
-      if (typeof openFn === "function") {
-        openFn(
-          "⚡ Daily Blitz in Progress",
-          `<p class="muted" style="margin-bottom:14px;">Exit Daily 10-Q Blitz without finishing?</p>
-           <div class="btn-row">
-             <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtBlitzResumeFromBackConfirm()">Continue Blitz</button>
-             <button type="button" class="btn btn-danger-outline" onclick="cbtBlitzConfirmExitFromBack()">Exit Blitz</button>
-           </div>`
-        );
-        if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-      } else {
-        cbtBlitzConfirmExitFromBack();
-      }
-      return;
-    }
-    cbtStopBlitzMode();
-    setExamChrome(false);
-  },
-  true
-);
-
 
 /* =========================================================
    6. CLEAN "▦ All Qs" LABEL (NO HORIZONTAL STRIP IN LIVE EXAM)
@@ -2601,8 +2496,6 @@ function cbtExInitSmartSwipe() {
 ========================================================= */
 let cbtUvActive = false;
 let cbtUvState = null;
-let cbtUvBackConfirmOpen = false;
-let cbtUvBackFromPop = false;
 
 function cbtUvFlushCloudIfNeeded() {
   if (!cbtUvState) return;
@@ -2669,6 +2562,8 @@ function cbtOpenUniversalViewer(opts = {}) {
   };
 
   const uvFromRefresh = Boolean(opts.fromRefresh || window.__cbtUvFromRefresh);
+  if(!uvFromRefresh)cbtSnapshotCurrentEntry();
+  cbtUvState.originY=uvFromRefresh?(cbtNavStack[cbtNavIdx]?.scrollY||0):cbtGetScrollY();
   const alreadyUvState = Boolean(window.history.state && window.history.state.cbtUvDirect);
   if (!alreadyUvState) {
     if (uvFromRefresh) {
@@ -2688,67 +2583,13 @@ function cbtOpenUniversalViewer(opts = {}) {
   return true;
 }
 
-function cbtUvNeedsExitConfirm() {
-  return Boolean(cbtUvActive && cbtUvState && cbtUvState.mode === "practice" && !cbtUvState.finished);
-}
-
-function cbtRequestCloseUniversalViewer(fromPopstate = false) {
-  if (!cbtUvActive || !cbtUvState) return;
-  if (!cbtUvNeedsExitConfirm()) {
-    cbtCloseUniversalViewer(fromPopstate);
-    return;
-  }
-  cbtUvBackConfirmOpen = true;
-  cbtUvBackFromPop = Boolean(fromPopstate);
-  const solved = Object.keys(cbtUvState.localPicks || {}).length;
-  const msg =
-    solved > 0
-      ? `Exit <b>${esc(cbtUvState.title)}</b>? Your <b>${solved} solved</b> ${solved === 1 ? "question" : "questions"} will be saved.`
-      : `Exit <b>${esc(cbtUvState.title)}</b> Practice Mode?`;
-  const openFn = typeof cbtOrigOpenModal === "function" ? cbtOrigOpenModal : openModal;
-  if (typeof openFn === "function") {
-    openFn(
-      "🎯 Practice in Progress",
-      `<p class="muted" style="margin-bottom:14px;">${msg}</p>
-       <div class="btn-row">
-         <button type="button" class="btn btn-primary" style="flex:1;" onclick="cbtUvResumeFromBackConfirm()">Continue Practice</button>
-         <button type="button" class="btn btn-danger-outline" onclick="cbtUvConfirmExitFromBack()">Exit Practice</button>
-       </div>`
-    );
-    if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  } else {
-    cbtUvConfirmExitFromBack();
-  }
-}
-
-function cbtUvResumeFromBackConfirm() {
-  const wasPop = cbtUvBackFromPop;
-  cbtUvBackConfirmOpen = false;
-  cbtUvBackFromPop = false;
-  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
-  else if (typeof closeModal === "function") closeModal();
-  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  if (wasPop && cbtUvActive && cbtUvState && !(window.history.state && window.history.state.cbtUvDirect)) {
-    try {
-      window.history.pushState({ cbtUvDirect: true, src: cbtUvState.source }, "", `#uv_${Date.now()}`);
-    } catch (_) {}
-  }
-}
-
-function cbtUvConfirmExitFromBack() {
-  const wasPop = cbtUvBackFromPop;
-  cbtUvBackConfirmOpen = false;
-  cbtUvBackFromPop = false;
-  if (typeof cbtOrigCloseModal === "function") cbtOrigCloseModal();
-  else if (typeof closeModal === "function") closeModal();
-  if (typeof cbtSyncBodyModalLock === "function") cbtSyncBodyModalLock();
-  cbtCloseUniversalViewer(wasPop);
+function cbtRequestCloseUniversalViewer(fromPopstate=false){
+  if(cbtUvActive&&cbtUvState&&!cbtUvState.finished)return cbtRequestExit();
+  cbtCloseUniversalViewer(fromPopstate);
 }
 
 function cbtCloseUniversalViewer(fromPopstate = false) {
   if (!cbtUvActive || !cbtUvState) return;
-  cbtUvBackConfirmOpen = false;
-  cbtUvBackFromPop = false;
   const st = cbtUvState;
   cbtUvFlushCloudIfNeeded();
   cbtUvActive = false;
@@ -3182,28 +3023,6 @@ function cbtUvRenderScreen() {
 }
 
 // Capture-phase Hardware Back Button support for Universal 1-by-1 Viewer
-window.addEventListener(
-  "popstate",
-  (ev) => {
-    if (!cbtUvActive) return;
-    if (typeof cbtIgnoreNextPop === "number" && cbtIgnoreNextPop > 0) return;
-    if (ev.state && ev.state.cbtUvDirect) return;
-    const modOv = document.getElementById("modal-overlay");
-    if (modOv && !modOv.classList.contains("hidden")) {
-      if (cbtUvBackConfirmOpen) {
-        ev.stopImmediatePropagation();
-        cbtUvBackFromPop = true;
-        cbtUvConfirmExitFromBack();
-      }
-      return;
-    }
-    ev.stopImmediatePropagation();
-    cbtRequestCloseUniversalViewer(true);
-  },
-  true
-);
-
-
 /* =========================================================
    10. REAL CBT EXAM QUESTION FORMATTER (ALL SCREENS)
    - Automatically formats messy single-paragraph questions into

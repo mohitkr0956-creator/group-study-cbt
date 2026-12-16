@@ -322,6 +322,15 @@ async function loadPyqIndex(force=false,strict=false) {
   try {return await cbtIndexRequest(force);}
   catch(e){if(strict)throw e;return pyqIndexCache;}
 }
+async function cbtCatalogRead(force){
+  const source=cbtCatalog;
+  if(!force&&source&&cbtValid(source.owner)){
+    const snap=source.current||await source.ready;
+    if(!cbtValid(source.owner))return {docs:[]};
+    if(snap)return source.current||snap;
+  }
+  return fs.collection("pyqMeta").orderBy("createdAt","asc").get();
+}
 async function cbtIndexRequest(force) {
   const session = cbtSession();
   if (!currentUser) return pyqIndexCache;
@@ -332,14 +341,17 @@ async function cbtIndexRequest(force) {
   const req = (async () => {
     try {
       const [metaSnap, attSnap] = await Promise.all([
-        fs.collection("pyqMeta").orderBy("createdAt", "asc").get(),
+        cbtCatalogRead(force),
         fs.collection("personal").doc(uidSnap).collection("pyqAttempts").get()
       ]);
 
       if (!cbtValid(session)) return { uid: "", metas: [], attempts: {} };
-      const metas = metaSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const metas = ((!force&&cbtCatalog?.current)||metaSnap).docs.map(d=>({...d.data(),id:d.id}));
       const attempts = {};
-      attSnap.forEach((d) => { attempts[d.id] = d.data(); });
+      attSnap.forEach(d=>{
+        const row=d.data();
+        attempts[d.id]={...row,pyqId:d.id,_idConflict:!!row.pyqId&&row.pyqId!==d.id};
+      });
 
       if (currentUser && currentUser.id === uidSnap) {
         pyqIndexCache = { uid: uidSnap, metas, attempts, _hasSlimAttempts: false };
@@ -359,6 +371,7 @@ async function cbtIndexRequest(force) {
 }
 
 const cbtBankRevisions = new Map();
+const cbtBankEvidence=new WeakMap();
 async function fetchPyqQuestions(pyqId, force = false) {
   const session = cbtSession();
   // P1-9a Fix: Invalidate RAM cache automatically whenever meta.updatedAt is newer!
@@ -379,14 +392,25 @@ async function fetchPyqQuestions(pyqId, force = false) {
     try {
       const doc = await fs.collection("pyqBank").doc(pyqId).get();
       if (!cbtValid(session) || pyqBankLoadPromises[pyqId]!==entry) return [];
+      if(doc.metadata?.fromCache&&!doc.exists)throw Object.assign(Error("Not verified"),{code:"unavailable"});
       if (!doc.exists) {
+        const rows=[];
+        cbtBankEvidence.set(rows,"missing");
         delete pyqBankCache[pyqId];
         pyqBankCacheMetaTs[pyqId] = metaTs || 0;
-        return [];
+        return rows;
       }
       const data = doc.data() || {};
       cbtBankRevisions.set(pyqId, data.revision ?? data.updatedAt ?? 0);
       const qs = Array.isArray(data.questions) ? data.questions : [];
+      const reason=data.id && data.id!==pyqId?"identity":!Array.isArray(data.questions)?"malformed":!qs.length?"empty":null;
+      if(reason)cbtBankEvidence.set(qs,reason);
+      if(reason==="identity"){
+        delete pyqBankCache[pyqId];
+        const invalid=[];
+        cbtBankEvidence.set(invalid,reason);
+        return invalid;
+      }
       if (qs.length) pyqBankCache[pyqId] = qs;
       else delete pyqBankCache[pyqId];
       pyqBankCacheMetaTs[pyqId] = Math.max(metaTs, Number(data.updatedAt) || 0);
@@ -1559,7 +1583,7 @@ function openPyqPaletteDrawer(secIdxOverride = null) {
     </div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pyqRun.screenMode='summary'; renderPyqExamScreen();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); exitPyqExamEarly();">Exit Without Submit</button>
+      <button class="btn btn-outline btn-full" onclick="cbtRequestExit()">Exit Without Submit</button>
     </div>`;
 
   cbtDialogShow("palette-overlay");
@@ -1576,17 +1600,10 @@ function jumpPyqQ(secIdx, qIdx) {
   renderPyqExamScreen();
 }
 
-function exitPyqExamEarly() {
-  if (!confirm("Exit exam without submitting?")) return;
-  const meta = pyqActiveMeta;
-  stopPyqMode();
-  setExamChrome(false);
-  if (meta && meta.type === "full") openPyqFullMocksView(meta.examType);
-  else if (meta && meta.subject) openPyqSubjectView(meta.subject);
-  else switchTab("history");
-}
+function exitPyqExamEarly() { return cbtRequestExit(); }
 
 async function finalizePyqExam(isAuto) {
+  if(cbtExitPrompt?.kind==="pyqExam")cbtDismissExit();
   const session = cbtSession();
   pyqStopTimer();
   if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return;

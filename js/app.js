@@ -121,6 +121,10 @@ let historyStatusFilter = "all";
 ========================================================= */
 let cbtBootBlocked=false;
 let cbtStartupActive=false;
+// Duration markers only. No identifiers, network reporting or persistent logs.
+function cbtPerf(step){
+  try{performance.clearMarks("gapshap-"+step);performance.mark("gapshap-"+step);}catch(_){}
+}
 function cbtBeginStartup(label) {
   if (cbtStartupActive) return;
   setLoading(true,label);
@@ -511,11 +515,16 @@ async function loadMembersOnly() {
 let cbtCoreLoadPromise = null;
 let cbtLastCoreLoadMs = 0;
 
-async function loadCoreData() {
+async function loadCoreData(startup=false) {
   const owner = cbtSession();
   if (!cbtValid(owner)) return;
   if (cbtCoreLoadPromise) return cbtCoreLoadPromise;
   cbtCoreLoadPromise = (async () => {
+    if(startup && typeof fs.collection("members").onSnapshot==="function"){
+      await startRealtimeCoreSync(true);
+      if(cbtValid(owner))cbtLastCoreLoadMs=Date.now();
+      return;
+    }
     const [memSnap, subSnap, stSnap, attStSnap] = await Promise.all([
       fs.collection("members").orderBy("createdAt", "asc").get(),
       fs.collection("subjects").orderBy("createdAt", "asc").get(),
@@ -884,6 +893,7 @@ function cbtEndSession() {
   if(currentUser)for(const key of ["cbt_route_v2","cbt_nav_stack_v2","cbt_work_v20"]){
     try{localStorage.removeItem(cbtOwnerKey(key));}catch(_){}
   }
+  cbtExitPrompt=null;cbtExamBackConfirmOpen=false;
   cbtDialogs.length = 0;
   cbtLeaving = true;
   ++cbtEpoch;
@@ -898,6 +908,7 @@ function cbtEndSession() {
   pyqBulkQueue = [];
   cbtCoreLoadPromise = pqLoadPromise = pyqIndexLoadPromise = null;
   pyqBankLoadPromises = {};
+  statsBankStates.clear();statsJobs.clear();
   resetPersonalQuizzesCache();
   resetPyqCache();
   db.users = []; db.subjects = [];
@@ -994,6 +1005,7 @@ async function cbtAuthChanged(fbUser) {
   const gen = ++cbtEpoch;
   const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser?.uid;
   let bootError=false;
+  cbtPerf("auth");
   cbtBeginStartup("Opening GapShap CBT…");
   try {
     if (!fbUser) {
@@ -1021,6 +1033,7 @@ async function cbtAuthChanged(fbUser) {
       return;
     }
     if (cbtSetupMarker()?.email === fbUser.email) cbtSetupMarker(null);
+    cbtPerf("member");
     currentUser = { ...member.data(), id: fbUser.uid };
     await enterAppScreen(false);
   } catch (err) {
@@ -1040,6 +1053,7 @@ function cbtStartupFailure(message) {
   document.getElementById("boot-retry").classList.remove("hidden");
 }
 async function bootApp() {
+  cbtPerf("boot");
   document.getElementById("boot-retry").onclick=()=>location.reload();
   try {
     cbtForgetOldKey();
@@ -1146,7 +1160,15 @@ async function enterAppScreen(fromCache = false) {
   if (!fromCache) setLoading(true, "Loading tests...");
   try {
     try { localStorage.setItem("cbt_has_session", "1"); } catch (_) {}
-    if (!fromCache) await loadCoreData();
+    // Only entered after the server membership check. Begin independent reads together.
+    const core=fromCache?Promise.resolve():loadCoreData(true);
+    const prefs=cbtCloudSyncLoad(false).then(()=>{if(cbtValid(owner))cbtPerf("preferences");}).catch(()=>{});
+    const route=cbtGetPersistedSessionRoute();
+    if(!fromCache && route?.type==="tab" && ["stats","history"].includes(route.tab)){
+      loadPyqIndex(false,true).catch(()=>{});
+      if(route.tab==="history")loadPersonalQuizzes(false,true).catch(()=>{});
+    }
+    if(!fromCache)await Promise.all([core,prefs]);
     if (!cbtValid(owner)) return;
     const pendingV2 = typeof cbtGetPersistedSessionRoute === "function" ? cbtGetPersistedSessionRoute() : null;
     const isFullScreenRestore = Boolean(
@@ -1162,25 +1184,12 @@ async function enterAppScreen(fromCache = false) {
     document.getElementById("user-badge").textContent =
       `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
     document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
-    if (typeof cbtCloudSyncLoad === "function") {
-      if (fromCache) cbtCloudSyncLoad(false).catch(() => {});
-      else await cbtCloudSyncLoad(false).catch(() => {});
-    }
     if (!isFullScreenRestore && !pendingV2) setLoading(false);
     if (!cbtValid(owner)) return;
     await restoreSavedRoute();
     if (!cbtValid(owner)) return;
+    cbtPerf("route");
     setLoading(false);
-    // Silent background RAM pre-warm from Firestore (zero localStorage bloat!)
-    if (typeof loadPyqIndex === "function" && currentUser) {
-      const uidSnap = currentUser.id, warmToken=cbtViewToken();
-      setTimeout(() => {
-        if (cbtViewValid(warmToken) && currentUser.id === uidSnap && !examSubjectId && !cbtBlockedRoute && activeTab!=="stats" && activeTab!=="history") {
-          loadPyqIndex(false).catch(() => {});
-        }
-      }, 250);
-    }
-
     if (fromCache) {
       const oldSig = getCoreSig();
       loadCoreData().then(() => {
@@ -1236,6 +1245,7 @@ async function enterAppScreen(fromCache = false) {
     if (!cbtValid(owner)) return;
     if (err.code === "permission-denied") return cbtLogout();
     unavailable=true;
+    stopRealtimeCoreSync();
     cbtStartupFailure("Could not load your account. Reconnect and retry.");
   } finally {
     if(cbtValid(owner)){cbtEntering=false;if(!unavailable)setLoading(false);}
@@ -3194,7 +3204,7 @@ function openPaletteDrawer(targetAuthorId = null) {
     </div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); openExamSummary();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="closePaletteDrawer(); switchTab('live');">Exit Screen (Timer Keeps Running)</button>
+      <button class="btn btn-outline btn-full" onclick="cbtRequestExit()">Exit Screen (Timer Keeps Running)</button>
     </div>
   `;
 
@@ -3314,6 +3324,7 @@ function confirmFinalSubmit(subId) {
 }
 
 async function finalizeSubjectExam(subId, isAuto) {
+  if(cbtExitPrompt?.kind==="exam")cbtDismissExit();
   stopAllTimers();
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
 
