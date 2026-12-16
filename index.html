@@ -7,7 +7,11 @@
   <title>Group Study CBT — Exam Center</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://www.gstatic.com" />
+  <link media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js" />
+  <link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js" />
+  <link rel="preload" as="script" href="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <script>
@@ -19,7 +23,7 @@
       }
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="css/style.css" integrity="sha384-UCV7vbxSuForugr7+jCHoEo78mlvprL995myodH0vP+ZAYKWzgeK8bU6UaVSNw8z" />
+  <link rel="stylesheet" href="css/style.css" integrity="sha384-udagAfmdd4AnW8tvxMjGgzzB/bcTE0f7MMvcqJk7NAZ5SW9V3Rcs5KYEGeomNTuf" />
 </head>
 <body>
 
@@ -176,16 +180,16 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js" integrity="sha384-0sBgeDsFGx1gjsMojFyeV2hBXOMuwS0Z8L4rppQ/tpXw20CG7V/2Krf/9tSBFgOY"></script>
-  <script src="js/app-engine.js" integrity="sha384-98S7dQHkHI2QQeMSVoDovGWshsWYe2Y+yWGgHcAzPrnQkTzqt0+0i31LiqTCVy7+"></script>
+  <script src="js/app.js" integrity="sha384-wYguKNMUZ5l9XTOdvEGKVl0EDzjbnihieW/sYxi/QBF0jTpU1kNjl3YALRpfaPLj"></script>
+  <script src="js/app-engine.js" integrity="sha384-wJ3K7TGNO3flERFv2LtmqsK7+NbwX9nj1LIGJUSZ/8HU1u9N0LTk9MixrVf3JGyi"></script>
   <script src="js/ai-engine.js" integrity="sha384-frpM6DQOvfAfW8pbGaDBI6QNYIZio5/TcQq1mLSnqW7r80QwZASlahT1NuLg3lY6"></script>
-  <script src="js/premium.js" integrity="sha384-9vi+05CNDdFy+rJ2+ZMUPImsXrIjR1zgZ6p8Z+MHi0MFg4B8lC/+BJrWazKxWQOq"></script>
-  <script src="js/pyq.js" integrity="sha384-06JK8ETHXbS8AHVZEBx1UIXAtma7WYumaapIusr/SnGIcEdsr4pCZRqqxd3MC6N6"></script>
+  <script src="js/premium.js" integrity="sha384-E2+bUg9DqQ0/KdqUrzZ/3c+c/UkuCSnmhL/PaxjCdo3NDvtD8YpqBxkMoMRbFWWw"></script>
+  <script src="js/pyq.js" integrity="sha384-ZbIG8ZstVaThuDwTpsVZK0OBaOA0jfkl4jIa0U7q/YRiI6z7dRGqhwUtxNXu5ria"></script>
   <script src="js/pyq-studio.js" integrity="sha384-FxmzJi1FWRYn58th1S9Y827yAHD+HdtTDIhwP0Kp0CWTjJ3FbwxcGKJ7+ZqQo9ms"></script>
   <script src="js/pyq-audit.js" integrity="sha384-2KVc4DH6YGzSap7rzWzns7l+tKzJm223pHCz+Ekpm2prJGavwd3hegbVHeikoMEV"></script>
   <script src="js/core-patch.js" integrity="sha384-sqeHxZles47RxGrRj8dnyKFdtvRFSDJIzrYiWQ2EsNDSKaMd2cubtEAEFp3h51Xh"></script>
   <script src="js/phase2-patch.js" integrity="sha384-6ZynSHBGLZNjnLZoLnNp1zbwdVHZ6fffP6IruupNT6D9FFHobV2d4ekgFTcqcuxk"></script>
-  <script src="js/extras.js" integrity="sha384-SrT7+VevlE/qBxMBlpAbaEybf8DTWKUHOKJY2/gC58JYIAXRwNrc2KJYVVznEjCp"></script>
+  <script src="js/extras.js" integrity="sha384-0bkTcZvIxXOfA7SrC/knnbw2CpFX7WD6v2SXiwXNCmqc97IeeAdZUNc3GyYWX58p"></script>
   <script>
     if ("serviceWorker" in navigator && /^https?:$/i.test(location.protocol)) {
       window.addEventListener("load", function () {

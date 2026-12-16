@@ -1,17 +1,17 @@
-const CACHE_NAME = "gapshap-cbt-v21";
+const CACHE_NAME = "gapshap-cbt-v22";
 const DIGESTS = {
-  "./index.html": "442e4d1bf819e613032e101992520765f5c5b689ca2ec4ed610238c32f5f0978",
-  "./css/style.css": "7d57a54a886844b4022ea0be82624d89d9f53d535682e52c5df7e913cf06bc2b",
-  "./js/app.js": "9d59621753fe0fcd1087e0699fe9f4ca416bc904bfb8bc10497ba10a02d46a95",
-  "./js/app-engine.js": "6c36954108c2eb6e53e67dbd9e6e09a94bb15e02bfeb7031c9ec590d2f86fa9f",
+  "./index.html": "e5ec5c0ccd91aee66c7671e23000335b90d04c6b633e29620046c50eac57b72e",
+  "./css/style.css": "6bbdfaa79b20bf405992dab7e6c0340a10c9cdcc2f091bc3752e7052b9e166a5",
+  "./js/app.js": "bb31dfc273e60876956eb06c73dd9ce55b980fcd2505ccc652dc6b42b5f14aed",
+  "./js/app-engine.js": "98605a2f6e520fc0e52241a623a8a10de61fb8a54880de005b4480fc35da4887",
   "./js/ai-engine.js": "0361cd2072f22d4364326b2bbf5b4010feffbfb39ec7134c1a3e507cb6f35229",
-  "./js/premium.js": "f90ab9b17e5b7a8e4b2f75200d0d737f51e269e315b14696a078247cbf50693e",
-  "./js/pyq.js": "fa3f4fa9b909e8df026f02390953e5ea1821f36f5b29730651476b0e6443793a",
+  "./js/premium.js": "78fad1afc4961c35b3f54780ffc7906ff44ac35041081953a881180bcde5384a",
+  "./js/pyq.js": "cd53f58ab93abd07e658aa228b9f4b2c35d561178686948f4ab6b8eadf2e7cd3",
   "./js/pyq-studio.js": "1a8b19717ff6e280efa8fd1d3c075a1e8f5b816d81aac563602face13ab33bbd",
   "./js/pyq-audit.js": "b61dd65bfbb5e2036b7cecd05ce57d967e0f0654d3d2fa323b3e5ca987215c71",
   "./js/core-patch.js": "e3f9052d520e2328ba68fccae6214c5eae7a7f3fc5a62c0c5ba19bed85b110b4",
   "./js/phase2-patch.js": "97cc4ec0f3b30d714341ab15fdd7e605f729671bf79b1aaf03b7d9078fa0c9dc",
-  "./js/extras.js": "8a249cd658a6257d0fdc6a6338df3b074fd188d5d0df0ea73921c2679bc622a6",
+  "./js/extras.js": "027d950b8d3bafe692a788e20b41cb5ec8314756fa3591a03c07927dc4eb16fd",
   "./manifest.json": "d797e6747032a193550712424c7123397c0323cb07e871201757f8c6c088de57",
   "./icon.svg": "fd24a938ef2115545b8851242655ff80e485b20d20c611df7dc894f9c30b0b5b"
 };
