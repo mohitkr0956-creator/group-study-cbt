@@ -194,6 +194,7 @@ function splitQuestionsIntoParts(title, questions, enabled, isFull) {
 }
 
 async function openPyqUploadStudio(type = "chapter", editId = null, presetSubject = null) {
+  const screenOwner=cbtViewToken();
   if (!currentUser || currentUser.role !== "admin") {
     showToast("Only Admin can upload PYQs.", "warn");
     return;
@@ -222,9 +223,12 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
     setLoading(true, "Loading PYQ for editing...");
     try {
       await loadPyqIndex(false);
+      if(!cbtViewValid(screenOwner))return;
       const meta = pyqIndexCache.metas.find((m) => m.id === editId);
       const qs = await fetchPyqQuestions(editId, true);
-      if (!meta) {
+      if(!cbtViewValid(screenOwner))return;
+      if (!meta || !qs?.length) {
+        if(cbtIsRestoring)throw Error("Missing bank");
         showToast("PYQ not found.", "warn");
         return;
       }
@@ -268,7 +272,7 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       };
       pyqStudio._origSig = cbtPyqStudioEditSig(pyqStudio);
     } finally {
-      setLoading(false);
+      if(cbtViewValid(screenOwner))setLoading(false);
     }
   } else {
     const isFull = type === "full";

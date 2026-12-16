@@ -835,6 +835,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
   }
 
   const generation = ++cbtAuditOpenId;
+  const screenOwner=cbtViewToken();
   const routeGen = cbtRestoreGeneration;
   cbtSavePyqAuditSessionSnap();
   stopAllTimers();
@@ -846,7 +847,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
   setLoading(true, "Loading chapters for AI Audit...");
   try {
     const owner = cbtSession();
-    await loadPyqIndex(Boolean(forceFresh));
+    await loadPyqIndex(Boolean(forceFresh),cbtIsRestoring);
     if (!cbtValid(owner) || generation !== cbtAuditOpenId || routeGen !== cbtRestoreGeneration || !pyqViewActive) return;
     const items =
       scopeType === "full"
@@ -909,7 +910,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
     window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqBulkAuditScreen();
   } finally {
-    if (generation === cbtAuditOpenId) setLoading(false);
+    if (generation === cbtAuditOpenId && cbtViewValid(screenOwner)) setLoading(false);
   }
 }
 

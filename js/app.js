@@ -119,8 +119,21 @@ let historyStatusFilter = "all";
 /* =========================================================
    HELPERS, LOADER, HAPTIC & TOAST
 ========================================================= */
+let cbtBootBlocked=false;
+let cbtStartupActive=false;
+function cbtBeginStartup(label) {
+  if (cbtStartupActive) return;
+  setLoading(true,label);
+  cbtStartupActive=true;
+}
+function cbtFinishStartup() {
+  cbtStartupActive=false;
+  setLoading(false);
+}
 function setLoading(show, text = "Syncing...") {
-  document.getElementById("loader-text").textContent = text;
+  if(cbtStartupActive || (!show && cbtBootBlocked)) return;
+  const label=document.getElementById("loader-text");
+  if(show && label.textContent!==text) label.textContent=text;
   document.getElementById("loader-overlay").classList.toggle("hidden", !show);
 }
 
@@ -858,6 +871,7 @@ function cbtForgetOldKey() {
   try { sessionStorage.removeItem("cbt_gemini_key"); } catch (_) {}
 }
 function cbtEndSession() {
+  cbtStartupActive=false;
   cbtForgetOldKey();
   if (cbtLeaving) return;
   // Persist local work before clearing state. Never write as the incoming user.
@@ -866,6 +880,9 @@ function cbtEndSession() {
       cbtSavePyqAuditSessionSnap, () => cbtSaveExamShieldNow(false)]) {
       try { save?.(); } catch (_) {}
     }
+  }
+  if(currentUser)for(const key of ["cbt_route_v2","cbt_nav_stack_v2","cbt_work_v20"]){
+    try{localStorage.removeItem(cbtOwnerKey(key));}catch(_){}
   }
   cbtDialogs.length = 0;
   cbtLeaving = true;
@@ -972,9 +989,12 @@ async function cbtAuthChanged(fbUser) {
     return;
   }
   if (isAuthBusy) return;
+  cbtBootBlocked=false;
+  document.getElementById("boot-retry").classList.add("hidden");
   const gen = ++cbtEpoch;
   const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser?.uid;
-  setLoading(true, "Checking membership...");
+  let bootError=false;
+  cbtBeginStartup("Opening GapShap CBT…");
   try {
     if (!fbUser) {
       const cfg = await fs.collection("meta").doc("config").get();
@@ -1006,21 +1026,28 @@ async function cbtAuthChanged(fbUser) {
   } catch (err) {
     if (!same()) return;
     if (fbUser && err.code === "permission-denied") return cbtLogout();
-    document.getElementById("login-screen").classList.add("active");
-    document.getElementById("login-error").textContent = "Membership check unavailable. Reconnect and reload.";
+    bootError=true;
+    cbtStartupFailure("Membership check unavailable. Reconnect and retry.");
   } finally {
-    if (gen === cbtEpoch) setLoading(false);
+    if (gen === cbtEpoch && !bootError) cbtFinishStartup();
   }
 }
+function cbtStartupFailure(message) {
+  cbtStartupActive=false;
+  cbtBootBlocked=true;
+  document.getElementById("login-screen").classList.remove("active");
+  setLoading(true,message);
+  document.getElementById("boot-retry").classList.remove("hidden");
+}
 async function bootApp() {
+  document.getElementById("boot-retry").onclick=()=>location.reload();
   try {
     cbtForgetOldKey();
-    localStorage.removeItem("cbt_core_cache");
-  } catch (_) {}
-  if (!initFirebase()) return;
-  cbtAttachEngineAuthListeners();
+    try {localStorage.removeItem("cbt_core_cache");} catch (_) {}
+    if (!initFirebase()) return cbtStartupFailure("Firebase configuration unavailable.");
+    cbtAttachEngineAuthListeners();
+  } catch (_) { cbtStartupFailure("Startup failed. Reconnect and retry."); }
 }
-
 
 // FIRST-TIME ADMIN SETUP SUBMIT
 document.getElementById("setup-admin-form").addEventListener("submit", async (e) => {
@@ -1097,7 +1124,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   error.textContent = "";
   isAuthBusy = true;
   ++cbtEpoch;
-  setLoading(true, "Signing in...");
+  cbtBeginStartup("Signing in…");
   try {
     const email = cbtLoginAddress(id);
     await auth.signInWithEmailAndPassword(email, pinToPassword(secret));
@@ -1106,14 +1133,16 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   } finally {
     field.value = "";
     isAuthBusy = false;
-    setLoading(false);
   }
   if (auth.currentUser && !currentUser) await cbtAuthChanged(auth.currentUser);
+  else if (!auth.currentUser) cbtFinishStartup();
 });
 
 
 async function enterAppScreen(fromCache = false) {
   const owner = cbtSession();
+  cbtEntering=true;
+  let unavailable=false;
   if (!fromCache) setLoading(true, "Loading tests...");
   try {
     try { localStorage.setItem("cbt_has_session", "1"); } catch (_) {}
@@ -1137,16 +1166,16 @@ async function enterAppScreen(fromCache = false) {
       if (fromCache) cbtCloudSyncLoad(false).catch(() => {});
       else await cbtCloudSyncLoad(false).catch(() => {});
     }
-    if (!isFullScreenRestore) setLoading(false);
+    if (!isFullScreenRestore && !pendingV2) setLoading(false);
     if (!cbtValid(owner)) return;
     await restoreSavedRoute();
     if (!cbtValid(owner)) return;
     setLoading(false);
     // Silent background RAM pre-warm from Firestore (zero localStorage bloat!)
     if (typeof loadPyqIndex === "function" && currentUser) {
-      const uidSnap = currentUser.id;
+      const uidSnap = currentUser.id, warmToken=cbtViewToken();
       setTimeout(() => {
-        if (cbtValid(owner) && currentUser.id === uidSnap && !examSubjectId) {
+        if (cbtViewValid(warmToken) && currentUser.id === uidSnap && !examSubjectId && !cbtBlockedRoute && activeTab!=="stats" && activeTab!=="history") {
           loadPyqIndex(false).catch(() => {});
         }
       }, 250);
@@ -1155,7 +1184,7 @@ async function enterAppScreen(fromCache = false) {
     if (fromCache) {
       const oldSig = getCoreSig();
       loadCoreData().then(() => {
-        if (!currentUser) return;
+        if (!cbtValid(owner)) return;
         if (!db.users.some((u) => u.id === currentUser.id)) {
           document.getElementById("btn-logout").click();
           return;
@@ -1206,9 +1235,10 @@ async function enterAppScreen(fromCache = false) {
     console.error(err);
     if (!cbtValid(owner)) return;
     if (err.code === "permission-denied") return cbtLogout();
-    showToast("Failed to load data. Reconnect and reload.", "warn");
+    unavailable=true;
+    cbtStartupFailure("Could not load your account. Reconnect and retry.");
   } finally {
-    setLoading(false);
+    if(cbtValid(owner)){cbtEntering=false;if(!unavailable)setLoading(false);}
   }
 }
 
@@ -1278,13 +1308,14 @@ document.getElementById("btn-logout").addEventListener("click", cbtLogout);
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     haptic(10);
-    ++cbtRestoreGeneration;
-    cbtIsRestoring = false;
+    cbtCancelRestore();
     switchTab(btn.dataset.tab);
   });
 });
 
 async function switchTab(tab) {
+  if(!cbtIsRestoring)cbtCancelRestore();
+  const viewToken=cbtViewToken();
   stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
   if (typeof stopPyqMode === "function") stopPyqMode();
@@ -1318,7 +1349,7 @@ async function switchTab(tab) {
   if (tab === "create") renderCreateTab();
   if (tab === "live") renderLiveTab();
   if (tab === "history") renderHistoryTab();
-  if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
+  if (tab === "stats" && typeof renderStatsTab === "function") return renderStatsTab();
 
   // Realtime onSnapshot live hone par har tab switch par 4 collections dobara download mat karo!
   const isLiveSynced = typeof cbtLiveReady !== "undefined" && cbtLiveReady && typeof cbtLiveUid !== "undefined" && currentUser && cbtLiveUid === currentUser.id;
@@ -1328,6 +1359,7 @@ async function switchTab(tab) {
   const oldSig = getCoreSig();
   try {
     await loadCoreData();
+    if(!cbtViewValid(viewToken))return;
     updateLiveNavDot();
     const tag = document.activeElement ? document.activeElement.tagName : "";
     const isRevOn =
@@ -2020,6 +2052,7 @@ async function cbtSetSubjectArchived(subId, archived) {
    PRIVATE QUESTION BUILDER (AUTO-GROW + BULK PASTE + AI)
 ========================================================= */
 async function openBuilder(subId) {
+  const screenOwner=cbtViewToken();
   const owner = cbtSession();
   if (!cbtValid(owner)) return;
   const sub = db.subjects.find((s) => s.id === subId);
@@ -2035,6 +2068,7 @@ async function openBuilder(subId) {
   setLoading(true, "Loading your private draft...");
   try {
     await fetchMySet(subId);
+    if(!cbtViewValid(screenOwner))return;
     if (!cbtValid(owner)) return;
     saveRoute({ view: "builder", tab: "create", subId });
     renderBuilderView();
@@ -2042,7 +2076,7 @@ async function openBuilder(subId) {
     if (!cbtValid(owner)) return;
     showToast("Could not load draft.", "warn");
   } finally {
-    if (cbtValid(owner)) setLoading(false);
+    if(cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -2463,6 +2497,7 @@ function renderLiveTab() {
    REAL EXAM CENTER CBT RUNNER
 ========================================================= */
 async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0) {
+  const screenOwner=cbtViewToken();
   const sub = db.subjects.find((s) => s.id === subId);
   const owner = cbtSession();
   if (!sub || sub.status !== "live" || sub.archived || isSubjectTimeLocked(sub)) {
@@ -2485,9 +2520,11 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
   try {
     if (!usedInstantLive) {
       await fetchLiveExamData(subId);
+      if(!cbtViewValid(screenOwner))return;
     } else {
       try {
         const doc = await fs.collection("attempts").doc(key).get();
+        if(!cbtViewValid(screenOwner))return;
         if (!cbtValid(owner)) return;
         if (doc.exists) {
           const remote = doc.data(), local = db.attempts[key];
@@ -2506,12 +2543,12 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     const sets = getEligibleSetsForUser(subId, currentUser.id);
     if (!sets.length || !cbtCheckPaper(sub,sets)) {
       showToast("Paper missing or question IDs conflict. Reload or contact admin.", "warn");
-      setLoading(false);
+      if(cbtViewValid(screenOwner))setLoading(false);
       return;
     }
 
     if (db.attempts[key] && db.attempts[key].submittedAt) {
-      setLoading(false);
+      if(cbtViewValid(screenOwner))setLoading(false);
       return jumpToMyResult(subId);
     }
 
@@ -2522,6 +2559,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
         }).catch(() => {});
       } else {
         await cbtSyncServerTimeOffset(false);
+        if(!cbtViewValid(screenOwner))return;
       }
     }
 
@@ -2546,6 +2584,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
         start.set(fs.collection("attempts").doc(key),db.attempts[key]);
         start.set(fs.collection("attemptStatus").doc(key),{subjectId:subId,userId:owner.uid,submitted:false,submittedAt:null});
         await start.commit();
+        if(!cbtViewValid(screenOwner))return;
       }
       catch (err) { if (cbtValid(owner)) delete db.attempts[key]; throw err; }
       if (!cbtValid(owner)) return;
@@ -2564,8 +2603,9 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
 
     // 0-Second Lock: Agar time pehle hi khatam ho chuka hai to screen khole bina seedha auto-submit karo!
     if (getRemainingSeconds(sub, db.attempts[key]) <= 0) {
-      setLoading(false);
+      if(cbtViewValid(screenOwner))setLoading(false);
       await finalizeSubjectExam(subId, true);
+      if(!cbtViewValid(screenOwner))return;
       return;
     }
 
@@ -2589,10 +2629,12 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     renderExamScreen();
     startExamTimerLoop(sub);
   } catch (err) {
+    if(!cbtViewValid(screenOwner))return;
+    if(cbtIsRestoring)throw err;
     console.error(err);
     showToast("Server time lock is active or network error occurred.", "warn");
   } finally {
-    setLoading(false);
+    if(cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -3539,6 +3581,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
 }
 
 async function openHistorySubject(subId) {
+  const screenOwner=cbtViewToken();
   haptic(10);
   cbtSetNavActiveTab("history");
   if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
@@ -3566,13 +3609,17 @@ async function openHistorySubject(subId) {
   setLoading(true, "Loading ranking...");
   try {
     if (!isLiveSynced) await loadCoreData();
+    if(!cbtViewValid(screenOwner))return;
     const unlocked = await fetchHistorySubjectData(subId);
+    if(!cbtViewValid(screenOwner))return;
     renderHistoryLeaderboard(unlocked);
   } catch (err) {
+    if(!cbtViewValid(screenOwner))return;
+    if(cbtIsRestoring)throw err;
     console.error(err);
     showToast("Failed to load test history.", "warn");
   } finally {
-    setLoading(false);
+    if(cbtViewValid(screenOwner))setLoading(false);
   }
 }
 

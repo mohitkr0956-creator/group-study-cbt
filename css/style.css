@@ -3349,7 +3349,8 @@ html[data-theme="dark"] .vault-ans-box .cbt-exp-list li::marker {
   color: #34d399;
 }
 /* v18 — keep long labels, math and keyboard focus inside the viewport. */
-:is(button,a,input,textarea,select,[tabindex]):focus-visible {
+html:not([data-cbt-pointer]) :is(button,a,[tabindex]):focus-visible,
+:is(input,textarea,select,[contenteditable]):focus-visible {
   outline: 3px solid #38bdf8;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px #10213c;
@@ -3390,3 +3391,34 @@ html[data-theme="dark"] .vault-ans-box .cbt-exp-list li::marker {
   }
   .cbt-slide-in-prev, .cbt-slide-in-next { animation: none !important; }
 }
+
+/* v20: use modality, not blur(), to keep keyboard and editable focus intact. */
+html[data-cbt-pointer] :is(button,a[href],[role=button],[tabindex],[onclick]):focus:not(input,textarea,select,[contenteditable]):not(.is-current,[aria-current="true"],[aria-selected="true"]) {
+  outline: none !important;
+}
+:is(button,a[href],[role=button],[tabindex],[onclick],.card,.nav-item,.icon-btn) {
+  -webkit-tap-highlight-color: transparent;
+}
+html:not([data-cbt-pointer]) :is(button,a[href],[role=button],[tabindex]):focus-visible {
+  outline: 3px solid #38bdf8;
+  outline-offset: 2px;
+}
+#boot-retry { margin-top: 12px; }
+.cbt-stats-loading { min-height: 160px; }
+#stats-chart-scroll { min-height: 148px; }
+#pyq-stats-widget { min-height: 100px; }
+#vault-section-anchor { flex-wrap: wrap; gap: 8px; }
+#vault-section-anchor > * { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.cbt-bank-status { font-size: 12px; line-height: 1.45; color: var(--text); }
+#stats-vault-root .anim-in, #pyq-stats-widget .anim-in { animation: none; }
+@media (max-width: 420px) {
+  #vault-section-anchor { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #vault-section-anchor .btn { min-height: 44px; justify-self: start; }
+  .vault-ctrl-card select, .vault-ctrl-card .btn { min-width: 0; max-width: 100%; white-space: normal; }
+  .vault-ctrl-card .grid-2 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+
+#vault-section-anchor .vault-reserved {visibility:hidden;pointer-events:none}
+#stats-vault-root .vault-partial {display:grid;align-items:center;font-size:12px;line-height:1.35}
+#stats-vault-root .vault-partial, #stats-vault-root [onclick="startLeitnerDueQuiz()"] {min-height:44px;box-sizing:border-box}
+#stats-vault-root .uv-panel-hint {min-height:3em}

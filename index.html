@@ -19,21 +19,22 @@
       }
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="css/style.css" integrity="sha384-8YgIOPMxoPJAiMcnXUBdX/KZ0vDSl8RWL5PtYB1X44X3Hb/rpMgzZ9U6zn4Hoa9V" />
+  <link rel="stylesheet" href="css/style.css" integrity="sha384-UCV7vbxSuForugr7+jCHoEo78mlvprL995myodH0vP+ZAYKWzgeK8bU6UaVSNw8z" />
 </head>
 <body>
 
   <!-- LOADING OVERLAY -->
-  <div id="loader-overlay" class="loader-overlay hidden">
+  <div id="loader-overlay" class="loader-overlay">
     <div class="spinner"></div>
-    <div id="loader-text" role="status">Syncing...</div>
+    <div id="loader-text" role="status">Opening GapShap CBT…</div>
+    <button id="boot-retry" class="btn btn-primary hidden" type="button">Retry startup</button>
   </div>
 
   <!-- SMOOTH TOAST NOTIFICATION -->
   <div id="toast-container" role="status" aria-live="polite" aria-atomic="true" class="toast-container"></div>
 
   <!-- LOGIN / FIRST-TIME SETUP SCREEN -->
-  <section id="login-screen" class="screen active">
+  <section id="login-screen" class="screen">
     <div class="login-bg-orb orb-1"></div>
     <div class="login-bg-orb orb-2"></div>
     <div class="login-bg-orb orb-3"></div>
@@ -175,13 +176,13 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js" integrity="sha384-GBrtVEDiG1GcEsN5M2wX76ZvIC8VRMozxzOx3JB0sbwGtwYJMjZXANkg6EqCFs/A"></script>
-  <script src="js/app-engine.js" integrity="sha384-f6gTkBljTuMDu8AFa+YCiXzOkDW9C/SY5c6ZaCxV0p8EJYYV5d7zgcgkAC43jXlv"></script>
+  <script src="js/app.js" integrity="sha384-0sBgeDsFGx1gjsMojFyeV2hBXOMuwS0Z8L4rppQ/tpXw20CG7V/2Krf/9tSBFgOY"></script>
+  <script src="js/app-engine.js" integrity="sha384-98S7dQHkHI2QQeMSVoDovGWshsWYe2Y+yWGgHcAzPrnQkTzqt0+0i31LiqTCVy7+"></script>
   <script src="js/ai-engine.js" integrity="sha384-frpM6DQOvfAfW8pbGaDBI6QNYIZio5/TcQq1mLSnqW7r80QwZASlahT1NuLg3lY6"></script>
-  <script src="js/premium.js" integrity="sha384-Q1gPb3rZfZcmZb/iBti8fL9Cyvb1f8UIjBxUGcZZKQRnpFKi+28Tl+IV+3UqY7tp"></script>
-  <script src="js/pyq.js" integrity="sha384-3u1Oiq+7MnBN6VHEt0SkbSLdeieA7tA7ObAouWZBURRuY2eJJsJIlOcp3fPvLpxJ"></script>
-  <script src="js/pyq-studio.js" integrity="sha384-RPsJlhhlsgbtHLVxlerfikI8X/GQ5+rLkARvHcqKAyzMW7lgOimUoNzgsLHexyk/"></script>
-  <script src="js/pyq-audit.js" integrity="sha384-EFh/lCzE1PGXMh2bUJBEgVrFbcKLEDgp9wwWXTQXtAcvGiA++F/vPeLxK1x7njOW"></script>
+  <script src="js/premium.js" integrity="sha384-9vi+05CNDdFy+rJ2+ZMUPImsXrIjR1zgZ6p8Z+MHi0MFg4B8lC/+BJrWazKxWQOq"></script>
+  <script src="js/pyq.js" integrity="sha384-06JK8ETHXbS8AHVZEBx1UIXAtma7WYumaapIusr/SnGIcEdsr4pCZRqqxd3MC6N6"></script>
+  <script src="js/pyq-studio.js" integrity="sha384-FxmzJi1FWRYn58th1S9Y827yAHD+HdtTDIhwP0Kp0CWTjJ3FbwxcGKJ7+ZqQo9ms"></script>
+  <script src="js/pyq-audit.js" integrity="sha384-2KVc4DH6YGzSap7rzWzns7l+tKzJm223pHCz+Ekpm2prJGavwd3hegbVHeikoMEV"></script>
   <script src="js/core-patch.js" integrity="sha384-sqeHxZles47RxGrRj8dnyKFdtvRFSDJIzrYiWQ2EsNDSKaMd2cubtEAEFp3h51Xh"></script>
   <script src="js/phase2-patch.js" integrity="sha384-6ZynSHBGLZNjnLZoLnNp1zbwdVHZ6fffP6IruupNT6D9FFHobV2d4ekgFTcqcuxk"></script>
   <script src="js/extras.js" integrity="sha384-SrT7+VevlE/qBxMBlpAbaEybf8DTWKUHOKJY2/gC58JYIAXRwNrc2KJYVVznEjCp"></script>

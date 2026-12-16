@@ -318,11 +318,15 @@ function cbtHydratePyqIndexFromSession() {
 let pyqIndexLoadPromise = null;
 let pyqBankLoadPromises = {};
 
-async function loadPyqIndex(force = false) {
+async function loadPyqIndex(force=false,strict=false) {
+  try {return await cbtIndexRequest(force);}
+  catch(e){if(strict)throw e;return pyqIndexCache;}
+}
+async function cbtIndexRequest(force) {
   const session = cbtSession();
   if (!currentUser) return pyqIndexCache;
   if (!force && pyqIndexCache.uid === currentUser.id && !pyqIndexCache._hasSlimAttempts) return pyqIndexCache;
-  if (!force && pyqIndexLoadPromise) return pyqIndexLoadPromise;
+  if (pyqIndexLoadPromise) return pyqIndexLoadPromise;
 
   const uidSnap = currentUser.id;
   const req = (async () => {
@@ -344,7 +348,7 @@ async function loadPyqIndex(force = false) {
       return pyqIndexCache;
     } catch (err) {
       console.error("PYQ index load error:", err);
-      return cbtValid(session) ? pyqIndexCache : { uid: "", metas: [], attempts: {} };
+      throw err;
     } finally {
       if (pyqIndexLoadPromise === req) pyqIndexLoadPromise = null;
     }
@@ -366,12 +370,15 @@ async function fetchPyqQuestions(pyqId, force = false) {
   const isStale = metaTs > 0 && (!cachedTs || metaTs > cachedTs);
 
   if (!force && !isStale && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
-  if (!force && !isStale && pyqBankLoadPromises[pyqId]) return pyqBankLoadPromises[pyqId];
+  const existing=pyqBankLoadPromises[pyqId];
+  if(existing && cbtValid(existing.owner) && existing.ts===metaTs) return existing.req;
 
-  const req = (async () => {
+  const entry={owner:session,ts:metaTs};
+  pyqBankLoadPromises[pyqId]=entry;
+  const req = entry.req = (async () => {
     try {
       const doc = await fs.collection("pyqBank").doc(pyqId).get();
-      if (!cbtValid(session)) return [];
+      if (!cbtValid(session) || pyqBankLoadPromises[pyqId]!==entry) return [];
       if (!doc.exists) {
         delete pyqBankCache[pyqId];
         pyqBankCacheMetaTs[pyqId] = metaTs || 0;
@@ -385,11 +392,11 @@ async function fetchPyqQuestions(pyqId, force = false) {
       pyqBankCacheMetaTs[pyqId] = Math.max(metaTs, Number(data.updatedAt) || 0);
       return qs;
     } finally {
-      if (cbtValid(session)) delete pyqBankLoadPromises[pyqId];
+      if (pyqBankLoadPromises[pyqId]===entry) delete pyqBankLoadPromises[pyqId];
     }
   })();
 
-  pyqBankLoadPromises[pyqId] = req;
+
   return req;
 }
 
@@ -459,7 +466,9 @@ function renderPyqAdminLauncherHtml() {
 
 function hydrateAllTestsPyqSections() {
   if (!currentUser) return;
+  const token=cbtViewToken();
   loadPyqIndex(false).then(() => {
+    if(!cbtViewValid(token))return;
     if (activeTab !== "history" || historyFolder || historySubjectId || pyqViewActive) return;
     const fullBox = document.getElementById("alltests-pyq-full-slot");
     const subBox = document.getElementById("alltests-pyq-subjects-slot");
@@ -562,6 +571,7 @@ function buildPyqSubjectsHubHtml(loading = false) {
    2. PYQ FULL MOCKS BROWSER (NTPC, GROUP D, SSC, GD, CPO)
 ========================================================= */
 async function openPyqFullMocksView(examFilter = "all", force = false) {
+  const screenOwner=cbtViewToken();
   stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
   stopPyqMode();
@@ -590,9 +600,10 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
   if (needLoad) setLoading(true, "Loading PYQ Full Mocks...");
   try {
     if (needLoad) await loadPyqIndex(force);
+    if(!cbtViewValid(screenOwner))return;
     renderPyqFullMocksList();
   } finally {
-    if (needLoad) setLoading(false);
+    if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -737,6 +748,7 @@ function renderPyqFullMocksList() {
    3. SUBJECT-WISE CHAPTER PYQ BROWSER
 ========================================================= */
 async function openPyqSubjectView(subjectKey, force = false) {
+  const screenOwner=cbtViewToken();
   stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
   stopPyqMode();
@@ -765,9 +777,10 @@ async function openPyqSubjectView(subjectKey, force = false) {
   if (needLoad) setLoading(true, `Loading ${subjectKey} PYQs...`);
   try {
     if (needLoad) await loadPyqIndex(force);
+    if(!cbtViewValid(screenOwner))return;
     renderPyqSubjectChapterList();
   } finally {
-    if (needLoad) setLoading(false);
+    if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -892,6 +905,7 @@ async function confirmDeletePyq(pyqId, type) {
    4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
 ========================================================= */
 async function startPyqExam(pyqId, opts = {}) {
+  const screenOwner=cbtViewToken();
   const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pyq", pyqId) : null;
   let meta =
     (instantPack && instantPack.meta) ||
@@ -913,6 +927,7 @@ async function startPyqExam(pyqId, opts = {}) {
         meta ? Promise.resolve(null) : fs.collection("pyqMeta").doc(pyqId).get(),
         allQs ? Promise.resolve(allQs) : fetchPyqQuestions(pyqId)
       ]);
+      if(!cbtViewValid(screenOwner))return;
       if (!meta && metaDocRes && metaDocRes.exists) {
         meta = { id: metaDocRes.id, ...metaDocRes.data() };
       }
@@ -998,10 +1013,12 @@ async function startPyqExam(pyqId, opts = {}) {
     renderPyqExamScreen();
     startPyqExamTimer();
   } catch (err) {
+    if(!cbtViewValid(screenOwner))return;
+    if(cbtIsRestoring)throw err;
     console.error(err);
     showToast("Could not load PYQ exam.", "warn");
   } finally {
-    if (needLoad) setLoading(false);
+    if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -1773,6 +1790,7 @@ function renderPyqWrongRetrySummary(snap) {
    5. PYQ RESULT & ANALYSIS (SECTIONAL + TIME-KILLER + RETRY)
 ========================================================= */
 async function openPyqReview(pyqId) {
+  const screenOwner=cbtViewToken();
   haptic(10);
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   historyFolder = null;
@@ -1788,7 +1806,9 @@ async function openPyqReview(pyqId) {
   if (needLoad) setLoading(true, "Loading private analysis...");
   try {
     if (needIdx) await loadPyqIndex(isSlimAtt);
+    if(!cbtViewValid(screenOwner))return;
     await fetchPyqQuestions(pyqId);
+    if(!cbtViewValid(screenOwner))return;
     pyqViewActive = true;
     pyqReviewId = pyqId;
     pyqReviewSectionFilter = "all";
@@ -1796,7 +1816,7 @@ async function openPyqReview(pyqId) {
     if ((window.scrollY || 0) > 8) window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqReviewScreen();
   } finally {
-    if (needLoad) setLoading(false);
+    if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -2106,6 +2126,7 @@ function renderPyqReviewScreen() {
    6. QUICK READ MODE (BINA TIMER FAST REVISION)
 ========================================================= */
 async function openPyqReadMode(pyqId) {
+  const screenOwner=cbtViewToken();
   haptic(10);
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   historyFolder = null;
@@ -2120,8 +2141,10 @@ async function openPyqReadMode(pyqId) {
   if (needLoad) setLoading(true, "Loading Read Mode...");
   try {
     if (!currentUser || pyqIndexCache.uid !== currentUser.id) await loadPyqIndex(false);
+    if(!cbtViewValid(screenOwner))return;
     const meta = pyqIndexCache.metas.find((m) => m.id === pyqId);
     const qs = await fetchPyqQuestions(pyqId);
+    if(!cbtViewValid(screenOwner))return;
     if (!meta || !qs.length) {
       showToast("Could not load questions.", "warn");
       return;
@@ -2131,7 +2154,7 @@ async function openPyqReadMode(pyqId) {
     if ((window.scrollY || 0) > 8) window.scrollTo({ top: 0, behavior: "instant" });
     renderPyqReadMode();
   } finally {
-    if (needLoad) setLoading(false);
+    if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
 }
 
@@ -2213,7 +2236,9 @@ function renderPyqStatsWidget(containerId) {
   const el = document.getElementById(containerId);
   if (!el || !currentUser) return;
 
+  const token=cbtViewToken();
   const paintWidget = () => {
+    if(!cbtViewValid(token)||document.getElementById(containerId)!==el)return;
     const box = document.getElementById(containerId);
     if (!box || !currentUser) return;
     const daily = getDailyPracticeStats();
