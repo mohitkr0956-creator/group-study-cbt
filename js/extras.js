@@ -1000,6 +1000,7 @@ function cbtPickSmartBlitzQuestions(pool, blitzState) {
 let cbtBlitzLaunching = false;
 
 async function cbtStartDailyBlitz(triggerBtn = null) {
+  if(!cbtCanStart())return;
   const token=cbtViewToken();
   if (!currentUser || cbtBlitzLaunching) return;
   if (typeof haptic === "function") haptic(14);
@@ -2519,6 +2520,7 @@ function cbtUvGetActiveItems() {
 }
 
 function cbtOpenUniversalViewer(opts = {}) {
+  if(!cbtCanStart())return;
   if (!opts || !Array.isArray(opts.items) || !opts.items.length) {
     if (typeof showToast === "function") showToast("No questions found for this filter.", "warn");
     return false;

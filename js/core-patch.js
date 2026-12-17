@@ -359,7 +359,10 @@ window.toggleMarkReview = function (qId) {
 function cbtPatchPyqExamDom(qId) {
   if (typeof pyqActiveMeta === "undefined" || !pyqActiveMeta || typeof pyqRun === "undefined" || !pyqRun) return false;
   const ok = cbtPatchOptionAndStarButtons(pyqRun.answers[qId] || null, Boolean(pyqRun.marked[qId]));
-  if (!ok) return false;
+  if (!ok) {
+    if(cbtOffline())cbtSaveExamShieldNow(false);
+    return false;
+  }
 
   const c = getPyqCounts();
   cbtPatchExamCountersBar(c, `+${pyqActiveMeta.marksPerQ} / -${pyqActiveMeta.negMark}`, "★ Star");
@@ -403,7 +406,10 @@ if (typeof window.selectPyqAnswer === "function") {
 function cbtPatchPqExamDom(qId) {
   if (typeof pqActiveQuiz === "undefined" || !pqActiveQuiz || typeof pqRun === "undefined" || !pqRun) return false;
   const ok = cbtPatchOptionAndStarButtons(pqRun.answers[qId] || null, Boolean(pqRun.marked[qId]));
-  if (!ok) return false;
+  if (!ok) {
+    if(cbtOffline())cbtSaveExamShieldNow(false);
+    return false;
+  }
 
   const c = getPqCounts();
   cbtPatchExamCountersBar(
@@ -416,6 +422,7 @@ function cbtPatchPqExamDom(qId) {
 }
 
 function cbtIsPqTimeUpSafe() {
+  if(cbtNet.pending)return true;
   if (typeof pqActiveQuiz === "undefined" || !pqActiveQuiz || typeof pqRun === "undefined" || !pqRun || pqRun._submitting) return true;
   if (typeof getPqRemainingSec === "function" && getPqRemainingSec() <= 0) {
     if (typeof finalizePersonalExam === "function") finalizePersonalExam(true);
@@ -477,6 +484,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     showToast("Exam status or clock mismatch. Reconnect and reload.", "warn");
     return;
   }
+  if(cbtParkExam("live",attempt,isAuto))return;
   attempt._submitting = true;
 
   const sets = getEligibleSetsForUser(subId, currentUser.id);
@@ -545,6 +553,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     attempt.userId = owner.uid;
     await cbtWriteAttempt(key,attempt,true);
     persisted = true;
+    if(cbtValid(owner))cbtDeliveryAck("live");
     if (!cbtValid(owner)) return;
 
     db.attemptStatuses[key] = { subjectId: subId, userId: currentUser.id, submitted: true };
@@ -569,6 +578,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     attempt.submittedAt = null;
     attempt.result = null;
     attempt._submitting = false;
+    if(cbtNet.pending || (cbtOffline() && cbtParkExam("live",attempt,isAuto)))return;
     showToast(attempt._remoteConflict || "Submission failed! Check your internet and try again.", "warn");
     if (typeof examSubjectId !== "undefined" && examSubjectId === subId && sub && typeof getRemainingSeconds === "function" && getRemainingSeconds(sub, attempt) > 0) {
       if (typeof startExamTimerLoop === "function") startExamTimerLoop(sub);

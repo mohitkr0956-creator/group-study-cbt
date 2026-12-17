@@ -115,7 +115,7 @@ function cbtGetTrueElapsedSec(clockKey, runObj) {
 }
 
 function cbtEnforceActiveExamTimeoutsNow() {
-  if (!currentUser) return;
+  if (!currentUser||cbtNet.pending) return;
   // 1. Live Group / Admin Test
   if (examSubjectId) {
     const sub = db.subjects.find((s) => s.id === examSubjectId);
@@ -171,6 +171,7 @@ function cbtBindPersonalQuizAntiCheat() {
     const origFinPq = window.finalizePersonalExam;
     const wrappedFinPq = async function (isAuto) {
       if (typeof pqRun === "undefined" || !pqRun || pqRun._submitting) return;
+      if(cbtParkExam("pq",pqRun,isAuto))return;
       pqRun._submitting = true;
       const owner=cbtSession(),run=pqRun;
       const qid = typeof pqActiveQuiz !== "undefined" && pqActiveQuiz ? pqActiveQuiz.id : "";
@@ -1037,20 +1038,22 @@ function cbtLaunchKind(login=false){
 function cbtLaunchTarget(login=false){
   const kind=cbtLaunchKind(login);
   const saved=cbtGetPersistedSessionRoute();
+  if(kind==="restore")return {route:saved};
   const home={type:"tab",tab:"create",uid:currentUser.id,scrollY:0};
-  // Fresh starts must not enter a saved timed exam or auto-submit it. The
-  // existing shield prompt runs after Create is ready. Keep ordinary refresh
-  // recovery only while the saved exam is still running (not discarded).
-  if(kind==="restore"){
-    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved?.type];
-    const snap=typeof key==="string"?cbtReadExamShield(key):null;
-    const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
-    const needsPrompt=snap && snap[id] && snap[id]===saved[id] &&
-      (document.wasDiscarded || cbtGetShieldRemainingSec(snap)<=2);
-    if(!needsPrompt)return {route:saved};
-    return {route:home,home:true};
-  }
   if(saved && kind==="fresh" && !saved.finished){
+    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved.type];
+    if(typeof key==="string"){
+      const snap=cbtReadExamShield(key);
+      const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
+      if(snap && snap[id] && snap[id]===saved[id] && snap.startedAt>0 && snap.durationMin>0){
+        const route={...saved};
+        if(key==="live" && snap.savedAt>=Number(saved.savedAt||0)){
+          route.authorId=snap.authorId??saved.authorId;
+          route.qIndex=snap.qIndex??saved.qIndex;
+        }
+        return {route};
+      }
+    }
     if(saved.type==="blitz" || saved.type==="revQuiz"){
       cbtCheckpointWork(saved,true);
       try{
@@ -1087,6 +1090,9 @@ function cbtTakeLaunchForm(name,accept){
 }
 
 function cbtStandaloneRoute(route){
+  // The Create form only needs the verified role. Keep a scrolled draft list
+  // gated until it has enough height for the existing anchor restoration.
+  if(cbtEntering && route?.type==="tab" && route.tab==="create" && !route.scrollY)return true;
   return ["pqExam","pyqExam","personalHistory","personalReview","pyqFull",
     "pyqSubject","pyqRead","pyqReview"].includes(route?.type);
 }
@@ -1097,13 +1103,21 @@ let cbtDeferredCore=null;
 function cbtTrackCore(promise,owner){
   const job=cbtDeferredCore={owner};
   job.ready=promise.then(()=>{
-    if(cbtDeferredCore===job)cbtDeferredCore=null;
+    if(cbtDeferredCore===job && cbtValid(owner)){
+      cbtDeferredCore=null;
+      cbtRememberOverview();
+      if(document.getElementById("create-draft-list-slot")?.querySelector?.("[data-await-core]"))
+        refreshCreateTabDynamicSlots();
+    }
     return true;
   },err=>{
     if(cbtDeferredCore!==job||!cbtValid(owner))return false;
     job.failed=true;
     if(err.code==="permission-denied")cbtLogout();
-    else showToast("Group data unavailable. Reconnect and retry before opening group tests.","warn");
+    else if(activeTab==="create"&&document.getElementById("create-draft-list-slot")?.querySelector?.("[data-await-core]")){
+      document.getElementById("create-draft-list-slot").innerHTML=
+        '<button data-await-core type="button" class="btn btn-outline" onclick="cbtWaitCore(cbtViewToken())">Retry draft list</button>';
+    }else if(!cbtOffline())showToast("Group data unavailable. Reconnect and retry before opening group tests.","warn");
     return false;
   });
 }
@@ -2088,6 +2102,7 @@ function initRealBackHistoryRouter() {
   }, { passive: true, capture: true });
 
   window.addEventListener("popstate", (ev) => {
+    if(cbtNet.preview||cbtNet.pending)return;
     if (cbtPendingRootReplace) {
       const targetRoot = cbtPendingRootReplace;
       const queuedFwd = cbtPendingForwardAfterRoot;
@@ -2612,7 +2627,14 @@ if (typeof window.enterAppScreen === "function" && !window.enterAppScreen.__cbtL
 // immediately. Only the first signal performs the additional network work.
 let cbtResumeJob=null, cbtLastResume=null;
 function cbtResumeNow() {
-  if(document.hidden || !currentUser||cbtEntering||cbtBootBlocked)return;
+  if(document.hidden)return;
+  if(cbtNet.pending||cbtNet.interrupted||cbtBootBlocked||navigator.onLine===false){
+    if(!cbtNet.pending && currentUser)cbtEnforceActiveExamTimeoutsNow();
+    if(navigator.onLine===false){cbtOnDisconnect();return;}
+    if(cbtNet.onlineJob)return;
+    return cbtReconnect();
+  }
+  if(!currentUser||cbtEntering||cbtBootBlocked)return;
   const t=cbtViewToken();
   if(!cbtViewValid(t))return;
   if(cbtBlitzActive&&cbtBlitzRun&&!cbtBlitzRun.finished&&cbtNowMs()-cbtBlitzRun.startedAt>=cbtBlitzRun.durationSec*1000)cbtFinishDailyBlitz(true);
@@ -2954,7 +2976,7 @@ function cbtSaveExamShieldNow(flushCloud = false) {
           })
         );
         cbtSyncLiveActivePack(sub.id);
-        if (flushCloud && typeof fs !== "undefined" && fs) {
+        if (flushCloud && !cbtOffline() && !cbtNet.pending && typeof fs !== "undefined" && fs) {
           const key = `${sub.id}_${currentUser.id}`;
           cbtWriteAttempt(key,att).catch(() => {
             if (db.attempts[key] === att) showToast("Backup retained. Attempt sync pending.", "warn");
@@ -3147,6 +3169,7 @@ function cbtBindExamShieldWrappers() {
   if (typeof window.startPyqExam === "function" && !window.startPyqExam.__cbtShieldWrapped) {
     const origStartPyq = window.startPyqExam;
     const wrappedStartPyq = async function (pyqId, opts = {}) {
+      if(!cbtCanStart())return;
       const clock=cbtSyncServerTimeOffset(false);
       const snap = !opts.forceFresh ? cbtReadExamShield("pyq") : null;
       const shouldRestore = Boolean(snap && snap.pyqId === pyqId);
@@ -3211,6 +3234,7 @@ function cbtBindExamShieldWrappers() {
   if (typeof window.startPersonalExam === "function" && !window.startPersonalExam.__cbtShieldWrapped) {
     const origStartPq = window.startPersonalExam;
     const wrappedStartPq = async function (quizId, isReattempt = false) {
+      if(!cbtCanStart())return;
       const clock=cbtSyncServerTimeOffset(false);
       const snap = cbtReadExamShield("pq");
       const shouldRestore = Boolean(snap && snap.quizId === quizId);
@@ -3275,6 +3299,7 @@ function cbtBindExamShieldWrappers() {
   if (typeof window.startOrResumeExam === "function" && !window.startOrResumeExam.__cbtShieldWrapped) {
     const origStartLive = window.startOrResumeExam;
     const wrappedStartLive = async function (subId, restoreAuthorId = null, restoreQIndex = null) {
+      if(!cbtCanStart())return;
       const snap = cbtReadExamShield("live");
       const matched = snap && snap.subId === subId ? snap : null;
       const aId = restoreAuthorId || (matched && matched.authorId) || null;
@@ -3850,26 +3875,12 @@ function cbtAttachEngineAuthListeners() {
 }
 
 // Offline -> Online Auto-Sync Recovery (zero UI clutter, zero data loss)
-window.addEventListener("offline", () => {
-  if (typeof showToast === "function") {
-    showToast("📡 Offline — keep this tab open until sync completes", "warn");
-  }
-});
-
-window.addEventListener("online", () => {
-  const onlineOwner = cbtViewToken();
-  if (!cbtValid(onlineOwner)) return;
-  cbtResumeNow();
-  if (cbtCloudSync.dirty) {
-    cbtCloudSyncFlushNow().catch(() => {});
-  }
-  if (typeof examSubjectId !== "undefined" && examSubjectId && typeof scheduleAttemptCloudSave === "function") {
-    scheduleAttemptCloudSave(examSubjectId);
-  } else if (!cbtLiveUnsubs.length && typeof loadCoreData === "function") {
-    const oldSig = getCoreSig();
-    loadCoreData().then(() => {
-      if (cbtViewValid(onlineOwner) && getCoreSig() !== oldSig) scheduleRealtimeViewRefresh();
-    }).catch(() => {});
+window.addEventListener("offline", cbtOnDisconnect);
+window.addEventListener("online",()=>cbtReconnect());
+window.addEventListener("pagehide",()=>{if(!cbtEntering&&!cbtOffline())cbtRememberOverview();});
+window.addEventListener("storage",e=>{
+  if(cbtNet.preview && cbtNet.owner && e.key===cbtViewKey({uid:cbtNet.owner}) && !e.newValue){
+    cbtHidePreview();cbtShowPreview("offline");
   }
 });
 

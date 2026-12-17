@@ -3455,3 +3455,36 @@ html[data-cbt-pointer] :is(input,textarea,select,[contenteditable]):focus {
 .edu-rows { max-height:42vh; overflow:auto; overscroll-behavior:contain; margin-block:10px; }
 .edu-rows article { padding-block:10px; border-block-start:1px solid var(--border); }
 .edu-rows p { font-size:13px; margin-block:6px; font-weight:600; }
+
+/* Launch and refresh use one shell. The page shape carries no account data. */
+#loader-overlay[data-boot] {background:var(--bg);color:var(--text)}
+#loader-overlay:not([data-boot]) .launch-icon,
+#loader-overlay:not([data-boot]) .refresh-shape,
+html[data-reopen] .launch-icon,
+html:not([data-reopen]) .refresh-shape,
+#loader-text:empty {display:none}
+.launch-icon {border-radius:21px}
+#loader-overlay[data-boot] .spinner,.read-top .spinner {border-color:var(--border);border-top-color:var(--primary)}
+[data-await-core] .spinner {display:block;width:22px;height:22px;border-color:var(--border);border-top-color:var(--primary);margin:auto}
+.refresh-shape {position:absolute;inset:0;margin:auto;width:min(94%,760px);padding:20px 0;pointer-events:none}
+.refresh-shape i {display:block;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);height:70px;margin:0 0 18px}
+.refresh-shape i:nth-child(2) {height:144px}
+.refresh-shape i:nth-child(3) {height:36vh}
+html[data-reopen="exam"] .refresh-shape i:nth-child(2) {height:30vh}
+html[data-reopen="stats"] .refresh-shape i:nth-child(2) {height:220px}
+#loader-overlay .spinner {position:relative;z-index:1}
+#connection-view,#delivery-pending {position:fixed;inset:0;z-index:5000;overflow:auto;background:var(--bg);color:var(--text);overscroll-behavior:contain}
+#connection-view {padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+#connection-view .container {padding-top:16px}
+.read-top {display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:calc(14px + env(safe-area-inset-top)) 16px 14px;background:var(--surface);border-bottom:1px solid var(--border)}
+.read-top span {font-size:14px;flex:1 1 130px}
+.read-top .spinner {flex:0 0 20px;height:20px;border-width:2px}
+.read-tab {flex:1;min-width:0;background:none;border:0;color:var(--muted);font:inherit;font-weight:700;font-size:13px;padding:14px 2px;border-radius:12px}
+.read-tab[aria-pressed=true] {background:var(--primary-soft);color:var(--primary)}
+#connection-view ul {margin-top:14px;list-style:none}
+#connection-view li {overflow-wrap:anywhere;padding:12px 0}
+#connection-view li + li {border-top:1px solid var(--border)}
+#exam-offline {position:relative;background:var(--warn-bg);color:var(--warn);font-size:12px;font-weight:700;text-align:center;padding:3px 8px}
+#delivery-pending {display:grid;place-items:center;padding:20px}
+#delivery-pending .card {max-width:420px}
+#delivery-pending p {margin-block:12px}

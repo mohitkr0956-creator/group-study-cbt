@@ -929,6 +929,7 @@ async function confirmDeletePyq(pyqId, type) {
    4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
 ========================================================= */
 async function startPyqExam(pyqId, opts = {}, deferPaint=false) {
+  if(!cbtCanStart())return;
   const screenOwner=cbtViewToken();
   const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pyq", pyqId) : null;
   let meta =
@@ -1432,6 +1433,7 @@ function switchPyqSection(secIdx) {
 }
 
 function isPyqExamTimeUp() {
+  if(cbtNet.pending)return true;
   if (!pyqActiveMeta || !pyqRun || pyqRun._submitting) return true;
   if (getPyqRemainingSec() <= 0) {
     finalizePyqExam(true);
@@ -1441,28 +1443,34 @@ function isPyqExamTimeUp() {
 }
 
 function selectPyqAnswer(qId, opt) {
+  if(cbtNet.pending)return;
   if (isPyqExamTimeUp()) return;
   haptic(12);
   if (pyqRun.answers[qId] === opt) delete pyqRun.answers[qId];
   else pyqRun.answers[qId] = opt;
   renderPyqExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
 }
 
 function clearPyqAnswer(qId) {
+  if(cbtNet.pending)return;
   if (isPyqExamTimeUp()) return;
   if (pyqRun.answers[qId]) {
     haptic(10);
     delete pyqRun.answers[qId];
     renderPyqExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
   }
 }
 
 function togglePyqMark(qId) {
+  if(cbtNet.pending)return;
   if (isPyqExamTimeUp()) return;
   haptic(12);
   if (pyqRun.marked[qId]) delete pyqRun.marked[qId];
   else pyqRun.marked[qId] = true;
   renderPyqExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
 }
 
 function pyqPrevQ() {
@@ -1611,6 +1619,7 @@ async function finalizePyqExam(isAuto) {
   flushPyqQTime(true);
   pyqRun._qTrackId = null;
   pyqRun._qMonoStart = 0;
+  if(cbtParkExam("pyq",pyqRun,isAuto))return;
   pyqRun._submitting = true;
 
   const meta = pyqActiveMeta;
@@ -1741,6 +1750,7 @@ async function finalizePyqExam(isAuto) {
   try {
     const ref = fs.collection("personal").doc(session.uid).collection("pyqAttempts").doc(meta.id);
     const saved = await cbtPrivateCommit(ref,attemptDoc,"lastAttempt",session);
+    if(cbtValid(session))cbtDeliveryAck("pyq");
     persisted = true;
     if (!cbtValid(session)) return;
     attemptDoc = saved.data;
@@ -1758,6 +1768,7 @@ async function finalizePyqExam(isAuto) {
     if (!cbtValid(session)) return;
     if (persisted) return showToast("Result saved. Reopen PYQ History to retry review.", "warn");
     if (pyqRun) pyqRun._submitting = false;
+    if(cbtNet.pending || (pyqRun&&cbtOffline()&&cbtParkExam("pyq",pyqRun,isAuto)))return;
     showToast("Save failed! Check your internet and try again.", "warn");
     if (pyqActiveMeta && pyqRun && getPyqRemainingSec() > 0) {
       startPyqExamTimer();

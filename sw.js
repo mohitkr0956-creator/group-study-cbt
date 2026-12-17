@@ -1,17 +1,17 @@
 const CACHE_NAME = "gapshap-cbt-v25";
 const DIGESTS = {
-  "./index.html": "0b4d642a8e569cfa44e06265e0ba0595e0fb572aca219032c3b1c04051c7579a",
-  "./css/style.css": "ff02eb201e2f693d9a61dde1949836abfdbba9c390ad402ffe985551205d5dcd",
-  "./js/app.js": "a46b1c77602d9e67ea8e3cab0988f31c64b6a5becb6782b3c08e033a245d3647",
-  "./js/app-engine.js": "79aca64ea648df82957fd239556be1778793c23903b2e984cfe0426476bcb1b6",
+  "./index.html": "ab8e4ff9afa4f3f4f9b082b9f1a6dac1edecb47b7ed5c1c05e0ec4e3c2e68e2f",
+  "./css/style.css": "3b7c7cabc4c3d0504ad67c164917b6a385cb9fd9d1a6d201e242c19f4c4e494e",
+  "./js/app.js": "0c825d53ec4fd6df746376f5278f9a10954d8b03ccff3eb9c41fb921537a1685",
+  "./js/app-engine.js": "e669172b44938f419cb45493ef839085c4f38dcf5f774af8d6cb432a9b46ed04",
   "./js/ai-engine.js": "7bcaa5b4c74c44aa2b1f364087fe77c22af5362d3c97ad2aa658a7f2b84c4c9e",
-  "./js/premium.js": "25ed08752de966ab26a7e2301d0b09abb21f39c2a599aa67e25776f0c4533940",
-  "./js/pyq.js": "05002e3ac473536d6cfd9df51eb3175080ded8b7ca2b0946c04a017afe2d4275",
+  "./js/premium.js": "075e5e4678c93140b05cfec22b0c339fa9f57a22e4954a5179e03f6033e66349",
+  "./js/pyq.js": "3c377818a06b3f56fd0e294fb0167def173bd590860201cd8842e648bb2a03a9",
   "./js/pyq-studio.js": "c3043ed3b08fd78312c744f1f911b94808f005a6107222a6b11d62afa2f888a0",
   "./js/pyq-audit.js": "3d6ea39bc997e5f29f929ccb26342246dfd51e10d72cec6a82424ec9001b1851",
-  "./js/core-patch.js": "e3f9052d520e2328ba68fccae6214c5eae7a7f3fc5a62c0c5ba19bed85b110b4",
+  "./js/core-patch.js": "a43dedd8f884ce9cfa241387bd0b9c512015a5dacd8fe5caa7d0bc0890b7cbf4",
   "./js/phase2-patch.js": "9a23ee65cbdb40f5fd5b5bc875812dae7674f927759185ec4d8b6c17299674c6",
-  "./js/extras.js": "fc33dc7c7005d02730c10eba6407c45a37838da3b72b6a53123fa40a6c2d016c",
+  "./js/extras.js": "c226d255af7fc55c7264bbb6efe230cfb1568559c5e49617f63ab8e8f8577e43",
   "./manifest.json": "d797e6747032a193550712424c7123397c0323cb07e871201757f8c6c088de57",
   "./icon.svg": "fd24a938ef2115545b8851242655ff80e485b20d20c611df7dc894f9c30b0b5b"
 };
@@ -38,6 +38,18 @@ self.addEventListener("install", event => {
   // The new worker waits for old clients to close. Never activate a partial build.
   event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
     await cache.addAll(APP_SHELL);
+    // First install may precede the first controlled visit. Reuse the pinned
+    // scripts from the browser cache. Failure must not invalidate the app shell.
+    if(typeof fetch==="function" && typeof cache.put==="function"){
+      const cdn="https://www.gstatic.com/firebasejs/13.4.0/firebase-";
+      await Promise.all(["app","auth","firestore"].map(async part=>{
+        const url=cdn+part+"-compat.js";
+        try{
+          const hit=await fetch(url,{cache:"force-cache",credentials:"omit",signal:AbortSignal.timeout(4500)});
+          if(hit.ok)await cache.put(url,hit);
+        }catch(_){}
+      }));
+    }
     // Bounded parallel verification keeps installation atomic on low-memory phones.
     const entries=Object.entries(DIGESTS);
     async function verify([path,expected]) {

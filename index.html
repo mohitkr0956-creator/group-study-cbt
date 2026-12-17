@@ -17,6 +17,15 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <script>
     try {
+      const nav=performance.getEntriesByType?.("navigation")?.[0]?.type;
+      if(document.wasDiscarded || nav==="reload" || nav==="back_forward" || (!nav && performance.navigation?.type===1)){
+        document.documentElement.dataset.reopen="page";
+        const r=JSON.parse(sessionStorage.getItem("cbt_route_v2"));
+        if(["exam","pyqExam","pqExam"].includes(r?.type))document.documentElement.dataset.reopen="exam";
+        else if(r?.type==="tab"&&r.tab==="stats")document.documentElement.dataset.reopen="stats";
+      }
+    }catch(_){}
+    try {
       if (localStorage.getItem("cbt_theme_fast") === "dark") {
         document.documentElement.setAttribute("data-theme", "dark");
         var m = document.querySelector('meta[name="theme-color"]');
@@ -24,16 +33,34 @@
       }
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="css/style.css" integrity="sha384-bvMtgzNMBnwjln688AN2DoCDU3doiG5X6RyUShyYKthOn9cs9ahBGoP2IsZn+jRa" />
+  <link rel="stylesheet" href="css/style.css" integrity="sha384-+C+qFPJfv1OPZHiq2JktSI4b6pgVP7kSeZCYt2RdcXo+GN10xnms8KULuYXuD99Z" />
 </head>
 <body>
 
   <!-- LOADING OVERLAY -->
   <div id="loader-overlay" class="loader-overlay">
-    <div class="spinner"></div>
-    <div id="loader-text" role="status">Opening GapShap CBT…</div>
+    <img class="launch-icon" alt="" width="72" height="72" src="icon.svg">
+    <div class="refresh-shape" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="spinner" role="status" aria-label="Loading"></div>
+    <div id="loader-text" role="status"></div>
     <button id="boot-retry" class="btn btn-primary hidden" type="button">Retry startup</button>
   </div>
+
+  <section id="connection-view" class="hidden" aria-label="Connection" tabindex="-1"></section>
+  <section id="delivery-pending" role="alertdialog" aria-modal="true" aria-labelledby="delivery-title" aria-describedby="delivery-text" class="hidden">
+    <div class="card"><h2 id="delivery-title"></h2><p id="delivery-text"></p>
+    <button class="btn btn-primary" id="delivery-retry" type="button">Retry</button></div>
+  </section>
+  <script>
+    // Covers slow CDN loads before the application scripts have executed.
+    document.getElementById("loader-overlay").setAttribute("data-boot","");
+    window.cbtAssetWait=setTimeout(()=>{
+      const retry=document.getElementById("boot-retry");
+      retry.classList.remove("hidden");
+      retry.onclick=()=>location.reload();
+      document.getElementById("loader-text").textContent=navigator.onLine===false?"You're offline. Check your connection.":"Slow connection";
+    },8500);
+  </script>
 
   <!-- SMOOTH TOAST NOTIFICATION -->
   <div id="toast-container" role="status" aria-live="polite" aria-atomic="true" class="toast-container"></div>
@@ -125,6 +152,7 @@
       </div>
     </header>
 
+    <div role="status" id="exam-offline" class="hidden"></div>
     <main id="main-view" tabindex="-1" class="container"></main>
 
     <!-- FLOATING GLASS BOTTOM NAVIGATION -->
@@ -181,16 +209,16 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js" integrity="sha384-vxQHpZSTXqY8NUHBhuBwHzKwiKVqpLAIlj3cdxiRbyNO5VsnRVOAWxj/AQ/eVfRP"></script>
-  <script src="js/app-engine.js" integrity="sha384-xQ4oKTIlxy+FmzuhCb4ERJnS8OYWYZ3Rs3bG+JiQs/nWR1VOyBd3KoooA7n0ZID5"></script>
+  <script src="js/app.js" integrity="sha384-qB+g9eN/OVEHQGS+7J08Djp2Eyfh5i7NxuOYxV8uGYHGWPe0ZTcjwjEQyEMDiNI7"></script>
+  <script src="js/app-engine.js" integrity="sha384-rpuaVpXz6CW+5VIW8kXk4z5oOUJkDOnq5BIEXWPZLf+68YIgRU217BWkRutAJ/wM"></script>
   <script src="js/ai-engine.js" integrity="sha384-lEwPCSX1AJgWY7si39JfEwQFfz8MCMqoyzJsHDliWoh5OlIgW94R4Gh5wuCbk5FQ"></script>
-  <script src="js/premium.js" integrity="sha384-QrOOZc5tKb+H/HA/mbdHCE/xaUh9bbNY/pRIktj3C5rPnJjvKslZG2T/Hy1xfOA1"></script>
-  <script src="js/pyq.js" integrity="sha384-MKrJnXCJOyy0BXnT3qWLqDQKhl7Vt8V5I8qtgT8oYNgi6loFbeC7q2k3A7ogUiva"></script>
+  <script src="js/premium.js" integrity="sha384-9TYCTwGU83yBbnfA/Tiyk9CLVvTd7RATqmqoTVqRzktE+5RlmX7blEk28pgzphPy"></script>
+  <script src="js/pyq.js" integrity="sha384-/jPfxSf9pbL3g+FWV8DSY+EiqU9HoL/5GRerjuQ8kPKsEkigissFKkrUtbX29Njf"></script>
   <script src="js/pyq-studio.js" integrity="sha384-t54Mr9q1vjk0PQ3326iFcfliKRPLSD9SXrnGGwxaLeJxkBxTa9N23qFi5yLIz8kf"></script>
   <script src="js/pyq-audit.js" integrity="sha384-ctlLBozvjr6Em+kU1OxG6dBhQNWZmc6fWm5ZiGvI9U6UHbZog+1IOJ6Jh9LRSkPO"></script>
-  <script src="js/core-patch.js" integrity="sha384-sqeHxZles47RxGrRj8dnyKFdtvRFSDJIzrYiWQ2EsNDSKaMd2cubtEAEFp3h51Xh"></script>
+  <script src="js/core-patch.js" integrity="sha384-wqhFvjgmH2pP/V+syz1PLNabnYojFknJSTGWUFM8ZPMMK98+L2BB72+57HWJ7UKq"></script>
   <script src="js/phase2-patch.js" integrity="sha384-8kjvFTBc5GiVd9z6e/W6cM7l0VDIesUD4e0xRBGcZ2y7bfPjDW8krtNsFHzjs9Zm"></script>
-  <script src="js/extras.js" integrity="sha384-PAfXsgAW18vGgEPoUHrRfHZgbrK+dMZjWO1JnQ2EBYZPC/qH59Rj5SeiWw2KndRa"></script>
+  <script src="js/extras.js" integrity="sha384-XZjm5DfA/e80dSf7fiKb5fRkBtlWj19FPz055J9mw9BbPkpsS3Iz/bT/PKLxvJJ4"></script>
   <script>
     if ("serviceWorker" in navigator && /^https?:$/i.test(location.protocol)) {
       window.addEventListener("load", function () {

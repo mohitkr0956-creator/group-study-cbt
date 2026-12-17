@@ -1282,6 +1282,9 @@ function renderStatsDashboard() {
   });
 
   const overallAccuracy = totalSolved > 0 ? Math.round((totalCorrect / totalSolved) * 100) : 0;
+  cbtRememberOverview(["Scope · "+({all:"All tests",pyq_subject:"PYQ",pyq_full:"Full mocks",group:"Group"})[statsScopeFilter],
+    "Tests · "+scopedRecords.length,"Attempted · "+totalSolved,"Correct · "+totalCorrect,
+    "Wrong · "+totalWrong,"Accuracy · "+overallAccuracy+"%"]);
   const avgSecPerQ = timedQCount > 0 ? Math.round(totalTimeSec / timedQCount) : 0;
   const avgScorePct = scopedRecords.length
     ? round2(scopedRecords.reduce((s, r) => s + (Number(r.result.percent) || 0), 0) / scopedRecords.length)
@@ -1459,6 +1462,7 @@ function renderStatsDashboard() {
    3. MINI REVISION & HISTORY RE-ATTEMPT PRACTICE QUIZ
 ========================================================= */
 async function startRevisionQuiz() {
+  if(!cbtCanStart())return;
   const vaultOwner=cbtViewToken();
   await cbtWaitForPendingVaultBanks();
   if(!cbtViewValid(vaultOwner))return;
@@ -1559,6 +1563,7 @@ async function startRevisionQuiz() {
 }
 
 function startTestReattemptPractice(subId) {
+  if(!cbtCanStart())return;
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub) return;
 
@@ -1914,6 +1919,7 @@ function pickRevisionOpt(uidKey, opt) {
    - Locked cards par safe practice-only mode (no early unlock)
 ========================================================= */
 async function startVaultFlashcards(retryItems = null) {
+  if(!cbtCanStart())return;
   const token=cbtViewToken();
   if (!Array.isArray(retryItems)) await cbtWaitForPendingVaultBanks();
   if(!cbtViewValid(token))return;
@@ -3787,6 +3793,7 @@ async function buildPersonalQuizFromBulk(){return cbtEduStart("personal","pq-bul
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
 ========================================================= */
 async function startPersonalExam(quizId, isReattempt = false, deferPaint=false) {
+  if(!cbtCanStart())return;
   const screenOwner=cbtViewToken();
   const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pq", quizId) : null;
   let quiz =
@@ -4138,25 +4145,31 @@ function renderPersonalExamScreen() {
 }
 
 function selectPqAnswer(qId, opt) {
+  if(cbtNet.pending||!pqRun||pqRun._submitting)return;
   haptic(12);
   if (pqRun.answers[qId] === opt) delete pqRun.answers[qId];
   else pqRun.answers[qId] = opt;
   renderPersonalExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
 }
 
 function clearPqAnswer(qId) {
+  if(cbtNet.pending||!pqRun||pqRun._submitting)return;
   if (pqRun.answers[qId]) {
     haptic(10);
     delete pqRun.answers[qId];
     renderPersonalExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
   }
 }
 
 function togglePqMark(qId) {
+  if(cbtNet.pending||!pqRun||pqRun._submitting)return;
   haptic(12);
   if (pqRun.marked[qId]) delete pqRun.marked[qId];
   else pqRun.marked[qId] = true;
   renderPersonalExamScreen();
+  if(cbtOffline())cbtSaveExamShieldNow(false);
 }
 
 function pqPrevQ() {
@@ -4258,6 +4271,7 @@ async function finalizePersonalExam(isAuto) {
   if (!cbtValid(session)) return;
   pqStopTimer();
   if (!pqActiveQuiz || !pqRun) return;
+  if(!pqRun._submitting&&cbtParkExam("pq",pqRun,isAuto))return;
   flushPqQTime(true);
   pqRun._qTrackId = null;
   pqRun._qMonoStart = 0;
@@ -4310,6 +4324,7 @@ async function finalizePersonalExam(isAuto) {
   try {
     const ref = fs.collection("personal").doc(session.uid).collection("quizzes").doc(quiz.id);
     const saved = await cbtPrivateCommit(ref,updatedQuiz,"attempt",session);
+    if(cbtValid(session))cbtDeliveryAck("pq");
     persisted = true;
     if (!cbtValid(session)) return;
     updatedQuiz = saved.data;
@@ -4329,6 +4344,7 @@ async function finalizePersonalExam(isAuto) {
     if (!cbtValid(session)) return;
     if (persisted) return showToast("Saved. Reopen personal history to retry review.", "warn");
     if (pqRun) pqRun._submitting = false;
+    if(cbtNet.pending || (pqRun && cbtOffline() && cbtParkExam("pq",pqRun,isAuto)))throw err;
     showToast("Save failed! Check your internet and try again.", "warn");
     if (pqActiveQuiz && pqRun && typeof getPqRemainingSec === "function" && getPqRemainingSec() > 0) {
       startPersonalExamTimer();

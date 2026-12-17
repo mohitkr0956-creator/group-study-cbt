@@ -131,10 +131,11 @@ function cbtBeginStartup(label) {
   cbtStartupActive=true;
 }
 function cbtFinishStartup() {
+  document.getElementById("loader-overlay").removeAttribute("data-boot");
   cbtStartupActive=false;
   setLoading(false);
 }
-function setLoading(show, text = "Opening GapShap CBT…") {
+function setLoading(show, text = "") {
   if(cbtStartupActive || (!show && cbtBootBlocked)) return;
   const label=document.getElementById("loader-text");
   if(show && label.textContent!==text) label.textContent=text;
@@ -399,6 +400,10 @@ function stopAllTimers() {
 }
 
 function setExamChrome(isExamActive) {
+  if(!isExamActive){
+    cbtExamSignal("");
+    if(cbtOffline() && currentUser && !cbtLeaving && !cbtEntering)cbtShowPreview("offline");
+  }
   document.getElementById("app-topbar").classList.toggle("hidden", isExamActive);
   document.getElementById("bottom-nav").classList.toggle("hidden", isExamActive);
   document.getElementById("main-view").classList.toggle("exam-container", isExamActive);
@@ -725,13 +730,14 @@ function scheduleAttemptCloudSave(subId) {
     cbtSyncLiveActivePack(subId);
   }
   if (attemptSaveTimer) clearTimeout(attemptSaveTimer);
+  if(cbtOffline()||cbtNet.pending){cbtSaveExamShieldNow(false);return;}
   const owner = cbtSession();
   attemptSaveTimer = setTimeout(async () => {
     if (!cbtValid(owner)) return;
     if (!currentUser) return;
     const key = `${subId}_${currentUser.id}`;
     const att = db.attempts[key];
-    if (!att || att.submittedAt) return;
+    if (!att || att.submittedAt||att._submitting||cbtOffline()||cbtNet.pending) return;
     try {
       await cbtWriteAttempt(key,att);
     } catch (err) {
@@ -882,6 +888,8 @@ function cbtForgetOldKey() {
   try { sessionStorage.removeItem("cbt_gemini_key"); } catch (_) {}
 }
 function cbtEndSession() {
+  cbtResetConnection(currentUser?.id||cbtNet.owner);
+  cbtUnlockDelivery();
   if(typeof cbtEduCancel==="function")cbtEduCancel();
   cbtStartupActive=false;
   cbtForgetOldKey();
@@ -995,7 +1003,8 @@ async function cbtOfferSetupRecovery(user, same) {
 
 async function cbtAuthChanged(fbUser,login=false) {
   if (cbtLeaving) return;
-  if (currentUser) {
+  if(cbtNet.owner && cbtNet.owner!==fbUser?.uid)cbtResetConnection(cbtNet.owner);
+  if (currentUser && !(cbtBootBlocked && currentUser.id===fbUser?.uid)) {
     if (currentUser.id === fbUser?.uid) return;
     cbtEndSession();
     // A new document isolates all legacy global caches and outstanding callbacks.
@@ -1009,10 +1018,13 @@ async function cbtAuthChanged(fbUser,login=false) {
   const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser?.uid;
   let bootError=false;
   cbtPerf("auth");
-  cbtBeginStartup("Opening GapShap CBT…");
+  cbtBeginStartup("");
+  cbtNet.fault=false;
+  cbtStartupWatch(gen);
   try {
+    if(navigator.onLine===false){bootError=true;cbtNetworkFailure();return;}
     if (!fbUser) {
-      const cfg = await fs.collection("meta").doc("config").get();
+      const cfg = await cbtReadWithLimit(fs.collection("meta").doc("config").get({source:"server"}));
       if (!same()) return;
       const pin = document.getElementById("setup-pin");
       document.getElementById("setup-username").disabled = false;
@@ -1028,7 +1040,8 @@ async function cbtAuthChanged(fbUser,login=false) {
       document.getElementById("login-screen").classList.add("active");
       return;
     }
-    const member = await fs.collection("members").doc(fbUser.uid).get({ source: "server" });
+    const member = await cbtReadWithLimit(fs.collection("members").doc(fbUser.uid).get({ source: "server" }));
+    if(member.metadata?.fromCache)throw Error("Server check required");
     if (!same()) return;
     if (!member.exists) {
       if (await cbtOfferSetupRecovery(fbUser,same)) return;
@@ -1038,15 +1051,18 @@ async function cbtAuthChanged(fbUser,login=false) {
     if (cbtSetupMarker()?.email === fbUser.email) cbtSetupMarker(null);
     cbtPerf("member");
     currentUser = { ...member.data(), id: fbUser.uid };
+    cbtNet.verified=cbtSession();
+    cbtNet.interrupted=false;
     await enterAppScreen(false,login);
   } catch (err) {
     if (!same()) return;
     if (fbUser && err.code === "permission-denied") return cbtLogout();
     bootError=true;
-    cbtStartupFailure("Membership check unavailable. Reconnect and retry.");
+    cbtNetworkFailure();
   } finally {
     if (gen === cbtEpoch && !bootError) {
       cbtFinishStartup();
+      cbtEntered();
       if(!cbtBootBlocked && !cbtBlockedRoute){
         cbtPerf("usable");
         const token=cbtViewToken();
@@ -1077,12 +1093,23 @@ function cbtInitSdkOnce(){
 async function bootApp() {
   if(cbtBootStarted)return;
   cbtBootStarted=true;
+  clearTimeout(window.cbtAssetWait);
+  cbtNet.slow=setTimeout(()=>{
+    if(!currentUser&&!cbtLeaving&&!cbtBootBlocked&&!cbtStartupActive){
+      cbtNet.fault=true;
+      cbtShowPreview(navigator.onLine===false?"offline":"failed");
+    }
+  },8500);
   cbtPerf("boot");
   document.getElementById("boot-retry").onclick=()=>location.reload();
   try {
     cbtForgetOldKey();
     try {localStorage.removeItem("cbt_core_cache");} catch (_) {}
-    if (!cbtInitSdkOnce()) return cbtStartupFailure("Firebase configuration unavailable.");
+    if (!cbtInitSdkOnce()){
+      clearTimeout(cbtNet.slow);
+      if(typeof firebase==="undefined"){cbtNet.fault=true;cbtNetworkFailure();return;}
+      return cbtStartupFailure("Firebase configuration unavailable.");
+    }
     cbtAttachEngineAuthListeners();
   } catch (_) { cbtStartupFailure("Startup failed. Reconnect and retry."); }
 }
@@ -1180,13 +1207,19 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
 async function enterAppScreen(fromCache = false,login=false) {
   const owner = cbtSession();
   cbtEntering=true;
+  cbtNet.verified=owner;
   let unavailable=false;
   try {
     try { localStorage.setItem("cbt_has_session", "1"); } catch (_) {}
     // Only entered after the server membership check. Begin independent reads together.
     const core=fromCache?Promise.resolve():loadCoreData(true);
     const prefs=cbtCloudSyncLoad(false).then(()=>{if(cbtValid(owner))cbtPerf("preferences");}).catch(()=>{});
-    const {route,home}=cbtLaunchTarget(login);
+    const landing=cbtLaunchTarget(login);
+    const selected=cbtNet.choice;
+    if(!login && selected?.uid===owner.uid && landing.route?.type==="tab" && !landing.route.draft){
+      landing.route={type:"tab",tab:selected.tab,uid:owner.uid,scrollY:0};landing.home=true;
+    }
+    const {route,home}=landing;
     if(!fromCache && route?.type==="tab" && ["stats","history"].includes(route.tab)){
       loadPyqIndex(false,true).catch(()=>{});
       if(route.tab==="history")loadPersonalQuizzes(false,true).catch(()=>{});
@@ -1219,6 +1252,7 @@ async function enterAppScreen(fromCache = false,login=false) {
     if (!cbtValid(owner)) return;
     cbtPerf("restore-start");
     await restoreSavedRoute(route,prefs,home);
+    if(cbtValid(owner))cbtCheckDelivery();
     if (!cbtValid(owner)) return;
     cbtPerf("route");
     setLoading(false);
@@ -1278,7 +1312,7 @@ async function enterAppScreen(fromCache = false,login=false) {
     if (err.code === "permission-denied") return cbtLogout();
     unavailable=true;
     stopRealtimeCoreSync();
-    cbtStartupFailure("Could not load your account. Reconnect and retry.");
+    cbtNetworkFailure();
   } finally {
     if(cbtValid(owner)){cbtEntering=false;if(!unavailable)setLoading(false);}
   }
@@ -1704,6 +1738,7 @@ function setCreateFormMode(mode) {
 }
 
 function buildCreateLiveNoticeHtml() {
+  if(cbtDeferredCore)return "";
   const liveCount = db.subjects.filter((s) => s.status === "live").length;
   return liveCount > 0
     ? `<div class="live-notice-bar anim-in" onclick="switchTab('live')">
@@ -1714,6 +1749,7 @@ function buildCreateLiveNoticeHtml() {
 }
 
 function buildCreateDraftListHtml() {
+  if(cbtDeferredCore)return '<div data-await-core class="card" role="status" aria-label="Loading drafts"><span class="spinner"></span></div>';
   const isAdmin = currentUser && currentUser.role === "admin";
   const draftSubjects = db.subjects.filter((s) => s.status === "draft" && !s.archived);
   const archived = isAdmin ? db.subjects.filter(s => s.archived && s.status === "draft") : [];
@@ -1960,6 +1996,9 @@ function renderCreateTab() {
   if (form) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if(cbtOffline())return;
+      const owner=cbtViewToken();
+      if(cbtDeferredCore && (!await cbtWaitCore(owner)||!cbtViewValid(owner)||cbtOffline()))return;
       const startVal = document.getElementById("sub-start-time").value;
       const isSingle = createFormMode === "single";
       const titleVal = document.getElementById("sub-title").value.trim();
@@ -2569,6 +2608,7 @@ function renderLiveTab() {
    REAL EXAM CENTER CBT RUNNER
 ========================================================= */
 async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0, deferPaint=false) {
+  if(!cbtCanStart())return;
   const screenOwner=cbtViewToken();
   const sub = db.subjects.find((s) => s.id === subId);
   const owner = cbtSession();
@@ -3017,6 +3057,7 @@ function switchExamFriend(authorId) {
 }
 
 function isLiveExamTimeUp() {
+  if(cbtNet.pending)return true;
   const sub = db.subjects.find((s) => s.id === examSubjectId);
   const attempt = getAttempt(examSubjectId, currentUser.id);
   if (!sub || !attempt || attempt.submittedAt || attempt._submitting) return true;
@@ -4223,4 +4264,349 @@ function renderHistoryReview() {
 
 if(document.currentScript && typeof firebase!=="undefined" && typeof firebaseConfig!=="undefined"){
   cbtInitSdkOnce();
+}
+
+// V25. This read-only surface never creates currentUser, runs a saved route,
+// evaluates cached HTML or supplies application permissions.
+const cbtNet = {
+  preview:false, owner:null, choice:null, tab:"create", state:"",
+  slow:0, retry:0, retries:0, interrupted:false, onlineJob:null, pending:null,
+  verified:null, lock:null, fault:false, serial:0
+};
+const cbtTabs={create:"Create",live:"Live Test",history:"All Tests",stats:"My Stats"};
+function cbtOffline(){return navigator.onLine===false||cbtNet.interrupted;}
+function cbtViewKey(user){return "cbt_readonly_25:"+user.uid;}
+function cbtViewer(user=auth?.currentUser){
+  return user?.uid?{uid:user.uid,login:user.metadata?.lastSignInTime||""}:null;
+}
+function cbtReadOverview(user=auth?.currentUser){
+  const owner=cbtViewer(user);
+  if(!owner)return null;
+  try{
+    const v=JSON.parse(localStorage.getItem(cbtViewKey(owner)));
+    if(v?.uid===owner.uid && v.login===owner.login && v.pages && Number.isFinite(v.at))return v;
+  }catch(_){}
+  return null;
+}
+function cbtRememberOverview(stats){
+  const owner=cbtViewer();
+  if(!owner||!cbtValid(cbtNet.verified)||owner.uid!==currentUser?.id||cbtBootBlocked)return;
+  try{
+    const previous=cbtReadOverview(),pages={...previous?.pages};
+    const titles=state=>db.subjects.filter(s=>!s.archived&&state.includes(s.status))
+      .slice(0,24).map(s=>String(getTestDisplayTitle(s)||"").slice(0,120)).filter(Boolean);
+    if(!cbtDeferredCore){
+      pages.create=titles(["draft"]);
+      pages.live=titles(["live"]);
+      pages.history=titles(["completed"]);
+    }
+    if(stats)pages.stats=stats;
+    const json=JSON.stringify(pages);
+    if(previous && JSON.stringify(previous.pages)===json)return;
+    localStorage.setItem(cbtViewKey(owner),JSON.stringify({...owner,at:Date.now(),pages}));
+  }catch(_){/* A failed optional preview never blocks authentication. */}
+}
+function cbtHidePreview(){
+  if(cbtNet.preview){
+    const box=document.getElementById("connection-view");
+    box.classList.add("hidden");
+    box.innerHTML="";
+    for(const node of cbtNet.lock||[])node.inert=false;
+    cbtNet.lock=null;
+  }
+  cbtNet.preview=false;
+  cbtNet.owner=null;
+  cbtNet.state="";
+}
+function cbtResetConnection(uid){
+  ++cbtNet.serial;
+  clearTimeout(cbtNet.slow);clearTimeout(cbtNet.retry);
+  cbtHidePreview();
+  if(uid)try{localStorage.removeItem(cbtViewKey({uid}));}catch(_){}
+  Object.assign(cbtNet,{choice:null,interrupted:false,onlineJob:null,
+    pending:null,verified:null,retries:0,fault:false});
+  cbtExamSignal("");
+}
+function cbtPreviewTab(user){
+  if(cbtNet.choice && cbtNet.choice.uid===user?.uid)return cbtNet.choice.tab;
+  if(currentUser && !cbtEntering && !cbtBootBlocked)return activeTab;
+  if(cbtLaunchKind()!=="restore")return "create";
+  try{
+    for(const [store,key] of [[sessionStorage,"cbt_route_v2"],[localStorage,"cbt_route_v2:"+user?.uid]]){
+      const r=JSON.parse(store.getItem(key));
+      if(r?.uid===user?.uid && r?.type==="tab")return r.tab;
+    }
+  }catch(_){}
+  return "create";
+}
+function cbtShowPreview(state,tab){
+  if(cbtLeaving||cbtNet.pending)return;
+  const user=auth?.currentUser, snap=cbtReadOverview(user);
+  const wasOpen=cbtNet.preview,box=document.getElementById("connection-view");
+  if(!box)return;
+  if(!wasOpen){
+    cbtNet.lock=["app-screen","login-screen","modal-overlay","palette-overlay","loader-overlay"]
+      .map(id=>document.getElementById(id)).filter(n=>n&&!n.inert);
+    for(const node of cbtNet.lock)node.inert=true;
+  }
+  cbtNet.preview=true;
+  cbtNet.owner=user?.uid||null;
+  cbtNet.state=state;
+  tab=tab||cbtPreviewTab(user);
+  if(!Object.hasOwn(cbtTabs,tab))tab="create";
+  cbtNet.tab=tab;
+  const saved=snap?.pages?.[tab], lines=Array.isArray(saved)?saved.slice(0,24).filter(x=>typeof x==="string"):[];
+  const message=state==="offline"?"You're offline. Check your connection.":
+    state==="slow"?"":"Couldn’t connect. Check your connection.";
+  const busy=state==="slow";
+  box.innerHTML=`<div class="read-top"><strong>GapShap</strong>
+    <span role="status">${message}</span>
+    ${busy?'<span class="spinner" aria-label="Connecting"></span>':'<button type="button" class="btn btn-sm btn-outline" id="rejoin">Retry</button>'}</div>
+    ${snap?`<div class="container"><h2 class="section-title">${cbtTabs[tab]}</h2>
+    <p class="muted">Saved on this device · Read only</p>
+    ${lines.length?`<ul class="card">${lines.map(t=>`<li>${esc(t.slice(0,160))}</li>`).join("")}</ul>`:
+      '<p class="card muted">Connect to view this page.</p>'}</div>
+    <nav class="bottom-nav" aria-label="Saved pages">${Object.entries(cbtTabs).map(([k,label])=>
+      `<button type="button" class="read-tab" data-read="${k}" aria-pressed="${k===tab}">${label}</button>`).join("")}</nav>`:""}`;
+  box.classList.remove("hidden");
+  box.scrollTop=0;
+  box.querySelector("#rejoin")?.addEventListener("click",()=>cbtReconnect(true));
+  if(snap)box.querySelectorAll("[data-read]").forEach(button=>button.addEventListener("click",()=>{
+    if(!cbtNet.preview||auth?.currentUser?.uid!==snap.uid)return;
+    cbtNet.choice={uid:snap.uid,tab:button.dataset.read};
+    cbtShowPreview(cbtNet.state,button.dataset.read);
+    box.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  }));
+  if(!wasOpen)box.focus?.({preventScroll:true});
+}
+function cbtStartupWatch(gen){
+  clearTimeout(cbtNet.slow);
+  const owner=auth?.currentUser?.uid;
+  cbtNet.slow=setTimeout(()=>{
+    if(gen!==cbtEpoch||!cbtStartupActive||cbtLeaving||auth?.currentUser?.uid!==owner)return;
+    let tabOnly=false;
+    try{
+      const r=JSON.parse(sessionStorage.getItem("cbt_route_v2")||localStorage.getItem("cbt_route_v2:"+owner));
+      tabOnly=r?.uid===owner && r?.type==="tab" && !r.draft?.personal;
+    }catch(_){}
+    if(tabOnly&&cbtReadOverview()&&!cbtIsAnyExamRunning())cbtShowPreview("slow");
+    cbtNet.slow=setTimeout(()=>{
+      if(gen===cbtEpoch&&cbtStartupActive&&!cbtLeaving&&auth?.currentUser?.uid===owner&&!cbtTimedContext())
+        cbtShowPreview("stalled");
+    },7400);
+  },1100);
+}
+function cbtReadWithLimit(read,ms=8500){
+  let handle;
+  const limit=new Promise((_,reject)=>{handle=setTimeout(()=>reject(Object.assign(Error("Connection timeout"),{code:"unavailable"})),ms);});
+  return Promise.race([read,limit]).finally(()=>clearTimeout(handle));
+}
+function cbtRetryLater(){
+  clearTimeout(cbtNet.retry);
+  if(navigator.onLine===false||cbtNet.retries>=3||cbtLeaving)return;
+  const serial=cbtNet.serial;
+  cbtNet.retry=setTimeout(()=>{
+    if(serial===cbtNet.serial && !document.hidden && (cbtBootBlocked||cbtNet.interrupted))cbtReconnect();
+  },[2000,5000,12000][cbtNet.retries++]);
+}
+function cbtNetworkFailure(){
+  cbtStartupActive=false;
+  cbtBootBlocked=true;
+  cbtNet.interrupted=true;
+  clearTimeout(cbtNet.slow);
+  document.getElementById("login-screen").classList.remove("active");
+  cbtShowPreview(navigator.onLine===false?"offline":"failed");
+  cbtRetryLater();
+}
+function cbtEntered(){
+  clearTimeout(cbtNet.slow);clearTimeout(cbtNet.retry);
+  cbtNet.retries=0;
+  if(cbtBootBlocked||cbtLeaving)return;
+  if(navigator.onLine===false){cbtOnDisconnect();return;}
+  if(cbtNet.interrupted){
+    const serial=cbtNet.serial;
+    Promise.resolve(cbtNet.onlineJob).then(()=>{
+      if(serial===cbtNet.serial&&cbtNet.interrupted&&!cbtLeaving)cbtReconnect();
+    });
+    return;
+  }
+  cbtRememberOverview();
+  const choice=cbtNet.choice;
+  cbtNet.choice=null;
+  cbtHidePreview();
+  if(choice && cbtValid(cbtSession()) && choice.uid===currentUser.id &&
+    choice.tab!==activeTab && !builderSubjectId && !pyqStudio && !pyqAuditState && !cbtGuardMode()&&!cbtDialogs.length&&!cbtBlockedRoute){
+    const token=cbtViewToken();
+    Promise.resolve().then(()=>{if(cbtViewValid(token)&&!cbtOffline()&&!cbtGuardMode())switchTab(choice.tab);});
+  }
+}
+function cbtExamSignal(text){
+  const note=document.getElementById("exam-offline");
+  if(!note)return;
+  note.textContent=text;
+  note.classList.toggle("hidden",!text);
+}
+function cbtOnDisconnect(){
+  cbtNet.interrupted=true;
+  if(cbtLeaving||cbtNet.pending)return;
+  if(cbtTimedContext()){
+    cbtSaveExamShieldNow(false);
+    if(!cbtNet.pending)cbtExamSignal("Offline · Timer running");
+    return;
+  }
+  if(!cbtEntering)cbtRememberOverview();
+  cbtShowPreview("offline");
+}
+function cbtReconnect(manual=false){
+  if(cbtLeaving)return;
+  if(navigator.onLine===false){cbtOnDisconnect();return;}
+  if(cbtNet.onlineJob)return cbtNet.onlineJob;
+  if(!auth||cbtNet.fault){
+    if(manual||cbtNet.fault)location.reload();
+    return;
+  }
+  if(cbtStartupActive||cbtEntering){
+    if(manual && cbtNet.state==="stalled")location.reload();
+    return;
+  }
+  clearTimeout(cbtNet.retry);
+  const serial=++cbtNet.serial;
+  const task=(async()=>{
+    if(cbtBootBlocked || !currentUser){
+      if(!cbtBootBlocked&&!cbtNet.interrupted)return;
+      cbtNet.interrupted=false;
+      return cbtAuthChanged(auth.currentUser);
+    }
+    const t=cbtSession();
+    if(!cbtValid(t))return;
+    if(cbtNet.interrupted||cbtNet.pending){
+      try{
+        const doc=await cbtReadWithLimit(fs.collection("members").doc(t.uid).get({source:"server"}));
+        if(!cbtValid(t)||serial!==cbtNet.serial||navigator.onLine===false)return;
+        if(doc.metadata?.fromCache)throw Error("Offline");
+        if(!doc.exists)return cbtLogout();
+        if(doc.data().role && currentUser.role!==doc.data().role){
+          // Do not re-enable admin controls from a previous role.
+          if(cbtTimedContext())cbtSaveExamShieldNow(false);
+          location.reload();
+          return;
+        }
+        currentUser={...doc.data(),id:t.uid};
+        cbtNet.verified=t;
+        document.getElementById("btn-manage-users").classList.toggle("hidden",currentUser.role!=="admin");
+        cbtLastFocusSyncMs=Date.now();
+      }catch(e){
+        if(!cbtValid(t)||serial!==cbtNet.serial)return;
+        if(e.code==="permission-denied")return cbtLogout();
+        cbtNet.interrupted=true;
+        if(!cbtIsAnyExamRunning())cbtShowPreview(navigator.onLine===false?"offline":"failed");
+        cbtRetryLater();
+        return;
+      }
+      cbtNet.interrupted=false;
+      cbtExamSignal("");
+      cbtEntered();
+    }
+    if(!cbtValid(t))return;
+    if(cbtNet.pending)return cbtRetryExamFinish();
+    if(cbtDeferredCore?.failed&&!cbtIsAnyExamRunning())cbtWaitCore(cbtViewToken());
+    cbtResumeNow();
+    if(cbtCloudSync.dirty)cbtCloudSyncFlushNow().catch(()=>{});
+    if(examSubjectId && !getAttempt(examSubjectId,t.uid)?._submitting)
+      scheduleAttemptCloudSave(examSubjectId);
+  })().finally(()=>{if(cbtNet.onlineJob===task)cbtNet.onlineJob=null;});
+  cbtNet.onlineJob=task;
+  return task;
+}
+
+
+// Offline only suspends delivery. No timer pause and no provisional score.
+function cbtTimedContext(){
+  if(!cbtValid(cbtSession()))return null;
+  if(pyqRun && pyqActiveMeta)return {kind:"pyq",id:pyqActiveMeta.id,run:pyqRun};
+  if(pqRun && pqActiveQuiz)return {kind:"pq",id:pqActiveQuiz.id,run:pqRun};
+  const att=examSubjectId&&getAttempt(examSubjectId,currentUser.id);
+  return att && !att.submittedAt?{kind:"live",id:examSubjectId,run:att}:null;
+}
+function cbtCanStart(){
+  if(!cbtOffline()&&(!cbtNet.preview||cbtEntering&&cbtValid(cbtNet.verified))&&!cbtNet.pending)return true;
+  if(!cbtTimedContext()&&!cbtNet.pending)cbtShowPreview(navigator.onLine===false?"offline":"failed");
+  return false;
+}
+function cbtPendingKey(kind){return cbtOwnerKey("cbt_finish_v25_"+kind);}
+function cbtShowPending(p,failed=false){
+  const panel=document.getElementById("delivery-pending");
+  panel.classList.remove("hidden");
+  document.getElementById("delivery-title").textContent=p.auto?"Time’s up":"Submission pending";
+  document.getElementById("delivery-text").textContent=failed?
+    (p.run._remoteConflict||"Submission not confirmed. Check your connection and retry."):
+    "Waiting for a connection to submit. Keep this screen open.";
+  const retry=document.getElementById("delivery-retry");
+  retry.disabled=false;
+  retry.onclick=()=>cbtReconnect(true);
+  document.getElementById("main-view").inert=true;
+  retry.focus?.({preventScroll:true});
+}
+function cbtUnlockDelivery(){
+  cbtNet.pending=null;
+  document.getElementById("delivery-pending").classList.add("hidden");
+  if(!cbtNet.preview)document.getElementById("main-view").inert=false;
+}
+function cbtParkExam(kind,run,auto){
+  if(!cbtOffline() && (!cbtNet.pending || (cbtNet.pending.busy && cbtNet.pending.run===run)))return false;
+  const ctx=cbtTimedContext();
+  if(!ctx||ctx.kind!==kind||run!==ctx.run)return true;
+  if(cbtNet.pending)return true;
+  if(kind==="live"){stopAllTimers();clearTimeout(attemptSaveTimer);}
+  if(kind==="pq")pqStopTimer();
+  if(kind==="pyq")pyqStopTimer();
+  if(cbtExitPrompt)cbtDismissExit();
+  cbtSaveExamShieldNow(false);
+  const p=cbtNet.pending={...ctx,token:cbtSession(),auto:!!auto};
+  try{
+    const shield=cbtReadExamShield(kind);
+    if(shield?.startedAt!==run.startedAt)throw Error();
+    localStorage.setItem(cbtPendingKey(kind),JSON.stringify({
+      uid:p.token.uid,id:p.id,startedAt:run.startedAt,auto:p.auto,revision:run.revision||0
+    }));
+  }catch(_){showToast("Local backup unavailable. Keep this screen open.","warn");}
+  cbtExamSignal("");
+  cbtShowPending(p);
+  return true;
+}
+function cbtCheckDelivery(){
+  const ctx=cbtTimedContext();
+  if(!ctx||ctx.run._submitting||cbtNet.pending||cbtOffline())return;
+  try{
+    const m=JSON.parse(localStorage.getItem(cbtPendingKey(ctx.kind)));
+    if(!m||m.uid!==currentUser.id||m.id!==ctx.id||m.startedAt!==ctx.run.startedAt)return;
+    // A later server revision belongs to a different set of answers.
+    // Do not replay a manual submit against it. Expiry still uses the original timer.
+    if(!m.auto && ctx.kind==="live" && m.revision!==(ctx.run.revision||0)){
+      showToast("Answers changed since your last submission request. Review them before submitting.","warn");
+      return;
+    }
+    cbtNet.pending={...ctx,token:cbtSession(),auto:m.auto};
+    cbtShowPending(cbtNet.pending);
+    cbtRetryExamFinish();
+  }catch(_){}
+}
+function cbtDeliveryAck(kind){
+  try{localStorage.removeItem(cbtPendingKey(kind));}catch(_){}
+  if(cbtNet.pending?.kind===kind)cbtUnlockDelivery();
+}
+async function cbtRetryExamFinish(){
+  const p=cbtNet.pending;
+  if(!p||p.busy||cbtOffline()||!cbtValid(p.token)||cbtTimedContext()?.run!==p.run)return;
+  p.busy=true;
+  document.getElementById("delivery-retry").disabled=true;
+  document.getElementById("delivery-text").textContent="Submitting…";
+  try{
+    if(p.kind==="live")await finalizeSubjectExam(p.id,p.auto);
+    if(p.kind==="pq")await finalizePersonalExam(p.auto);
+    if(p.kind==="pyq")await finalizePyqExam(p.auto);
+  }finally{
+    p.busy=false;
+    if(cbtValid(p.token)&&cbtNet.pending===p)cbtShowPending(p,true);
+  }
 }
