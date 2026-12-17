@@ -3438,6 +3438,7 @@ html[data-cbt-pointer] :is(input,textarea,select,[contenteditable]):focus {
 .bank-details ul { padding-left:18px; margin:4px 0; }
 .bank-details li { margin-bottom:8px; }
 
-.exit-guard p { line-height:1.55; margin:0 0 18px; }
-.exit-guard > div { display:flex; flex-wrap:wrap; gap:10px; }
-.exit-guard .btn { flex:1 1 120px; min-height:46px; white-space:normal; }
+
+/* Retain the V21 btn-row, letting its actions wrap on narrow screens. */
+.exam-exit-actions { flex-wrap:wrap; }
+.exam-exit-actions .btn { min-width:min(118px,100%); white-space:normal; }

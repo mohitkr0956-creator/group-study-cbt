@@ -904,7 +904,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "", forceFresh
       mismatches: (savedSnap && savedSnap.mismatches) || []
     };
     if (savedSnap) {
-      showToast(savedSnap.lastError || "Restored local review. Check pending items.", "info");
+      if(savedSnap.lastError)showToast(savedSnap.lastError,"warn");
     }
 
     window.scrollTo({ top: 0, behavior: "instant" });

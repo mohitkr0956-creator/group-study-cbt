@@ -651,14 +651,16 @@ async function cbtLoadStatsPrimary(forceReload) {
       Promise.all(
         mySubmittedSubs.map(async (sub) => {
           const attKey = `${sub.id}_${currentUser.id}`;
-          if (forceReload || !db.attempts[attKey]) {
-            const d = await fs.collection("attempts").doc(attKey).get();
-            if (!cbtValid(owner)) return;
-            if (d.exists) db.attempts[attKey] = d.data();
-          }
+          const attempt=(async()=>{
+            if (forceReload || !db.attempts[attKey]) {
+              const d = await fs.collection("attempts").doc(attKey).get();
+              if (!cbtValid(owner)) return;
+              if (d.exists) db.attempts[attKey] = d.data();
+            }
+          })();
           const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
-          await Promise.all(
-            authorIds.map(async (aid) => {
+          await Promise.all([attempt,
+            ...authorIds.map(async (aid) => {
               const sKey = `${sub.id}_${aid}`;
               if (forceReload || !db.sets[sKey]) {
                 const sd = await fs.collection("sets").doc(sKey).get();
@@ -666,7 +668,7 @@ async function cbtLoadStatsPrimary(forceReload) {
                 if (sd.exists) db.sets[sKey] = sd.data();
               }
             })
-          );
+          ]);
         })
       )
     );
@@ -1274,7 +1276,7 @@ function buildStatsVaultInnerHtml(data) {
           </button>
         </div>
         <div class="uv-panel-hint" style="margin-top:7px;">
-          ${statsPyqBanksPending > 0 ? `Syncing ${statsPyqBanksPending} attempted chapters in background — tap anytime to load immediately.` : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : cbtVaultIncomplete() ? "Results incomplete. Check chapter status." : "No questions in this filter — try another filter above."}
+          ${statsPyqBanksPending > 0 ? `Chapter totals are incomplete.` : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : cbtVaultIncomplete() ? "Results incomplete. Check chapter status." : "No questions in this filter — try another filter above."}
         </div>
       </div>
     </div>`;
@@ -3894,7 +3896,7 @@ async function buildPersonalQuizFromBulk() {
 /* =========================================================
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
 ========================================================= */
-async function startPersonalExam(quizId, isReattempt = false) {
+async function startPersonalExam(quizId, isReattempt = false, deferPaint=false) {
   const screenOwner=cbtViewToken();
   const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pq", quizId) : null;
   let quiz =
@@ -3916,10 +3918,6 @@ async function startPersonalExam(quizId, isReattempt = false) {
     if (typeof cbtSaveActiveExamPack === "function") {
       cbtSaveActiveExamPack("pq", quiz.id, { quiz });
     }
-    if (currentUser && pqCache.uid !== currentUser.id) {
-      loadPersonalQuizzes(false).catch(() => {});
-    }
-
     stopAllTimers();
     pqStopTimer();
     if (typeof stopPyqMode === "function") stopPyqMode();
@@ -3944,8 +3942,9 @@ async function startPersonalExam(quizId, isReattempt = false) {
 
     haptic(15);
     setExamChrome(true);
-    renderPersonalExamScreen();
-    startPersonalExamTimer();
+    // A matching shield wrapper applies the original deadline, answers and index
+    // before painting. A new attempt still paints immediately.
+    if(!deferPaint){renderPersonalExamScreen();startPersonalExamTimer();}
   } finally {
     if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
@@ -4347,7 +4346,7 @@ function openPqPaletteDrawer() {
     <div class="palette-grid">${dots}</div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pqRun.screenMode='summary'; renderPersonalExamScreen();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="cbtRequestExit()">Exit Without Submit</button>
+      <button class="btn btn-outline btn-full" onclick="exitPersonalExamEarly()">Exit Without Submit</button>
     </div>`;
 
   cbtDialogShow("palette-overlay");
@@ -4361,7 +4360,7 @@ function jumpPqQ(idx) {
   renderPersonalExamScreen();
 }
 
-function exitPersonalExamEarly() { return cbtRequestExit(); }
+function exitPersonalExamEarly() { return cbtPaletteExit("pqExam"); }
 
 async function finalizePersonalExam(isAuto) {
   if(cbtExitPrompt?.kind==="pqExam")cbtDismissExit();

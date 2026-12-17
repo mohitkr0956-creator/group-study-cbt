@@ -215,7 +215,6 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
     if (savedEditDraft && savedEditDraft.studio) {
       pyqStudio = savedEditDraft.studio;
       if (pyqIndexCache.uid !== currentUser.id) loadPyqIndex(false).catch(() => {});
-      showToast("⚡ Unsaved edits restored!", "success");
       window.scrollTo({ top: 0, behavior: "instant" });
       renderPyqUploadStudio();
       return;
@@ -297,7 +296,6 @@ async function openPyqUploadStudio(type = "chapter", editId = null, presetSubjec
       if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab(pyqStudio.originTab);
       pyqBulkQueue = Array.isArray(draft.bulkQueue) ? draft.bulkQueue : [];
       if (pyqStudio.questions.length || pyqBulkQueue.length || pyqStudio.title || cbtHasPyqManualDraftData(pyqStudio.manualDraft)) {
-        showToast("⚡ Your Studio draft has been restored!", "success");
       }
     } else {
       pyqStudio = {

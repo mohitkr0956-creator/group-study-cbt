@@ -134,7 +134,7 @@ function cbtFinishStartup() {
   cbtStartupActive=false;
   setLoading(false);
 }
-function setLoading(show, text = "Syncing...") {
+function setLoading(show, text = "Opening GapShap CBT…") {
   if(cbtStartupActive || (!show && cbtBootBlocked)) return;
   const label=document.getElementById("loader-text");
   if(show && label.textContent!==text) label.textContent=text;
@@ -893,7 +893,7 @@ function cbtEndSession() {
   if(currentUser)for(const key of ["cbt_route_v2","cbt_nav_stack_v2","cbt_work_v20"]){
     try{localStorage.removeItem(cbtOwnerKey(key));}catch(_){}
   }
-  cbtExitPrompt=null;cbtExamBackConfirmOpen=false;
+  cbtExitPrompt=null;cbtExamBackConfirmOpen=false;cbtDeferredCore=null;
   cbtDialogs.length = 0;
   cbtLeaving = true;
   ++cbtEpoch;
@@ -1042,7 +1042,14 @@ async function cbtAuthChanged(fbUser) {
     bootError=true;
     cbtStartupFailure("Membership check unavailable. Reconnect and retry.");
   } finally {
-    if (gen === cbtEpoch && !bootError) cbtFinishStartup();
+    if (gen === cbtEpoch && !bootError) {
+      cbtFinishStartup();
+      if(!cbtBootBlocked && !cbtBlockedRoute){
+        cbtPerf("usable");
+        const token=cbtViewToken();
+        requestAnimationFrame(()=>{if(cbtViewValid(token))cbtPerf("frame");});
+      }
+    }
   }
 }
 function cbtStartupFailure(message) {
@@ -1052,13 +1059,27 @@ function cbtStartupFailure(message) {
   setLoading(true,message);
   document.getElementById("boot-retry").classList.remove("hidden");
 }
+// Start local SDK/Auth persistence initialization while the remaining scripts parse.
+// The observer is attached only at boot, once the route and exam wrappers exist.
+let cbtSdkState, cbtBootStarted=false;
+function cbtInitSdkOnce(){
+  if(cbtSdkState===undefined){
+    cbtPerf("sdk-start");
+    try { cbtSdkState=!!initFirebase(); }
+    catch (_) { cbtSdkState=false; }
+    cbtPerf("sdk-end");
+  }
+  return cbtSdkState;
+}
 async function bootApp() {
+  if(cbtBootStarted)return;
+  cbtBootStarted=true;
   cbtPerf("boot");
   document.getElementById("boot-retry").onclick=()=>location.reload();
   try {
     cbtForgetOldKey();
     try {localStorage.removeItem("cbt_core_cache");} catch (_) {}
-    if (!initFirebase()) return cbtStartupFailure("Firebase configuration unavailable.");
+    if (!cbtInitSdkOnce()) return cbtStartupFailure("Firebase configuration unavailable.");
     cbtAttachEngineAuthListeners();
   } catch (_) { cbtStartupFailure("Startup failed. Reconnect and retry."); }
 }
@@ -1157,7 +1178,6 @@ async function enterAppScreen(fromCache = false) {
   const owner = cbtSession();
   cbtEntering=true;
   let unavailable=false;
-  if (!fromCache) setLoading(true, "Loading tests...");
   try {
     try { localStorage.setItem("cbt_has_session", "1"); } catch (_) {}
     // Only entered after the server membership check. Begin independent reads together.
@@ -1168,9 +1188,17 @@ async function enterAppScreen(fromCache = false) {
       loadPyqIndex(false,true).catch(()=>{});
       if(route.tab==="history")loadPersonalQuizzes(false,true).catch(()=>{});
     }
-    if(!fromCache)await Promise.all([core,prefs]);
+    // Only a verified member can reach here. Private/PYQ routes have their own
+    // sources. Keep membership revocation live while the group snapshots arrive.
+    if(!fromCache){
+      if(cbtStandaloneRoute(route)) cbtTrackCore(core,owner);
+      else await core;
+      if(!cbtValid(owner))return;
+      // Stats joins the same preference read via ensureStatsDataLoaded.
+      if(cbtNeedsStudyState(route))await prefs;
+    }
     if (!cbtValid(owner)) return;
-    const pendingV2 = typeof cbtGetPersistedSessionRoute === "function" ? cbtGetPersistedSessionRoute() : null;
+    const pendingV2 = route;
     const isFullScreenRestore = Boolean(
       pendingV2 &&
       (typeof cbtIsFullScreenRoute === "function"
@@ -1186,7 +1214,8 @@ async function enterAppScreen(fromCache = false) {
     document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
     if (!isFullScreenRestore && !pendingV2) setLoading(false);
     if (!cbtValid(owner)) return;
-    await restoreSavedRoute();
+    cbtPerf("restore-start");
+    await restoreSavedRoute(route,prefs);
     if (!cbtValid(owner)) return;
     cbtPerf("route");
     setLoading(false);
@@ -1309,7 +1338,7 @@ async function restoreSavedRoute() {
   saveRoute({ view: "tab", tab });
   if (tab === "live") renderLiveTab();
   else if (tab === "history") renderHistoryTab();
-  else if (tab === "stats" && typeof renderStatsTab === "function") renderStatsTab();
+  else if (tab === "stats" && typeof renderStatsTab === "function") return renderStatsTab();
   else renderCreateTab();
 }
 
@@ -1326,6 +1355,10 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 async function switchTab(tab) {
   if(!cbtIsRestoring)cbtCancelRestore();
   const viewToken=cbtViewToken();
+  if(cbtDeferredCore){
+    // Route through the same retry UI instead of exposing an empty group list.
+    return cbtRestoreRouteFast({type:"tab",tab});
+  }
   stopAllTimers();
   if (typeof stopPersonalQuizMode === "function") stopPersonalQuizMode();
   if (typeof stopPyqMode === "function") stopPyqMode();
@@ -1507,7 +1540,12 @@ async function updateMyPin() {
 
 document.getElementById("btn-manage-users").addEventListener("click", openFriendsModal);
 
-function openFriendsModal() {
+async function openFriendsModal() {
+  if(currentUser?.role!=="admin")return;
+  if(cbtDeferredCore){
+    const token=cbtViewToken();
+    if(!await cbtWaitCore(token)||!cbtViewValid(token)||currentUser.role!=="admin")return;
+  }
   const rows = db.users
     .map(
       (u, idx) => `
@@ -2506,7 +2544,7 @@ function renderLiveTab() {
 /* =========================================================
    REAL EXAM CENTER CBT RUNNER
 ========================================================= */
-async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0) {
+async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 0, deferPaint=false) {
   const screenOwner=cbtViewToken();
   const sub = db.subjects.find((s) => s.id === subId);
   const owner = cbtSession();
@@ -2548,7 +2586,7 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     }
     if (!cbtValid(owner)) return;
     const backup = cbtReadExamShield("live");
-    if (backup?.subId === subId) cbtApplyLiveBackup(db.attempts[key],backup);
+    const localAhead=backup?.subId===subId && cbtApplyLiveBackup(db.attempts[key],backup);
 
     const sets = getEligibleSetsForUser(subId, currentUser.id);
     if (!sets.length || !cbtCheckPaper(sub,sets)) {
@@ -2608,7 +2646,8 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     }
 
     if (typeof cbtAnchorExamClock === "function") {
-      cbtAnchorExamClock(`live_${subId}`, db.attempts[key]);
+      const shieldAge=backup?.subId===subId && backup.startedAt===db.attempts[key].startedAt ? backup.maxElapsedSec : 0;
+      cbtAnchorExamClock(`live_${subId}`, db.attempts[key],shieldAge);
     }
 
     // 0-Second Lock: Agar time pehle hi khatam ho chuka hai to screen khole bina seedha auto-submit karo!
@@ -2636,7 +2675,8 @@ async function startOrResumeExam(subId, restoreAuthorId = null, restoreQIndex = 
     filteredMode = null;
 
     setExamChrome(true);
-    renderExamScreen();
+    if(localAhead)scheduleAttemptCloudSave(subId);
+    if(!deferPaint)renderExamScreen();
     startExamTimerLoop(sub);
   } catch (err) {
     if(!cbtViewValid(screenOwner))return;
@@ -4155,4 +4195,8 @@ function renderHistoryReview() {
     ${breakdownSectionHtml}
     ${solutionsCardHtml}
   `;
+}
+
+if(document.currentScript && typeof firebase!=="undefined" && typeof firebaseConfig!=="undefined"){
+  cbtInitSdkOnce();
 }

@@ -324,7 +324,7 @@ async function loadPyqIndex(force=false,strict=false) {
 }
 async function cbtCatalogRead(force){
   const source=cbtCatalog;
-  if(!force&&source&&cbtValid(source.owner)){
+  if((!force||cbtEntering)&&source&&cbtValid(source.owner)){
     const snap=source.current||await source.ready;
     if(!cbtValid(source.owner))return {docs:[]};
     if(snap)return source.current||snap;
@@ -546,7 +546,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
             <div style="font-size:12px;color:#fed7aa;margin-top:2px;">
               ${
                 loading
-                  ? "NTPC, Group D, SSC, GD, CPO Full Sets loading..."
+                  ? "NTPC, Group D, SSC, GD, CPO"
                   : `Sectional & Mixed CBT • ${fullMocks.length} Sets (${doneCount} Attempted)`
               }
             </div>
@@ -580,7 +580,7 @@ function buildPyqSubjectsHubHtml(loading = false) {
             <div class="folder-sub">
               ${
                 loading
-                  ? "Syncing..."
+                  ? "…"
                   : list.length
                   ? `${list.length} Ch • ${totalQs} Qs (${done} Done)`
                   : "No chapters yet"
@@ -928,7 +928,7 @@ async function confirmDeletePyq(pyqId, type) {
 /* =========================================================
    4. REAL SECTIONAL CBT EXAM RUNNER (PRIVATE + UNLIMITED)
 ========================================================= */
-async function startPyqExam(pyqId, opts = {}) {
+async function startPyqExam(pyqId, opts = {}, deferPaint=false) {
   const screenOwner=cbtViewToken();
   const instantPack = typeof cbtReadActiveExamPack === "function" ? cbtReadActiveExamPack("pyq", pyqId) : null;
   let meta =
@@ -1028,14 +1028,15 @@ async function startPyqExam(pyqId, opts = {}) {
       _submitting: false
     };
 
-    if (typeof cbtAnchorExamClock === "function") {
+    if (!deferPaint && typeof cbtAnchorExamClock === "function") {
       cbtAnchorExamClock(`pyq_${meta.id}`, pyqRun, 0);
     }
 
     haptic(15);
     setExamChrome(true);
-    renderPyqExamScreen();
-    startPyqExamTimer();
+    // A matching shield wrapper applies the original deadline, answers and index
+    // before painting. A new attempt still paints immediately.
+    if(!deferPaint){renderPyqExamScreen();startPyqExamTimer();}
   } catch (err) {
     if(!cbtViewValid(screenOwner))return;
     if(cbtIsRestoring)throw err;
@@ -1583,7 +1584,7 @@ function openPyqPaletteDrawer(secIdxOverride = null) {
     </div>
     <div class="btn-row">
       <button class="btn btn-primary btn-full" onclick="closePaletteDrawer(); pyqRun.screenMode='summary'; renderPyqExamScreen();">Exam Summary & Submit</button>
-      <button class="btn btn-outline btn-full" onclick="cbtRequestExit()">Exit Without Submit</button>
+      <button class="btn btn-outline btn-full" onclick="exitPyqExamEarly()">Exit Without Submit</button>
     </div>`;
 
   cbtDialogShow("palette-overlay");
@@ -1600,7 +1601,7 @@ function jumpPyqQ(secIdx, qIdx) {
   renderPyqExamScreen();
 }
 
-function exitPyqExamEarly() { return cbtRequestExit(); }
+function exitPyqExamEarly() { return cbtPaletteExit("pyqExam"); }
 
 async function finalizePyqExam(isAuto) {
   if(cbtExitPrompt?.kind==="pyqExam")cbtDismissExit();

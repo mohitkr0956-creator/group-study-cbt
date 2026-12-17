@@ -2575,6 +2575,7 @@ function cbtOpenUniversalViewer(opts = {}) {
     }
   }
 
+  if(window.__cbtUvFromRefresh)return true; // Restore saved index and picks before the first paint.
   window.scrollTo({ top: 0, behavior: "instant" });
   cbtUvRenderScreen();
   if (typeof cbtPersistSessionRoute === "function" && typeof cbtGetCurrentRenderedRoute === "function") {

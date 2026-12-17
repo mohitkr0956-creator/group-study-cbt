@@ -1,17 +1,17 @@
-const CACHE_NAME = "gapshap-cbt-v22";
+const CACHE_NAME = "gapshap-cbt-v23";
 const DIGESTS = {
-  "./index.html": "e5ec5c0ccd91aee66c7671e23000335b90d04c6b633e29620046c50eac57b72e",
-  "./css/style.css": "6bbdfaa79b20bf405992dab7e6c0340a10c9cdcc2f091bc3752e7052b9e166a5",
-  "./js/app.js": "bb31dfc273e60876956eb06c73dd9ce55b980fcd2505ccc652dc6b42b5f14aed",
-  "./js/app-engine.js": "98605a2f6e520fc0e52241a623a8a10de61fb8a54880de005b4480fc35da4887",
+  "./index.html": "9687fa2a0db0a3ede88cd9a534e3a0a9f75822690ada84af3cb94536a30531e8",
+  "./css/style.css": "db4bb6b80ecbdc4188cc5c9644b1d9d89d882757df81d30844469114d7648883",
+  "./js/app.js": "2f5ccb7169e6de03e69b2d53e2aadc71ce8a91215490ec2571a22730a8c68b39",
+  "./js/app-engine.js": "9595d62190beef84d2656a5f27cbe6e1ecadd5cb023e9a13687e789683c725b9",
   "./js/ai-engine.js": "0361cd2072f22d4364326b2bbf5b4010feffbfb39ec7134c1a3e507cb6f35229",
-  "./js/premium.js": "78fad1afc4961c35b3f54780ffc7906ff44ac35041081953a881180bcde5384a",
-  "./js/pyq.js": "cd53f58ab93abd07e658aa228b9f4b2c35d561178686948f4ab6b8eadf2e7cd3",
-  "./js/pyq-studio.js": "1a8b19717ff6e280efa8fd1d3c075a1e8f5b816d81aac563602face13ab33bbd",
-  "./js/pyq-audit.js": "b61dd65bfbb5e2036b7cecd05ce57d967e0f0654d3d2fa323b3e5ca987215c71",
+  "./js/premium.js": "0b3958da9745d9a70aba4fdb611c548fe871c737b77441c694b5b4c98d70896e",
+  "./js/pyq.js": "05002e3ac473536d6cfd9df51eb3175080ded8b7ca2b0946c04a017afe2d4275",
+  "./js/pyq-studio.js": "92d98a442db0ba2f66f21b6ca6c7433983a9ddb63accc6b594a12ce3c9ed718b",
+  "./js/pyq-audit.js": "a7938f42b05447c93fb18a3b6e42e7bb6a5fa6660ee72999dad2b23116f0dde1",
   "./js/core-patch.js": "e3f9052d520e2328ba68fccae6214c5eae7a7f3fc5a62c0c5ba19bed85b110b4",
   "./js/phase2-patch.js": "97cc4ec0f3b30d714341ab15fdd7e605f729671bf79b1aaf03b7d9078fa0c9dc",
-  "./js/extras.js": "027d950b8d3bafe692a788e20b41cb5ec8314756fa3591a03c07927dc4eb16fd",
+  "./js/extras.js": "bda305f91c9fdc1b3839dbe9754ff9d100da2d792fbb7c113564e7fb187d83bf",
   "./manifest.json": "d797e6747032a193550712424c7123397c0323cb07e871201757f8c6c088de57",
   "./icon.svg": "fd24a938ef2115545b8851242655ff80e485b20d20c611df7dc894f9c30b0b5b"
 };
@@ -38,13 +38,16 @@ self.addEventListener("install", event => {
   // The new worker waits for old clients to close. Never activate a partial build.
   event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
     await cache.addAll(APP_SHELL);
-    for (const [path,expected] of Object.entries(DIGESTS)) {
+    // Bounded parallel verification keeps installation atomic on low-memory phones.
+    const entries=Object.entries(DIGESTS);
+    async function verify([path,expected]) {
       const hit = await cache.match(path);
       if (!hit) throw Error("Missing app asset");
       const digest = await crypto.subtle.digest("SHA-256",await hit.arrayBuffer());
       const actual = Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
       if (actual !== expected) throw Error("Mixed application build");
     }
+    for(let i=0;i<entries.length;i+=3)await Promise.all(entries.slice(i,i+3).map(verify));
   }));
 });
 
