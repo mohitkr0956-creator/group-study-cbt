@@ -494,7 +494,7 @@ function cbtCheckpointWork(r,restore=false){
 }
 function cbtFieldIds(r,personal){
   const fields=personal?["pq-category","pq-title","pq-time","pq-neg","pq-bulk-text"]:[];
-  if(r.type==="builder")fields.push("q-text","opt-A","opt-B","opt-C","opt-D","q-topic","q-correct","q-exp");
+  if(r.type==="builder")fields.push("q-text","opt-A","opt-B","opt-C","opt-D","q-topic","q-correct","q-exp","q-revision");
   if(r.type==="tab"&&r.tab==="create")fields.push("sub-category","sub-title","sub-qcount","sub-time","sub-marks","sub-neg","sub-exam-date","sub-start-time","sub-admin-attempt");
   return fields;
 }
@@ -1012,6 +1012,7 @@ window.cbtSetNavActiveTab = cbtSetNavActiveTab;
 
 let cbtRestoreGeneration=0,cbtBlockedRoute=null;
 function cbtCancelRestore(){
+  if(typeof cbtEduCancel==="function")cbtEduCancel();
   ++cbtRestoreGeneration;
   cbtIsRestoring=false;cbtBlockedRoute=null;
   cbtCancelScroll();
@@ -1019,6 +1020,74 @@ function cbtCancelRestore(){
 }
 function cbtViewToken(){return {...cbtSession(),nav:cbtRestoreGeneration};}
 function cbtViewValid(t){return cbtValid(t) && t.nav===cbtRestoreGeneration;}
+// V24 distinguishes a new document navigation from a reload. Only the entry
+// path makes this decision. Visibility, focus and persisted pageshow never do.
+function cbtLaunchKind(login=false){
+  if(login)return "login";
+  if(document.wasDiscarded)return "restore";
+  try{
+    const type=performance.getEntriesByType?.("navigation")?.[0]?.type;
+    if(type==="reload"||type==="back_forward")return "restore";
+    if(type==="navigate")return "fresh";
+    if(performance.navigation)return [1,2].includes(performance.navigation.type)?"restore":"fresh";
+  }catch(_){}
+  // Older engines with no timing API can distinguish only a retained tab.
+  try{return sessionStorage.getItem("cbt_route_v2")?"restore":"fresh";}catch(_){return "fresh";}
+}
+function cbtLaunchTarget(login=false){
+  const kind=cbtLaunchKind(login);
+  const saved=cbtGetPersistedSessionRoute();
+  if(kind==="restore")return {route:saved};
+  const home={type:"tab",tab:"create",uid:currentUser.id,scrollY:0};
+  if(saved && kind==="fresh" && !saved.finished){
+    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved.type];
+    if(typeof key==="string"){
+      const snap=cbtReadExamShield(key);
+      const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
+      if(snap && snap[id] && snap[id]===saved[id] && snap.startedAt>0 && snap.durationMin>0){
+        const route={...saved};
+        if(key==="live" && snap.savedAt>=Number(saved.savedAt||0)){
+          route.authorId=snap.authorId??saved.authorId;
+          route.qIndex=snap.qIndex??saved.qIndex;
+        }
+        return {route};
+      }
+    }
+    if(saved.type==="blitz" || saved.type==="revQuiz"){
+      cbtCheckpointWork(saved,true);
+      try{
+        const work=JSON.parse(sessionStorage.getItem(cbtWorkKey(saved)));
+        if(work?.uid===currentUser.id && !work.finished &&
+          (saved.type==="blitz" ? work.startedAt>0&&work.durationSec>0&&work.questions?.length : work.items?.length))
+          return {route:saved};
+      }catch(_){}
+    }
+  }
+  // Keep form content separate from the route pointer. Do not reopen a
+  // different screen or an old modal just to preserve a pending form.
+  const d=saved?.draft;
+  if(d?.fields && saved.type==="tab" && saved.tab==="create"){
+    home.draft={fields:d.fields,mode:d.mode,personal:false};
+  }
+  if(d?.fields && (d.personal || saved.type==="builder")){
+    try{
+      if(d.personal)cbtWriteBoth("cbt_form_personal",JSON.stringify({...d,uid:currentUser.id}));
+      if(saved.type==="builder")cbtWriteBoth("cbt_form_builder_"+saved.subId,JSON.stringify({...d,uid:currentUser.id,personal:false}));
+    }catch(_){showToast("Draft storage unavailable. Keep a copy of your edits.","warn");}
+  }
+  return {route:home,home:true};
+}
+function cbtTakeLaunchForm(name,accept){
+  if(!cbtValid(cbtSession()))return;
+  try{
+    const key="cbt_form_"+name, draft=cbtOwnedState(key);
+    if(draft && accept(draft)){
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(cbtOwnerKey(key));
+    }
+  }catch(_){showToast("Draft could not be restored.","warn");}
+}
+
 function cbtStandaloneRoute(route){
   return ["pqExam","pyqExam","personalHistory","personalReview","pyqFull",
     "pyqSubject","pyqRead","pyqReview"].includes(route?.type);
@@ -1900,7 +1969,10 @@ function cbtBindAllNavWrappers() {
       if (v2Route && v2Route.type && v2Route.type !== "overlay") {
         cbtCheckpointWork(v2Route,true);
         const isDirectOverlay = v2Route.type === "uvViewer";
-        if (isDirectOverlay) {
+        if (cbtEntering && args[2]===true) {
+          cbtResetNavRoot(v2Route);
+          cbtPersistSessionRoute(v2Route);
+        } else if (isDirectOverlay) {
           cbtRestoreParentStackForDirectOverlay(cbtGetDefaultParentRoute(v2Route));
         } else {
           cbtSyncNavStackOnRefresh(cbtGetDefaultParentRoute(v2Route), v2Route);

@@ -161,11 +161,7 @@ function openBulkParserModal() {
        <label>Paste Questions Here</label>
        <textarea id="bulk-raw-text" style="min-height:170px;line-height:1.45;" placeholder="Paste your questions here..."></textarea>
      </div>
-     <div id="bulk-preview-area"></div>
-     <div class="btn-row">
-       <button type="button" class="btn btn-outline" onclick="previewBulkQuestions()">Preview Questions</button>
-       <button type="button" class="btn btn-success" style="flex:1;" onclick="saveBulkQuestions()">Save All Questions</button>
-     </div>`
+     ${cbtEduPanel("group",true)}`
   );
 }
 
@@ -279,70 +275,8 @@ function parseBulkText(rawText, defaultTopic = "") {
   return { valid, errors };
 }
 
-function previewBulkQuestions() {
-  const raw = document.getElementById("bulk-raw-text").value;
-  const topic = document.getElementById("bulk-topic-in").value.trim();
-  const box = document.getElementById("bulk-preview-area");
-  const { valid, errors } = parseBulkText(raw, topic);
-
-  let html = "";
-  if (valid.length) {
-    html += `<div class="chip ready" style="display:block;margin-bottom:8px;">✓ ${valid.length} Questions Ready To Save</div>`;
-    html += `<div class="bulk-preview-list">` +
-      valid.slice(0, 8).map((q, i) => `
-        <div class="bulk-preview-item">
-          <div><b>Q${i + 1}.</b> ${esc(q.text)}</div>
-          <div class="muted" style="font-size:11.5px;margin-top:3px;">
-            A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
-          </div>
-        </div>
-      `).join("") +
-      (valid.length > 8 ? `<div class="muted" style="font-size:12px;padding:4px;">+ ${valid.length - 8} more questions ready...</div>` : "") +
-      `</div>`;
-  }
-
-  if (errors.length) {
-    html += `<div class="bulk-error-box">${errors.map((e) => `<div>• ${esc(e)}</div>`).join("")}</div>`;
-  }
-
-  box.innerHTML = html;
-}
-
-async function saveBulkQuestions() {
-  const raw = document.getElementById("bulk-raw-text").value;
-  const topic = document.getElementById("bulk-topic-in").value.trim();
-  const { valid, errors } = parseBulkText(raw, topic);
-
-  if (!valid.length) {
-    previewBulkQuestions();
-    showToast("No valid questions parsed. Please check the format.", "warn");
-    return;
-  }
-
-  if (errors.length && !confirm(`${valid.length} questions parsed cleanly and ${errors.length} have errors. Save the ${valid.length} valid questions?`)) {
-    previewBulkQuestions();
-    return;
-  }
-
-  const mySet = getSet(builderSubjectId, currentUser.id);
-  const prevQuestions = mySet.questions.slice();
-  valid.forEach((q) => mySet.questions.push(q));
-
-  setLoading(true, `Saving ${valid.length} questions...`);
-  try {
-    await saveMySetToCloud(builderSubjectId);
-    closeModal();
-    haptic(18);
-    showToast(`${valid.length} questions saved at once!`, "success");
-    renderBuilderView();
-  } catch (err) {
-    mySet.questions = prevQuestions;
-    console.error(err);
-    showToast("Bulk save failed. Please check your internet.", "warn");
-  } finally {
-    setLoading(false);
-  }
-}
+function previewBulkQuestions(){return cbtEduStart("group","bulk-raw-text");}
+async function saveBulkQuestions(){return previewBulkQuestions();}
 
 /* =========================================================
    2. MY STATS TAB: UNIFIED PYQ + FULL MOCKS + GROUP ANALYSIS & VAULT
@@ -2690,6 +2624,7 @@ async function openAiPhotoQuizModal() {
        </button>
      </div>
 
+     ${cbtEduPanel("pro")}
      <div id="ai-preview-wrap" class="hidden" style="margin-top:14px;"></div>`
   );
 }
@@ -3146,36 +3081,7 @@ async function copyProAiPrompt() {
   }
 }
 
-function importFromProAppOutput() {
-  const raw = (document.getElementById("ai-pro-paste-in").value || "").trim();
-  const commonTopic = (document.getElementById("ai-q-topic").value || "").trim();
-  if (!raw) {
-    showToast("Paste the Gemini App output here first!", "warn");
-    return;
-  }
-
-  let list = extractJsonArrayFromAiText(raw);
-  if (!list.length && typeof parseBulkText === "function") {
-    const bulk = parseBulkText(raw, commonTopic);
-    if (bulk.errors.length && !confirm("Some rows failed validation. Review the valid subset?")) return;
-    list = bulk.valid.map((q) => ({ ...q, _checked: false }));
-  }
-
-  if (!list.length) {
-    showToast("Invalid format — copy and paste the full JSON output from Gemini App.", "warn");
-    return;
-  }
-
-  if (commonTopic) list.forEach((q) => { q.topic = commonTopic; });
-  aiGeneratedPool = list;
-  const noteEl = document.getElementById("ai-progress-note");
-  if (noteEl) {
-    noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} questions imported. Review before saving.</div>`;
-  }
-  haptic(20);
-  renderAiPreviewList();
-}
+function importFromProAppOutput(){return cbtEduStart("pro","ai-pro-paste-in");}
 
 function updateAiPreviewCounters() {
   const checkedCount = aiGeneratedPool.filter((q) => q._checked).length;
@@ -3267,6 +3173,7 @@ async function saveAiGeneratedQuestions() {
       correct: q.correct
     };
     if (q.topic) cleanQ.topic = q.topic;
+    if(q.revisionLine)cleanQ.revisionLine=q.revisionLine;
     if (q.explanation) cleanQ.explanation = q.explanation;
     mySet.questions.push(cleanQ);
   });
@@ -3576,7 +3483,7 @@ async function openPersonalQuizCreator() {
      <!-- BULK PASTE / PRO FALLBACK SECTION -->
      <div id="pq-sec-bulk" class="hidden">
        <p class="muted" style="font-size:12px;margin-bottom:8px;">
-         Paste JSON from Gemini App or formatted MCQ text — launches straight into a private no-spoiler exam.
+         Paste JSON from Gemini App or formatted MCQ text — check privately before saving. Answers stay collapsed until opened.
        </p>
        <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="Paste JSON or numbered MCQs (A–D + Ans) here..."></textarea>
        <button type="button" class="btn btn-purple btn-full" style="margin-top:8px;" onclick="buildPersonalQuizFromBulk()">
@@ -3584,9 +3491,18 @@ async function openPersonalQuizCreator() {
        </button>
      </div>
 
+     ${cbtEduPanel("personal",true)}
      <!-- READY TO START BOX (ANSWERS HIDDEN FOR REAL EXAM FEEL) -->
      <div id="pq-ready-box" class="hidden" style="margin-top:12px;"></div>`
   );
+  cbtTakeLaunchForm("personal",d=>{
+    if(d.tab==="bulk")switchPqCreatorTab("bulk");
+    for(const id of cbtFieldIds({},true)){
+      const el=document.getElementById(id);
+      if(el && typeof d.fields[id]==="string")el.value=d.fields[id];
+    }
+    return true;
+  });
 }
 
 async function savePqLocalKey() { return saveSharedAiKey(); }
@@ -3657,7 +3573,7 @@ async function renderPqThumbs() {
     .join("");
 }
 
-async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
+async function saveGeneratedPersonalQuiz(questions, sourceLabel, canRender=()=>true) {
   const session = cbtSession();
   if (!cbtValid(session)) return;
   const category = (document.getElementById("pq-category") && document.getElementById("pq-category").value) || "Other";
@@ -3673,6 +3589,7 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
       correct: q.correct
     };
     if (q.topic) o.topic = q.topic;
+    if(q.revisionLine)o.revisionLine=q.revisionLine;
     if (q.explanation) o.explanation = q.explanation;
     return o;
   });
@@ -3713,6 +3630,7 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
     pqCache = { uid: currentUser.id, list: [quizObj] };
   }
 
+  if(!canRender())return;
   pqDraftQuiz = quizObj;
   renderPqReadyLaunchBox(quizObj);
 }
@@ -3863,35 +3781,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
   }
 }
 
-async function buildPersonalQuizFromBulk() {
-  const raw = (document.getElementById("pq-bulk-text").value || "").trim();
-  if (!raw) {
-    showToast("Please paste your questions first!", "warn");
-    return;
-  }
-  let list = extractJsonArrayFromAiText(raw);
-  if (!list.length && typeof parseBulkText === "function") {
-    const bulk = parseBulkText(raw, "");
-    if (bulk.errors.length && !confirm("Some rows failed validation. Review the valid subset?")) return;
-    list = bulk.valid;
-  }
-  if (!list.length) {
-    showToast("Invalid format — paste valid JSON or A–D + Ans text.", "warn");
-    return;
-  }
-
-  setLoading(true, "Creating private quiz...");
-  try {
-    await saveGeneratedPersonalQuiz(list, "Bulk Paste");
-    haptic(18);
-    showToast(`${list.length} private questions ready!`, "success");
-  } catch (err) {
-    console.error(err);
-    showToast("Save failed! Check your Firestore rules.", "warn");
-  } finally {
-    setLoading(false);
-  }
-}
+async function buildPersonalQuizFromBulk(){return cbtEduStart("personal","pq-bulk-text");}
 
 /* =========================================================
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)

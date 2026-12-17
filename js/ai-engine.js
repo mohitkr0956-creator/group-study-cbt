@@ -1338,3 +1338,404 @@ function cbtRandomizeGeneratedQuiz(questions, opts = {}) {
     };
   });
 }
+
+// DEV-B10 • offline maths and read-only inspection. These pure functions are
+// also used inside the dedicated worker. Imported text is always data.
+function cbtEduGenerate(topic, count, random=Math.random) {
+  const labels={sum:"Addition",product:"Multiplication",percent:"Percentage",mean:"Average",linear:"Linear equations"};
+  if (!Object.hasOwn(labels,topic) || !Number.isInteger(count) || count<1 || count>50)
+    throw Error("Choose a topic and 1–50 questions.");
+  const out=[], seen=new Set(), pick=n=>Math.floor(random()*n);
+  // Unique operand pairs, even if the random source repeats.
+  const start=pick(600);
+  for(let i=0;i<count;i++){
+    const n=(start+137*i)%600, a=2+n%20,b=2+Math.floor(n/20);
+    let text,v,explanation,revisionLine;
+    if(topic==="sum"){
+      v=a*10+b;text=`${a*10} + ${b} = ?`;
+      explanation=`${a*10} + ${b-b%10} + ${b%10} = ${v}.`;
+      revisionLine="Add tens first, then units.";
+    } else if(topic==="product"){
+      text=`${a} × ${b} = ?`;v=a*b;
+      explanation=`${a} × (${b-1} + 1) = ${a*(b-1)} + ${a} = ${v}.`;
+      revisionLine="Distribute multiplication over addition.";
+    } else if(topic==="percent"){
+      text=`${5*a}% of ${20*b} = ?`;v=a*b;
+      explanation=`(${5*a} × ${20*b}) ÷ 100 = ${v}.`;
+      revisionLine="p% of N = p × N ÷ 100.";
+    } else if(topic==="mean"){
+      text=`Mean of ${a}, ${b} and ${2*a+2*b} = ?`;v=a+b;
+      explanation=`(${a} + ${b} + ${2*a+2*b}) ÷ 3 = ${v}.`;
+      revisionLine="Mean = sum ÷ number of values.";
+    } else {
+      text=`Solve for x: ${a}x + ${b} = ${a*b+b}`;v=b;
+      explanation=`Subtract ${b} from both sides. ${a}x = ${a*b}, so x = ${v}.`;
+      revisionLine="Undo addition, then divide by the coefficient.";
+    }
+    if(seen.has(text))throw Error("Duplicate template.");
+    seen.add(text);
+    const opts=[v,v+1,v-1,v+a];
+    for(let j=3;j>0;j--){const k=pick(j+1);[opts[k],opts[j]]=[opts[j],opts[k]];}
+    out.push({text,options:Object.fromEntries(opts.map((x,k)=>["ABCD"[k],String(x)])),
+      correct:"ABCD"[opts.indexOf(v)],explanation,revisionLine,topic:labels[topic]});
+  }
+  return out;
+}
+
+// Exact rationals prevent rounding errors. Only complete, bounded expressions
+// match. Units, approximations, mixed prose and ambiguous syntax stay manual.
+function cbtEduNumber(value){
+  const s=cbtScalar(value).replace(/[०-९]/g,k=>String(k.charCodeAt(0)-2406)).replace(/−/g,"-");
+  const m=s.match(/^([+-]?\d{1,12})(?:\.(\d{1,9})|\/(\d{1,12}))?$/);
+  if(!m)return null;
+  const den=m[3]?BigInt(m[3]):10n**BigInt((m[2]||"").length);
+  return den?[BigInt(m[1]+(m[2]||"")),den]:null;
+}
+function cbtEduMath(text){
+  const s=text.replace(/[०-९]/g,k=>String(k.charCodeAt(0)-2406)).replace(/−/g,"-")
+    .replace(/^(?:what is|calculate|evaluate|find|solve for x|हल करें)\s*:?\s+/i,"")
+    .replace(/\s*=?\s*\?\s*$/,"").trim();
+  if(s.length>140)return null;
+  let m=s.match(/^([+-]?\d{1,12}(?:\.\d{1,9})?)\s*([+\-×*/÷x])\s*([+-]?\d{1,12}(?:\.\d{1,9})?)$/i);
+  if(m){
+    const [a,b]=cbtEduNumber(m[1]), [c,d]=cbtEduNumber(m[3]);
+    switch(m[2]){
+      case "+":return [a*d+c*b,b*d];
+      case "-":return [a*d-c*b,b*d];
+      case "/":case "÷":return c?[a*d,b*c]:null;
+      default:return [a*c,b*d];
+    }
+  }
+  m=s.match(/^(\d+)\s*%\s*of\s*(\d+)$/i);
+  if(m)return [BigInt(m[1])*BigInt(m[2]),100n];
+  m=s.match(/^(\d+)\s*का\s*(\d+)\s*%$/);
+  if(m)return [BigInt(m[1])*BigInt(m[2]),100n];
+  m=s.match(/^(?:mean|average) of (\d+),\s*(\d+)(?:,|\s+and)\s*(\d+)$/i);
+  if(m)return [BigInt(m[1])+BigInt(m[2])+BigInt(m[3]),3n];
+  m=s.match(/^(\d+)x\s*([+-])\s*(\d+)\s*=\s*(-?\d+)$/i);
+  if(m && BigInt(m[1]))return [BigInt(m[4])+(m[2]==="+"?-1n:1n)*BigInt(m[3]),BigInt(m[1])];
+  return null;
+}
+function cbtEduGroups(input) {
+  if(input.generate)return [{rows:cbtEduGenerate(input.generate,input.count),title:"Maths"}];
+  const groups=[];
+  for(const src of input.sources){
+    const push=(rows,title,examTag,multi,partial)=>groups.push({
+      rows:Array.isArray(rows)&&rows.length?rows:[null], title:cbtScalar(title)||src.title||"",
+      examTag:cbtScalar(examTag),multi,partial,problem:src.problem});
+    if(src.rows || src.problem){push(src.rows);continue;}
+    const raw=(src.raw||"").trim().replace(/^```(?:json|text)?\s*/i,"").replace(/\s*```$/,"").trim();
+    if(!raw)throw Error("Paste questions first.");
+    let parsed,partial=false;
+    try{parsed=JSON.parse(raw);}
+    catch(_){
+      const first=raw.indexOf("["),last=raw.lastIndexOf("]");
+      if(!/^[\[{]/.test(raw) && first>=0 && last>first)try{parsed=JSON.parse(raw.slice(first,last+1));partial=true;}catch(_){}
+      if(!parsed && (/^[\[{]/.test(raw)||raw.includes('{"'))){
+        parsed=recoverPartialJsonObjects(raw);partial=true;
+      }
+      if(!parsed){push(parseBulkText(raw,"",true).inspection);continue;}
+    }
+    partial ||= !!parsed?.finishReason && parsed.finishReason!=="STOP";
+    const chapters=parsed?.chapters || (Array.isArray(parsed)&&parsed.some(c=>Array.isArray(c?.questions))?parsed:null);
+    if(Array.isArray(chapters)&&chapters.length){
+      chapters.forEach((c,i)=>push(c?.questions??(c?.text?[c]:null),c?.title||c?.chapter||c?.name||("Chapter "+(i+1)),c?.examTag||parsed.examTag,true,partial));
+    }else push(Array.isArray(parsed)?parsed:parsed?.items??parsed?.questions??[parsed],parsed?.title||parsed?.chapter||parsed?.name,parsed?.examTag,false,partial);
+  }
+  return groups;
+}
+async function cbtEduInspect(input,progress=()=>{},yieldUI=async()=>{}){
+  const groups=cbtEduGroups(input), total=groups.reduce((n,g)=>n+g.rows.length,0);
+  const queue=input.queue && (groups.length>1||groups.some(g=>g.multi));
+  const names=new Map(),ids=new Set(), rows=[];
+  const same=(a,b)=>a[0]*b[1]===b[0]*a[1];
+  if(!queue)for(const prev of input.existing||[]){
+    ids.add(prev.id);names.set(cbtComparable(prev.text),"existing bank");
+  }
+  let blocked=0,manual=0,verified=0,partial=false;
+  progress(0,total);
+  for(const [g,group] of groups.entries()){
+    if(queue || input.audit) ids.clear();
+    partial ||= !!group.partial;
+    for(const entry of group.rows){
+      const i=rows.length+1,raw=entry&&typeof entry==="object"?entry:{};
+      const bad=[],notes=[];
+      const text=cbtScalar(raw.text??raw.q??raw.question);
+      if(group.problem)bad.push(group.problem);
+      if(!text)bad.push("Missing question");
+      const key=cbtComparable(text);
+      if(text && names.has(key))notes.push("Duplicate question · "+names.get(key));
+      else if(text)names.set(key,"#"+i);
+      const keys=[raw.correct,raw.answer,raw.ans].filter(k=>k!=null).map(cbtAnswer);
+      if(!keys.length || !keys[0])bad.push("Missing or invalid answer");
+      else if(new Set(keys).size!==1)bad.push("Conflicting answers");
+      const opts=raw.options??raw.opts??raw;
+      const values=Array.from("ABCD",(k,j)=>cbtScalar(Array.isArray(opts)?opts[j]:opts[k]));
+      if(values.includes("") || (Array.isArray(opts)?opts.length!==4:
+        (opts!==raw && Object.keys(opts).length!==4)||Object.hasOwn(opts,"E")))bad.push("Need exactly four options A–D");
+      const nums=values.map(cbtEduNumber);
+      if(new Set(values.map(cbtComparable)).size<4 || nums.some((v,j)=>v&&nums.slice(0,j).some(w=>w&&same(v,w))))bad.push("Duplicate options");
+      const id=raw.id==null?uid("edu")+"_"+i:cbtScalar(raw.id);
+      if(ids.has(id))bad.push("Duplicate question ID");
+      ids.add(id);
+      if(!cbtScalar(raw.revisionLine??raw.shortLine??raw.revision))notes.push("Missing revision line");
+      if(!cbtScalar(raw.explanation??raw.trick??raw.exp??raw.solution??raw.sol??raw.description??raw.desc??raw.definition??raw.detail??raw.details??raw.note))notes.push("Missing explanation");
+      let q=null,checked=false;
+      if(!bad.length){
+        try{q=cbtQuestion({...raw,id,options:Object.fromEntries(values.map((v,j)=>["ABCD"[j],v]))});}
+        catch(_){bad.push("Invalid question ID or format");}
+      }
+      if(q){
+        if(input.topic)q.topic=input.topic;
+        const expected=cbtEduMath(text);
+        if(expected && nums.every(Boolean)){
+          if(same(expected,nums["ABCD".indexOf(q.correct)])){checked=true;verified++;}
+          else bad.push("Maths answer mismatch · recheck the key and options");
+        }else notes.push("Answer needs manual verification");
+      }
+      if(bad.length)blocked++;else if(notes.length)manual++;
+      rows.push({g,text,q,notes,bad,checked,rejected:bad.length?entry:null});
+      if(i%100===0 || i===total){progress(i,total);if(i!==total)await yieldUI();}
+    }
+    delete group.rows;
+  }
+  return {rows,groups,partial,blocked,verified,manual,queue};
+}
+function cbtEduWorkerSource(){
+  return ["const CBT_BULK_OPT_MAP="+JSON.stringify(CBT_BULK_OPT_MAP)+";",
+    uid,cbtMapBulkOptKey,cbtFindOrderedOptionMarkers,cbtScalar,cbtAnswer,cbtComparable,cbtQuestion,
+    "const parseBulkText="+window.parseBulkText.toString()+";",recoverPartialJsonObjects,
+    cbtEduGenerate,cbtEduNumber,cbtEduMath,cbtEduGroups,cbtEduInspect,
+    `self.onmessage=async e=>{
+      try{const result=await cbtEduInspect(e.data,(done,total)=>self.postMessage({done,total}));
+        // Limit each UI-side structured clone, including for very large banks.
+        const rows=result.rows;
+        for(let i=0;i<rows.length;i+=200)self.postMessage({batch:rows.slice(i,i+200)});
+        result.rows=[];
+        self.postMessage({result});}
+      catch(err){self.postMessage({error:err.message});}
+    };`].join("\n");
+}
+
+
+// One short-lived, owner- and view-bound review. The worker cannot save.
+let cbtEduJob=null;
+const cbtEduEl=id=>document.getElementById(id);
+function cbtEduPanel(target,generate=false){
+  const id="edu-"+target;
+  return `<div class="edu-panel">
+    ${generate?`<details><summary>Maths practice · offline</summary>
+      <div class="edu-controls"><label>Topic<select id="${id}-topic">
+      <option value="sum">Addition</option><option value="product">Multiplication</option>
+      <option value="percent">Percentage</option><option value="mean">Average</option>
+      <option value="linear">Linear equations</option></select></label>
+      <label>Questions<input type="number" min="1" max="50" value="10" id="${id}-count"></label></div>
+      <button type="button" class="btn btn-primary btn-full" onclick="cbtEduStart('${target}','generate')">Generate for review</button></details>`:""}
+    ${target==="group"?'<button type="button" class="btn btn-purple btn-full" onclick="previewBulkQuestions()">Check pasted questions</button>':""}
+    ${["audit","studio","group"].includes(target)?`<button type="button" class="btn btn-outline btn-full" onclick="cbtEduStart('${target}','check')">${target==="audit"?"Check selected chapters":target==="studio"?"Check current bank":"Check my current set"} · offline audit</button>`:""}
+    <div id="${id}-review"></div>
+  </div>`;
+}
+function cbtEduCurrent(j){
+  return !!j && j===cbtEduJob && cbtViewValid(j.token) && cbtEduEl(j.id+"-review")===j.host &&
+    (!j.subject || j.subject===builderSubjectId) && (!j.studio || j.studio===pyqStudio) &&
+    (!j.audit || j.audit===pyqAuditState);
+}
+function cbtEduCancel(message="",target=null){
+  const j=cbtEduJob;
+  if(!j || (target && j.target!==target) || (message && j.saving))return;
+  cbtEduJob=null;
+  j.worker?.terminate();
+  j.interrupt?.();
+  j.host.textContent=message;
+}
+async function cbtEduRun(j,input,progress){
+  if(typeof Worker!=="undefined"){
+    let url;
+    try{
+      url=URL.createObjectURL(new Blob([cbtEduWorkerSource()],{type:"text/javascript"}));
+      j.worker=new Worker(url);
+    }catch(_){j.worker=null;}
+    finally{if(url)URL.revokeObjectURL(url);}
+  }
+  if(j.worker){
+    try{
+      return await new Promise((resolve,reject)=>{
+        const received=[];
+        j.interrupt=()=>reject(Error("Cancelled"));
+        j.worker.onerror=e=>{e.preventDefault();reject(Error("Local worker unavailable. Try a smaller file in Chrome."));};
+        j.worker.onmessage=({data})=>{
+          if(!cbtEduCurrent(j)){j.interrupt();return;}
+          if(data.error)reject(Error(data.error));
+          else if(data.batch)received.push(...data.batch);
+          else if(data.result)resolve({...data.result,rows:received});
+          else progress(data.done,data.total);
+        };
+        j.worker.postMessage(input);
+      });
+    }finally{j.worker.terminate();j.worker=j.interrupt=null;}
+  }
+  // No worker support. Avoid an unbounded synchronous JSON parse.
+  if(input.sources.reduce((n,s)=>n+(s.raw?.length||0),0)>262144)
+    throw Error("Large imports require a browser with Web Workers. Split the file or use Chrome.");
+  return cbtEduInspect(input,progress,()=>new Promise((resolve,reject)=>
+    setTimeout(()=>cbtEduCurrent(j)?resolve():reject(Error("Cancelled")),0)));
+}
+async function cbtEduStart(target,mode,files=[]){
+  if(cbtEduJob?.saving || !cbtValid(cbtSession()))return;
+  const id="edu-"+target,host=cbtEduEl(id+"-review");
+  if(!host)return;
+  cbtEduCancel();
+  const j=cbtEduJob={target,id,host,mode,token:cbtViewToken(),readOnly:mode==="check",page:0,
+    subject:["group","pro"].includes(target)?builderSubjectId:null,
+    studio:target==="studio"?pyqStudio:null,audit:target==="audit"?pyqAuditState:null};
+  host.innerHTML=`<p role="status" id="${id}-progress">Preparing local check…</p>
+     <progress id="${id}-bar" aria-label="Questions checked"></progress>
+     <button type="button" class="btn btn-outline" onclick="cbtEduCancel('Cancelled. No changes saved.')">Cancel</button>`;
+  host.scrollIntoView?.({block:"nearest"});
+  const note=cbtEduEl(id+"-progress"),bar=cbtEduEl(id+"-bar");
+  const progress=(n,t,label="questions")=>{
+    if(!cbtEduCurrent(j))return;
+    bar.max=t;bar.value=n;note.textContent=n+" / "+t+" "+label;
+  };
+  const input={sources:[]};
+  try{
+    if(j.studio){syncPyqStudioFormFields();j.section=j.studio.activeSection;}
+    const existing=j.studio?.questions || (j.subject?getSet(j.subject,currentUser.id).questions:[]);
+    if(j.readOnly){
+      input.audit=true;
+      if(j.audit){
+        const picked=j.audit.chapters.filter(m=>j.audit.selectedIds[m.id]);
+        j.selection=picked.map(m=>m.id).join("|");
+        if(!picked.length)throw Error("Select a chapter first.");
+        for(const meta of picked){
+          if(!cbtEduCurrent(j))return;
+          progress(input.sources.length,picked.length,"chapters loaded");
+          const title=meta.title||meta.name||"Chapter";
+          try{
+            const rows=j.audit.loadedBanks?.[meta.id] || await fetchPyqQuestions(meta.id,false);
+            if(!cbtEduCurrent(j))return;
+            if(!rows?.length)throw Error();
+            input.sources.push({title,rows});
+          }catch(_){input.sources.push({title,problem:"Bank unavailable · retry this chapter"});}
+        }
+      }else{
+        if(!existing.length)throw Error("No questions to inspect.");
+        input.sources.push({rows:existing});
+      }
+    }else{
+      j.bank=existing;j.size=existing.length;
+      input.existing=existing.map(({id,text})=>({id,text}));
+      input.queue=!!j.studio && j.studio.type!=="full" && !j.studio.isEdit;
+      if(mode==="generate"){
+        input.generate=cbtEduEl(id+"-topic").value;input.count=Number(cbtEduEl(id+"-count").value);
+      }else if(mode==="files"){
+        for(const file of files){
+          if(!cbtEduCurrent(j))return;
+          progress(input.sources.length,files.length,"files read");
+          const raw=await readFileAsTextPromise(file);
+          input.sources.push({raw,title:cleanFileNameToTitle(file.name)});
+        }
+      }else{
+        j.field=cbtEduEl(mode);j.source=j.field.value;
+        input.sources.push({raw:j.source});
+        const tag={pro:"ai-q-topic",group:"bulk-topic-in"}[target];
+        if(tag)input.topic=cbtEduEl(tag).value.trim();
+      }
+    }
+    if(!cbtEduCurrent(j))return;
+    const result=await cbtEduRun(j,input,progress);
+    if(!cbtEduCurrent(j))return;
+    if(j.audit && j.audit.chapters.filter(m=>j.audit.selectedIds[m.id]).map(m=>m.id).join("|")!==j.selection)
+      throw Error("Selection changed. Check the selected chapters again.");
+    j.result=result;
+    if(!j.readOnly && (result.blocked||result.partial)){
+      const rejects=result.rows.filter(r=>r.bad.length||result.groups[r.g].partial).map(r=>r.bad.length?r.rejected:r.q);
+      j.held=rejects.length<=500 && cbtHoldRows(rejects);
+    }
+    cbtEduPage(0);
+  }catch(e){
+    if(cbtEduCurrent(j))host.textContent=e.message||"Check failed. Keep the source and retry.";
+  }finally{
+    if(cbtEduJob===j && (!j.result||!cbtEduCurrent(j)))cbtEduJob=null;
+  }
+}
+function cbtEduPage(delta){
+  const j=cbtEduJob;
+  if(!cbtEduCurrent(j)||!j.result||j.saving)return;
+  const {rows,groups,partial,blocked,verified,manual,queue}=j.result;
+  const pages=Math.ceil(rows.length/10);
+  j.page=Math.max(0,Math.min(pages-1,j.page+delta));
+  const start=j.page*10, can=rows.length-blocked;
+  const action={group:"Save to my draft",personal:"Save private quiz",studio:queue?"Add to queue":"Add to Studio",pro:"Add to preview"}[j.target];
+  j.host.innerHTML=`<p role="status"><b>${partial||groups.some(g=>g.problem)?"Incomplete input · ":""}${rows.length} rows inspected</b>
+     · ${verified} maths keys verified · ${manual} need review · ${blocked} blocked</p>
+    ${partial?"<p>Only recovered rows are shown. Check the original for missing items.</p>":""}
+    ${(blocked||partial)&&!j.readOnly?`<p>${j.held?"Blocked or partial rows held in Incomplete imports.":"Keep your source. Some rows could not be held locally."}</p>`:""}
+    <div class="edu-rows">${rows.slice(start,start+10).map((r,k)=>{
+      const q=r.q, title=groups[r.g].title;
+      return `<article><b>#${start+k+1} ${esc(title)} · ${esc(r.text||"Missing question")}</b>
+       <p>${esc([...r.bad,...r.notes].join(" · ")||(r.checked?"Maths answer verified":"Check manually"))}</p>
+       ${q?`<div>${Object.entries(q.options).map(([key,v])=>key+") "+esc(v)).join(" · ")}</div>
+       <details ${j.target==="personal"&&j.mode!=="generate"?"":"open"}><summary>Answer &amp; notes</summary>
+       <b>${q.correct}</b> · ${esc(q.explanation||"—")}<br>Revision · ${esc(q.revisionLine||"—")}</details>`:""}</article>`;
+    }).join("")}</div>
+    ${pages>1?`<div class="edu-controls"><button type="button" class="btn btn-outline" ${start?"":"disabled"} onclick="cbtEduPage(-1)">Previous</button>
+    ${j.page+1} / ${pages}<button type="button" class="btn btn-outline" ${j.page+1===pages?"disabled":""} onclick="cbtEduPage(1)">Next</button></div>`:""}
+    ${!j.readOnly&&can?`<label><input type="checkbox" id="${j.id}-accept"> I reviewed the questions and any warnings. Use only the ${can} eligible rows.</label>
+    <button type="button" class="btn btn-success btn-full" onclick="cbtEduAccept()">${action} (${can})</button>`:""}
+    <button type="button" class="btn btn-outline btn-full" onclick="cbtEduCancel()">Close review</button>`;
+}
+async function cbtEduAccept(){
+  const j=cbtEduJob;
+  if(!cbtEduCurrent(j)||j.saving||!j.result||j.readOnly)return;
+  if(!cbtEduEl(j.id+"-accept")?.checked)return showToast("Review the questions and confirm first.","warn");
+  const entries=j.result.rows.filter(r=>r.q&&!r.bad.length);
+  if(!entries.length)return;
+  const list=entries.map(r=>r.q), st=j.studio;
+  const set=j.subject?getSet(j.subject,currentUser.id):null;
+  const bank=st?.questions||set?.questions;
+  if((st && j.section!==st.activeSection) || (j.field && j.field.value!==j.source) || (bank && (j.bank!==bank || j.size!==bank.length)))
+    return showToast("Source or draft changed. Run the check again.","warn");
+  if(set && (set.status!=="draft" || !db.subjects.some(s=>s.id===j.subject && s.status==="draft"&&!s.archived)))
+    return showToast("This draft is closed.","warn");
+  j.saving=true;
+  try{
+    if(j.target==="group"){
+      const candidate={...set,questions:set.questions.concat(list)};
+      await saveMySetToCloud(j.subject,candidate);
+      if(!cbtValid(j.token))return;
+      if(set.questions===j.bank && set.questions.length===j.size)set.questions=candidate.questions;
+      else return showToast("Draft changed while saving. Reopen to verify.","warn");
+      if(cbtEduCurrent(j)){closeModal();renderBuilderView();showToast("Questions saved to draft.","success");}
+    }else if(j.target==="personal"){
+      await saveGeneratedPersonalQuiz(list,j.mode==="generate"?"Offline maths":"Bulk Paste",()=>cbtEduCurrent(j));
+      if(cbtEduCurrent(j))cbtEduEl("pq-ready-box").scrollIntoView?.({block:"nearest"});
+    }else if(j.target==="pro"){
+      aiGeneratedPool=list.map(q=>({...q,_checked:false}));
+      renderAiPreviewList();
+    }else if(st){
+      syncPyqStudioFormFields();
+      const parts=j.result.groups.map(({title,examTag})=>({title,examTag,questions:[]}));
+      for(const r of entries)parts[r.g].questions.push(r.q);
+      if(j.result.queue){
+        for(const part of parts)if(part.questions.length)pyqBulkQueue.push(part);
+      }else{
+        if(!st.title&&parts.length===1)st.title=parts[0].title;
+        if(parts.length===1&&parts[0].examTag&&(!st.examTag||st.examTag==="NTPC / SSC PYQ"))st.examTag=parts[0].examTag;
+        if(st.type==="full"&&st.fullPattern!=="mixed")for(const q of list){
+          q.section ||= st.activeSection||st.sections[0];
+          if(!st.sections.includes(q.section))st.sections.push(q.section);
+        }
+        st.questions=st.questions.concat(list);
+      }
+      if(j.field)j.field.value="";
+      if(j.mode==="ps-json-paste")st.jsonPasteDraft="";
+      if(j.mode==="ps-bulk-paste")st.bulkPasteDraft="";
+      renderPyqUploadStudio();savePyqStudioDraft(true);
+    }
+    if(cbtEduJob===j)cbtEduCancel();
+  }catch(_){
+    if(cbtEduCurrent(j))showToast("Could not save. Keep this review and retry.","warn");
+  }finally{j.saving=false;}
+}

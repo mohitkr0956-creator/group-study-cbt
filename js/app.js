@@ -196,6 +196,8 @@ function cbtQuestion(item) {
   const q = { id, text, options, correct };
   const exp = cbtScalar(item.explanation ?? item.trick ?? item.exp ?? item.solution ?? item.sol ?? item.description ?? item.desc ?? item.definition ?? item.detail ?? item.details ?? item.note);
   if (exp) q.explanation = exp;
+  const revLine=cbtScalar(item.revisionLine??item.shortLine??item.revision);
+  if(revLine)q.revisionLine=revLine;
   for (const k of ["section","examTag","topic"]) if (cbtScalar(item[k])) q[k] = cbtScalar(item[k]);
   return q;
 }
@@ -214,7 +216,7 @@ function cbtHoldRows(rows) {
       id:clean(r?.id),text:clean(r?.text ?? r?.question ?? r?.q),
       options:Object.fromEntries(["A","B","C","D"].map((k,i)=>[k,clean(r?.options?.[k] ?? r?.options?.[i] ?? r?.opts?.[k] ?? r?.opts?.[i] ?? r?.[k])])),
       correct:clean(r?.correct),answer:clean(r?.answer),ans:clean(r?.ans),
-      section:clean(r?.section),explanation:clean(r?.explanation ?? r?.exp ?? r?.solution)
+      revisionLine:clean(r?.revisionLine??r?.shortLine??r?.revision),section:clean(r?.section),explanation:clean(r?.explanation ?? r?.exp ?? r?.solution)
     })).filter(r=>r.text || Object.values(r.options).some(v=>v != null));
     const held = cbtHeldRows(), keys = new Set(held.map(x=>JSON.stringify(x)));
     for (const row of batch) {
@@ -569,11 +571,11 @@ async function fetchMySet(subId) {
   return db.sets[key];
 }
 
-async function saveMySetToCloud(subId) {
+async function saveMySetToCloud(subId,candidate=null) {
   const owner = cbtSession();
   if (!cbtValid(owner)) return;
   const key = `${subId}_${currentUser.id}`;
-  const setObj = getSet(subId, currentUser.id);
+  const setObj = candidate || getSet(subId, currentUser.id);
   cbtQuestions(setObj.questions);
   const statusObj = {
     subjectId: subId,
@@ -880,6 +882,7 @@ function cbtForgetOldKey() {
   try { sessionStorage.removeItem("cbt_gemini_key"); } catch (_) {}
 }
 function cbtEndSession() {
+  if(typeof cbtEduCancel==="function")cbtEduCancel();
   cbtStartupActive=false;
   cbtForgetOldKey();
   if (cbtLeaving) return;
@@ -990,7 +993,7 @@ async function cbtOfferSetupRecovery(user, same) {
   return true;
 }
 
-async function cbtAuthChanged(fbUser) {
+async function cbtAuthChanged(fbUser,login=false) {
   if (cbtLeaving) return;
   if (currentUser) {
     if (currentUser.id === fbUser?.uid) return;
@@ -1035,7 +1038,7 @@ async function cbtAuthChanged(fbUser) {
     if (cbtSetupMarker()?.email === fbUser.email) cbtSetupMarker(null);
     cbtPerf("member");
     currentUser = { ...member.data(), id: fbUser.uid };
-    await enterAppScreen(false);
+    await enterAppScreen(false,login);
   } catch (err) {
     if (!same()) return;
     if (fbUser && err.code === "permission-denied") return cbtLogout();
@@ -1126,7 +1129,7 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
     document.getElementById("setup-pin").value = "";
     currentUser = profile;
     showToast("Admin account created! Add other members from Friends.", "success");
-    await enterAppScreen(false);
+    await enterAppScreen(false,true);
   } catch (err) {
     console.error(err);
     errEl.textContent = auth.currentUser
@@ -1169,12 +1172,12 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
     field.value = "";
     isAuthBusy = false;
   }
-  if (auth.currentUser && !currentUser) await cbtAuthChanged(auth.currentUser);
+  if (auth.currentUser && !currentUser) await cbtAuthChanged(auth.currentUser,true);
   else if (!auth.currentUser) cbtFinishStartup();
 });
 
 
-async function enterAppScreen(fromCache = false) {
+async function enterAppScreen(fromCache = false,login=false) {
   const owner = cbtSession();
   cbtEntering=true;
   let unavailable=false;
@@ -1183,7 +1186,7 @@ async function enterAppScreen(fromCache = false) {
     // Only entered after the server membership check. Begin independent reads together.
     const core=fromCache?Promise.resolve():loadCoreData(true);
     const prefs=cbtCloudSyncLoad(false).then(()=>{if(cbtValid(owner))cbtPerf("preferences");}).catch(()=>{});
-    const route=cbtGetPersistedSessionRoute();
+    const {route,home}=cbtLaunchTarget(login);
     if(!fromCache && route?.type==="tab" && ["stats","history"].includes(route.tab)){
       loadPyqIndex(false,true).catch(()=>{});
       if(route.tab==="history")loadPersonalQuizzes(false,true).catch(()=>{});
@@ -1215,7 +1218,7 @@ async function enterAppScreen(fromCache = false) {
     if (!isFullScreenRestore && !pendingV2) setLoading(false);
     if (!cbtValid(owner)) return;
     cbtPerf("restore-start");
-    await restoreSavedRoute(route,prefs);
+    await restoreSavedRoute(route,prefs,home);
     if (!cbtValid(owner)) return;
     cbtPerf("route");
     setLoading(false);
@@ -1450,6 +1453,9 @@ function cbtDialogShow(id) {
   focus.focus?.({preventScroll:true});
 }
 function cbtDialogHide(id) {
+  if(id==="modal-overlay" && typeof cbtEduCancel==="function"){
+    for(const t of ["group","personal","pro"])cbtEduCancel("",t);
+  }
   const node = document.getElementById(id);
   node.classList.add("hidden");
   node.querySelectorAll('input[type="password"]').forEach(field=>field.value="");
@@ -2119,7 +2125,20 @@ async function openBuilder(subId) {
     if(!cbtViewValid(screenOwner))return;
     if (!cbtValid(owner)) return;
     saveRoute({ view: "builder", tab: "create", subId });
+    let pending;
+    cbtTakeLaunchForm("builder_"+subId,d=>{
+      const set=getSet(subId,owner.uid);
+      if(set?.status==="submitted")return false;
+      if(d.edit && (!d.original || JSON.stringify(set.questions.find(q=>q.id===d.edit))!==JSON.stringify(d.original))){
+        showToast("Question changed. Review the current draft before editing.","warn");
+        return false;
+      }
+      editingQuestionId=d.edit||null;
+      pending=d;
+      return true;
+    });
     renderBuilderView();
+    if(pending)cbtApplyFields({type:"builder"},pending);
   } catch (err) {
     if (!cbtValid(owner)) return;
     showToast("Could not load draft.", "warn");
@@ -2165,6 +2184,7 @@ function renderBuilderView() {
               <span>Right Answer: Option ${q.correct}</span>
               ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
             </div>
+            ${q.revisionLine ? `<div class="muted">Revision · ${esc(q.revisionLine)}</div>` : ""}
             ${q.explanation ? `<div class="muted" style="font-size:12px;margin-top:5px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
           </div>`
         )
@@ -2175,7 +2195,7 @@ function renderBuilderView() {
     ? `<button type="button" class="btn btn-sm btn-ai-magic" onclick="openAiPhotoQuizModal()">📸 Photo → AI</button>`
     : "";
   const bulkBtnHtml = !isLocked && typeof openBulkParserModal === "function"
-    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">${aiPhotoBtnHtml}<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste</button></div>`
+    ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">${aiPhotoBtnHtml}<button type="button" class="btn btn-sm btn-purple" onclick="openBulkParserModal()">📋 Bulk Paste / Maths</button></div>`
     : aiPhotoBtnHtml;
 
   document.getElementById("main-view").innerHTML = `
@@ -2238,6 +2258,8 @@ function renderBuilderView() {
               <div class="form-group">
                 <label>Exam Notes / Short Trick (Optional — Shown in Solutions)</label>
                 <textarea id="q-exp" class="opt-box" rows="1" placeholder="Short memory trick or explanation...">${editQ && editQ.explanation ? esc(editQ.explanation) : ""}</textarea>
+                <label for="q-revision">Short revision line (optional)</label>
+                <input id="q-revision" value="${esc(editQ?.revisionLine||"")}" />
               </div>
               <div class="btn-row">
                 <button type="submit" class="btn btn-primary" style="flex:1;">${editQ ? "Update Question" : "Save Question"}</button>
@@ -2266,7 +2288,7 @@ function renderBuilderView() {
       if (rawD) {
         const dObj = JSON.parse(rawD);
         if (dObj && typeof dObj === "object") {
-          const mapD = { "q-text": dObj.text, "opt-A": dObj.A, "opt-B": dObj.B, "opt-C": dObj.C, "opt-D": dObj.D, "q-correct": dObj.correct, "q-topic": dObj.topic, "q-exp": dObj.exp };
+          const mapD = { "q-text": dObj.text, "opt-A": dObj.A, "opt-B": dObj.B, "opt-C": dObj.C, "opt-D": dObj.D, "q-correct": dObj.correct, "q-topic": dObj.topic, "q-exp": dObj.exp, "q-revision": dObj.revisionLine };
           Object.entries(mapD).forEach(([id, v]) => {
             const el = document.getElementById(id);
             if (el && v !== undefined && v !== null && String(v).length > 0) el.value = v;
@@ -2282,7 +2304,7 @@ function renderBuilderView() {
     if (!bDraftKey || editingQuestionId) return;
     if (bDraftTimer) clearTimeout(bDraftTimer);
     const g = (id) => (document.getElementById(id) ? document.getElementById(id).value : "");
-    const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp") };
+    const payload = { text: g("q-text"), A: g("opt-A"), B: g("opt-B"), C: g("opt-C"), D: g("opt-D"), correct: g("q-correct"), topic: g("q-topic"), exp: g("q-exp"),revisionLine:g("q-revision") };
     const hasAny = payload.text.trim() || payload.A.trim() || payload.B.trim() || payload.C.trim() || payload.D.trim() || payload.exp.trim();
     cbtFlushBuilder = () => {
       clearTimeout(bDraftTimer);
@@ -2307,7 +2329,7 @@ function renderBuilderView() {
     grow();
     el.addEventListener("input", () => { grow(); saveBuilderDraftSoon(); });
   });
-  ["q-correct", "q-topic"].forEach((id) => {
+  ["q-correct", "q-topic", "q-revision"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.addEventListener("input", saveBuilderDraftSoon);
     if (el) el.addEventListener("change", saveBuilderDraftSoon);
@@ -2333,6 +2355,8 @@ function renderBuilderView() {
       const expVal = document.getElementById("q-exp").value.trim();
       if (topicVal) qData.topic = topicVal;
       if (expVal) qData.explanation = expVal;
+      const revision=cbtScalar(document.getElementById("q-revision")?.value);
+      if(revision)qData.revisionLine=revision;
 
       const prevQuestions = mySet.questions.slice();
       const prevEditId = editingQuestionId;

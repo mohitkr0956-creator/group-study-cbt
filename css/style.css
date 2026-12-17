@@ -3442,3 +3442,16 @@ html[data-cbt-pointer] :is(input,textarea,select,[contenteditable]):focus {
 /* Retain the V21 btn-row, letting its actions wrap on narrow screens. */
 .exam-exit-actions { flex-wrap:wrap; }
 .exam-exit-actions .btn { min-width:min(118px,100%); white-space:normal; }
+
+/* Local question tools share the current palette and native focus rules. */
+.edu-panel { margin-block:12px; overflow-wrap:anywhere; line-height:1.5; font-size:14px; }
+.edu-panel summary { cursor:pointer; padding-block:9px; font-weight:700; }
+.edu-panel .btn,.edu-panel progress { margin-top:8px; }
+.edu-panel progress { width:100%; }
+.edu-panel input[type=checkbox] { width:auto; min-height:0; }
+.edu-controls { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.edu-controls label { flex:1 1 115px; min-width:0; }
+.edu-controls select,.edu-controls input { max-width:100%; }
+.edu-rows { max-height:42vh; overflow:auto; overscroll-behavior:contain; margin-block:10px; }
+.edu-rows article { padding-block:10px; border-block-start:1px solid var(--border); }
+.edu-rows p { font-size:13px; margin-block:6px; font-weight:600; }

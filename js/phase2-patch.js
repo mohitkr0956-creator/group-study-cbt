@@ -1486,7 +1486,7 @@ function cbtFindOrderedOptionMarkers(fullBody) {
   return null;
 }
 
-window.parseBulkText = function (rawText, defaultTopic = "") {
+window.parseBulkText = function (rawText, defaultTopic = "", inspect=false) {
   const cleaned = String(rawText || "")
     .replace(/\r\n/g, "\n")
     .replace(/\u00a0/g, " ")
@@ -1520,11 +1520,12 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
   const inlineAnsRegex = /(?:\s+)(?:[✅✓✔👉]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(.*)$/i;
   const inlineExpRegex = /(?:\s+)(?:[💡]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|व्याख्या|हल)\s*[:\-\.]\s*(.+)$/i;
 
-  const valid = [];
+  const valid = [], inspection=[], seen=new Set();
   const errors = [];
 
   blocks.forEach((blk, bIdx) => {
-    let correct = "";
+    let correct = "",revisionLine="";
+    if(inspect)inspection[bIdx]={text:blk.slice(0,140)};
     const expParts = [];
     const bodyLines = [];
     let inExpBlock = false;
@@ -1533,6 +1534,8 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
       const t = l.trim();
       if (!t) return;
 
+      const rev=t.match(/^(?:revision(?: line)?|short line|पुनरावृत्ति)\s*[:\-]\s*(.+)/i);
+      if(rev){revisionLine=rev[1].trim();inExpBlock=false;return;}
       const ansMatch = t.replace(inlineExpRegex,"").trim().match(ansLineRegex);
       if (ansMatch) {
         correct = correct || t.replace(inlineExpRegex,"").slice(ansMatch[0].length).trim() ? "invalid" : cbtMapBulkOptKey(ansMatch[1]);
@@ -1593,6 +1596,11 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
       }
     }
 
+    if(inspect){
+      const ambiguous=Object.values(options).some(v=>/(?:^|\n)\s*(?:\([a-e]\)|[a-e][.):])\s+/i.test(v)) || /\s+(?:\(E\)|E[.):])\s+/i.test(options.D);
+      inspection[bIdx]={text:qTextRaw,options,correct:ambiguous?"invalid":correct,explanation:expParts.join(" ").trim(),revisionLine};
+      return;
+    }
     if (!qTextRaw || !options.A || !options.B || !options.C || !options.D) {
       errors.push(`Block #${bIdx + 1}: Question or one of the options is empty.`);
       return;
@@ -1610,15 +1618,17 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
       options,
       correct
     };
+    if(revisionLine)qObj.revisionLine=revisionLine;
     if (defaultTopic) qObj.topic = defaultTopic;
     if (explanation) qObj.explanation = explanation;
 
     try { cbtQuestion(qObj); } catch (e) { errors.push("Block " + (bIdx+1) + " · " + e.message); return; }
-    if (valid.some(q => cbtComparable(q.text) === cbtComparable(qObj.text))) showToast("Repeated question text. Review both variants.", "warn");
+    if (seen.has(cbtComparable(qObj.text))) showToast("Repeated question text. Review both variants.", "warn");
+    seen.add(cbtComparable(qObj.text));
     valid.push(qObj);
   });
 
-  return { valid, errors };
+  return inspect?{inspection}:{ valid, errors };
 };
 
 /* =========================================================

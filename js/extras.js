@@ -2692,7 +2692,7 @@ function cbtUvPickOption(uidKey, opt) {
   }
 
   // Show Short Line cleanly in-place
-  const expText = q.explanation ? String(q.explanation).trim() : "";
+  const expText = [q.explanation,q.revisionLine && "Revision · "+q.revisionLine].filter(Boolean).join("\n").trim();
   if (expText && !card.querySelector(".cbt-tb-exp")) {
     const navRow = card.querySelector(".cbt-tb-nav-row");
     const expDiv = document.createElement("div");
@@ -2823,7 +2823,7 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
     })
     .join("");
 
-  const expText = q.explanation ? String(q.explanation).trim() : "";
+  const expText = [q.explanation,q.revisionLine && "Revision · "+q.revisionLine].filter(Boolean).join("\n").trim();
   const showExp = (!isPractice || Boolean(picked)) && Boolean(expText);
   const expHtml = showExp
     ? `<div class="exp-box cbt-tb-exp">${cbtFormatExpHtml(expText)}</div>`
