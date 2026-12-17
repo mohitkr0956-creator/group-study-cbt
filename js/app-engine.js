@@ -1037,22 +1037,20 @@ function cbtLaunchKind(login=false){
 function cbtLaunchTarget(login=false){
   const kind=cbtLaunchKind(login);
   const saved=cbtGetPersistedSessionRoute();
-  if(kind==="restore")return {route:saved};
   const home={type:"tab",tab:"create",uid:currentUser.id,scrollY:0};
+  // Fresh starts must not enter a saved timed exam or auto-submit it. The
+  // existing shield prompt runs after Create is ready. Keep ordinary refresh
+  // recovery only while the saved exam is still running (not discarded).
+  if(kind==="restore"){
+    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved?.type];
+    const snap=typeof key==="string"?cbtReadExamShield(key):null;
+    const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
+    const needsPrompt=snap && snap[id] && snap[id]===saved[id] &&
+      (document.wasDiscarded || cbtGetShieldRemainingSec(snap)<=2);
+    if(!needsPrompt)return {route:saved};
+    return {route:home,home:true};
+  }
   if(saved && kind==="fresh" && !saved.finished){
-    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved.type];
-    if(typeof key==="string"){
-      const snap=cbtReadExamShield(key);
-      const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
-      if(snap && snap[id] && snap[id]===saved[id] && snap.startedAt>0 && snap.durationMin>0){
-        const route={...saved};
-        if(key==="live" && snap.savedAt>=Number(saved.savedAt||0)){
-          route.authorId=snap.authorId??saved.authorId;
-          route.qIndex=snap.qIndex??saved.qIndex;
-        }
-        return {route};
-      }
-    }
     if(saved.type==="blitz" || saved.type==="revQuiz"){
       cbtCheckpointWork(saved,true);
       try{
