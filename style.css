@@ -3512,3 +3512,11 @@ html:has(#connection-view.lost:not(.hidden)) {overflow:hidden}
 #exam-offline:not(.hidden) {position:sticky;top:0;z-index:36;line-height:18px}
 #exam-offline:not(.hidden) ~ #main-view .exam-header {top:24px}
 #exam-offline:not(.hidden) ~ #main-view .exam-progress-track {top:80px}
+
+html,body {overscroll-behavior-y:none}
+#pull-status:not([hidden]) {position:fixed;z-index:1000;top:calc(14px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:9px;white-space:nowrap;border-radius:32px;padding:10px 17px;background:var(--surface);color:var(--text);border:1px solid var(--border);box-shadow:0 5px 22px #071c4430;font-size:13px;font-weight:600;pointer-events:none}
+#pull-status.loading::before {content:"";width:15px;height:15px;border:2px solid #758bf655;border-top-color:#5372ed;border-radius:50%;animation:pullspin .75s linear infinite}
+@keyframes pullspin {to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#pull-status.loading::before{animation:none}}
+
+#app-screen.active {min-height:100vh;min-height:100dvh}

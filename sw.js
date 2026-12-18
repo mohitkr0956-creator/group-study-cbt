@@ -1,9 +1,9 @@
-const CACHE_NAME = "gapshap-cbt-v26";
+const CACHE_NAME = "gapshap-cbt-v27";
 const DIGESTS = {
-  "./index.html": "903e80cd06eb3b320beb78d1805fd4002d0ffd4044e028e8bf60c06331bb93b7",
-  "./css/style.css": "8b91e9783290889563f76b012c35e1373fc58b06fe463f9abafe081136993028",
+  "./index.html": "f28a03e17d2cb4a371f967fa3cfdc455616a367e31732ff725d7e2e48fb028f9",
+  "./css/style.css": "4ef4e009edaea00fd74ee6db4944245aedcea158cdba795b4126a6e9e0604e27",
   "./js/app.js": "b3bead58cff64d7d3e65cac68b4975df4844a22e7809ba677bf0cedba9971db3",
-  "./js/app-engine.js": "e669172b44938f419cb45493ef839085c4f38dcf5f774af8d6cb432a9b46ed04",
+  "./js/app-engine.js": "348ca95822edd5c2d32ce933a7702d668fcae23d4f4da48f7176d334b951cb89",
   "./js/ai-engine.js": "7bcaa5b4c74c44aa2b1f364087fe77c22af5362d3c97ad2aa658a7f2b84c4c9e",
   "./js/premium.js": "075e5e4678c93140b05cfec22b0c339fa9f57a22e4954a5179e03f6033e66349",
   "./js/pyq.js": "3c377818a06b3f56fd0e294fb0167def173bd590860201cd8842e648bb2a03a9",
@@ -37,7 +37,11 @@ const APP_SHELL = [
 self.addEventListener("install", event => {
   // The new worker waits for old clients to close. Never activate a partial build.
   event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
-    await cache.addAll(APP_SHELL);
+    // A previous release can still be fresh in the HTTP cache on GitHub Pages.
+    const shellRequests = typeof Request === "function" && self.registration?.scope
+      ? APP_SHELL.map(path => new Request(new URL(path,self.registration.scope),{cache:"reload"}))
+      : APP_SHELL;
+    await cache.addAll(shellRequests);
     // First install may precede the first controlled visit. Reuse the pinned
     // scripts from the browser cache. Failure must not invalidate the app shell.
     if(typeof fetch==="function" && typeof cache.put==="function"){
