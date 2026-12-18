@@ -3565,7 +3565,7 @@ function cbtCloudSyncTrimData(d) {
   }
 
   d.theme = d.theme === "dark" ? "dark" : "light";
-  d.paidAiMode = Boolean(d.paidAiMode);
+  d.paidAiMode = false;
   d.personalAiKey = typeof d.personalAiKey === "string" ? d.personalAiKey : "";
   return d;
 }
@@ -3630,14 +3630,10 @@ function cbtCloudSyncMergeLegacyLocal(uidVal, cloudObj) {
     legacyKeysToClean.push("cbt_pref_font_scale_v1");
   } catch (_) {}
 
-  // Only migrate the non-secret mode flag.
   try {
-    const rawPaid = localStorage.getItem("cbt_ai_paid_mode_v1");
-    if (rawPaid === "1" && !cloudObj.paidAiMode) {
-      cloudObj.paidAiMode = true;
-      migrated = true;
+    if (localStorage.getItem("cbt_ai_paid_mode_v1") !== null) {
+      legacyKeysToClean.push("cbt_ai_paid_mode_v1");
     }
-    if (rawPaid !== null) legacyKeysToClean.push("cbt_ai_paid_mode_v1");
   } catch (_) {}
 
   return { migrated, legacyKeysToClean };

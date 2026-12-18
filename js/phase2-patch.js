@@ -10,14 +10,8 @@
 ========================================================= */
 
 /* =========================================================
-   HELPERS (PAID CHECK + HONEST WEB GROUNDING CHECK)
+   HELPERS (HONEST WEB GROUNDING CHECK)
 ========================================================= */
-function cbtP2IsPaidMode() {
-  return Boolean(
-    (typeof cbtIsPaidAiMode === "function" && cbtIsPaidAiMode()) ||
-    (typeof cbtIsPaidAiTier === "function" && cbtIsPaidAiTier())
-  );
-}
 
 function cbtP2IsWebGrounded(resObj) {
   if (!resObj) return false;
@@ -160,7 +154,7 @@ window.buildPyqStrictJudgePrompts = function (lang, suspects) {
       ? "Write all reasoning, issueNote, and explanation fields in pure, clear Hindi (Devanagari script) only."
       : "Match the language of each question.";
 
-  const hasWebTool = cbtP2IsPaidMode() || Boolean(aiLiveModelsCache && aiLiveModelsCache.searchFree && aiLiveModelsCache.searchFree.length);
+  const hasWebTool = Boolean(aiLiveModelsCache && aiLiveModelsCache.searchFree && aiLiveModelsCache.searchFree.length);
   const searchDirective = hasWebTool
     ? "If the Google Search tool is available in this request, use it to fact-check recent Current Affairs (2023–2026), exact dates, awards, appointments, and tricky GK/Science facts before deciding."
     : "You are judging from verified NCERT, Standard GK, and official SSC/RRB exam standards (no live web tool). For post-March-2026 Current Affairs where you cannot be 100% certain, keep confidence < 90 so valid recent keys are not falsely overturned.";
@@ -441,7 +435,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               jbIdx,
               {
                 useJudgeTier: true,
-                useGoogleSearch: cbtP2IsPaidMode(),
+                useGoogleSearch: false,
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
                 thinkingLevel: "HIGH",
                 thinkingBudget: 8192,
@@ -818,7 +812,7 @@ window.runPyqBulkAuditScan = async function () {
               jbIdx,
               {
                 useJudgeTier: true,
-                useGoogleSearch: cbtP2IsPaidMode(),
+                useGoogleSearch: false,
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
                 thinkingLevel: "HIGH",
                 thinkingBudget: 8192,
@@ -1132,7 +1126,7 @@ window.retryPendingBulkPass2 = async function () {
         try {
           const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, st.modelPref || "smart", null, jbIdx, {
             useJudgeTier: true,
-            useGoogleSearch: cbtP2IsPaidMode(),
+            useGoogleSearch: false,
             responseSchema: CBT_AI_SCHEMAS.pass2Judge,
             thinkingLevel: "HIGH",
             thinkingBudget: 8192,
@@ -1634,7 +1628,7 @@ window.reverifyStudioFlaggedOnly = async function () {
         const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(lang, jChunk);
         const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, modelPref, null, jbIdx, {
           useJudgeTier: true,
-          useGoogleSearch: cbtP2IsPaidMode(),
+          useGoogleSearch: false,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingLevel: "HIGH",
           thinkingBudget: 8192,
@@ -1737,7 +1731,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         const { sysPrompt: jSys, usrPrompt: jUsr } = buildPyqStrictJudgePrompts(st.lang || "Hindi", jChunk);
         const jRes = await callGeminiTextJsonBatch(apiKeys, jSys, jUsr, st.modelPref || "smart", null, jbIdx, {
           useJudgeTier: true,
-          useGoogleSearch: cbtP2IsPaidMode(),
+          useGoogleSearch: false,
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingLevel: "HIGH",
           thinkingBudget: 8192,

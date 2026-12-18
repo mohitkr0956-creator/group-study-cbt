@@ -1,9 +1,8 @@
 /* =========================================================
-   UNIFIED AI ENGINE v2.2 (js/ai-engine.js)
+   UNIFIED AI ENGINE v3.0 (js/ai-engine.js) — 100% Pure Free-Tier Stack
    - Live Verified Stack:
      Tier-1/Judge: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
      Lite/Short-Line: gemini-3.5-flash-lite -> gemini-3.1-flash-lite
-     Optional Paid Mode: Unlocks gemini-4-neon, gemini-4-carbon & Paid Search
      Legacy Free Search: gemini-2.5-flash-lite (only if supported by key)
    - Native thinkingLevel + includeThoughts:false + 65,536 Output Cap
    - Fixed HTTP 400 Bad Request (removed empty enum "", clean schema/search retry)
@@ -14,7 +13,6 @@
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
-const CBT_AI_PAID_MODE_KEY = "cbt_ai_paid_mode_v1";
 
 // Live model discovery cache & per-(model::keyIdx) health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
@@ -31,26 +29,7 @@ let aiNoIncludeThoughts = {};    // model -> true if includeThoughts rejected
 let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
 let aiNoSearchModels = {};       // `${model}::${keyIdx}` -> true if google_search rejected
 
-function cbtIsPaidAiMode() {
-  try {
-    return localStorage.getItem(CBT_AI_PAID_MODE_KEY) === "1";
-  } catch (_) {
-    return false;
-  }
-}
-
-function cbtSetPaidAiMode(enabled) {
-  try {
-    localStorage.setItem(CBT_AI_PAID_MODE_KEY, enabled ? "1" : "0");
-  } catch (_) {}
-  aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-  aiLiveModelsByKey = {};
-  aiKeyModelSupport = {};
-  aiLastGoodMainModel = "";
-  aiModelKeyCooldown = {};
-  aiModelKeyDailyDead = {};
-  aiNoSearchModels = {};
-}
+// Pure Free-Tier AI Engine (No Paid Mode)
 
 /* =========================================================
    1. STRICT JSON SCHEMAS (OPENAPI / GEMINI STRUCTURED OUTPUT)
@@ -162,7 +141,7 @@ async function cbtFetchModelsForSingleKey(apiKey) {
       }
       if (/^gemini-(1\.|2\.0|2\.5-pro)/i.test(name)) return false;
       if (/^gemini-2\.5-flash(?!-lite)/i.test(name)) return false;
-      return name.includes("hydrogen") || name.includes("neon") || name.includes("carbon") || name.includes("flash");
+      return name.includes("hydrogen") || name.includes("flash");
     })
     .map((m) => (m.name || "").replace(/^models\//, ""));
 
@@ -178,8 +157,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const isPaid = typeof opts.allowPaid === "boolean" ? opts.allowPaid : cbtIsPaidAiMode();
-  const cacheSig = `${isPaid ? "paid" : "free"}::${keys.join("|")}`;
+  const cacheSig = `free::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -194,21 +172,13 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     return aiLiveModelsCache;
   }
 
-  const fallback = isPaid
-    ? {
-        key: cacheSig,
-        tier1: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-3.6-flash"],
-        judge: ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash"],
-        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-        searchFree: []
-      }
-    : {
-        key: cacheSig,
-        tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-        judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-        tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-        searchFree: []
-      };
+  const fallback = {
+    key: cacheSig,
+    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+    tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    searchFree: []
+  };
 
   if (!keys.length) return fallback;
 
@@ -230,17 +200,15 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     const unique = Array.from(allDiscovered);
     if (!unique.length) return fallback;
 
-    const allowedForTier = unique.filter((n) => (isPaid ? true : !cbtIsPaidOnlyGeminiModel(n)));
+    const allowedForTier = unique.filter((n) => !cbtIsPaidOnlyGeminiModel(n));
 
     const tier1 = allowedForTier
-      .filter((n) => !n.includes("lite") && !n.includes("carbon"))
+      .filter((n) => !n.includes("lite"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
           if (x === "gemini-4-hydrogen") s += 260;
           else if (x.includes("4-hydrogen")) s += 250;
-          else if (x === "gemini-4-neon") s += 240;
-          else if (x.includes("4-neon")) s += 230;
           else if (x === "gemini-3.8-flash") s += 220;
           else if (x.includes("3.8-flash")) s += 210;
           else if (x === "gemini-3.6-flash") s += 200;
@@ -254,24 +222,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
       })
       .slice(0, 5);
 
-    const judge = allowedForTier
-      .filter((n) => !n.includes("lite"))
-      .sort((a, b) => {
-        const rank = (x) => {
-          let s = 0;
-          if (x === "gemini-4-neon") s += 270;
-          else if (x === "gemini-4-hydrogen") s += 255;
-          else if (x === "gemini-4-carbon") s += 240;
-          else if (x === "gemini-3.8-flash") s += 220;
-          else if (x === "gemini-3.6-flash") s += 200;
-          else if (x.includes("3-flash")) s += 170;
-          else s += 110;
-          if (x.includes("preview") || x.includes("exp")) s -= 12;
-          return s;
-        };
-        return rank(b) - rank(a);
-      })
-      .slice(0, 5);
+    const judge = tier1.slice();
 
     const tier2 = allowedForTier
       .filter((n) => n.includes("lite") && !n.includes("2.5-flash-lite"))
@@ -426,8 +377,7 @@ async function cbtCallGeminiUnified({
   onStreamProgress = null,
   onModelSwitch = null
 }) {
-  const isPaid = cbtIsPaidAiMode();
-  const { tier1, judge, tier2, searchFree } = await getLiveGeminiModels(apiKeys, { allowPaid: isPaid });
+  const { tier1, judge, tier2, searchFree } = await getLiveGeminiModels(apiKeys);
 
   const isShortLineTask = Boolean(
     preferLite ||
@@ -499,7 +449,7 @@ async function cbtCallGeminiUnified({
     if (useThinkCap && !aiNoThinkCfgModels[model]) {
       if (isGemini4 || isGemini3 || aiThinkLevelModels[model]) {
         let lvl = resolvedLevel;
-        if (lvl === "XHIGH" && !/^gemini-4-(hydrogen|neon)/i.test(model)) {
+        if (lvl === "XHIGH" && !/^gemini-4-hydrogen/i.test(model)) {
           lvl = "HIGH";
         }
         if (lvl) {
@@ -614,8 +564,7 @@ async function cbtCallGeminiUnified({
           if (done) break;
           bumpIdle();
           sseBuf += decoder.decode(value, { stream: true });
-          const lines = sseBuf.split(/?
-/);
+          const lines = sseBuf.split(/\r?\n/);
           sseBuf = lines.pop() || "";
           for (let i = 0; i < lines.length; i++) {
             const ln = lines[i].trim();
@@ -623,8 +572,7 @@ async function cbtCallGeminiUnified({
           }
         }
         sseBuf += decoder.decode();
-        sseBuf.split(/?
-/).forEach((l) => {
+        sseBuf.split(/\r?\n/).forEach((l) => {
           const ln = l.trim();
           if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
         });
@@ -846,24 +794,23 @@ async function cbtCallGeminiUnified({
     if (result) return result;
   }
 
-  if (useGoogleSearch && !isPaid && searchFree.length) {
+  if (useGoogleSearch && searchFree.length) {
     result = await tryModelsPass(searchFree, "Free Web Search", false, true);
     if (result) return result;
   }
 
-  const allowPrimarySearch = Boolean(useGoogleSearch && isPaid);
   result = await tryModelsPass(
     mainOrdered,
-    useJudgeTier ? (allowPrimarySearch ? "Judge AI" : "Judge AI (Offline)") : "Tier-1 AI",
+    useJudgeTier ? "Judge AI" : "Tier-1 AI",
     false,
-    allowPrimarySearch
+    false
   );
   if (result) return result;
 
   if (sawMinute429 || saw503 || skippedByCooldown > 0) {
     const waitSec = sawMinute429 ? Math.min(18, Math.max(5, (suggestedWaitSec || 7) + 1)) : 4;
     await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Free limit cool-down" : "⏳ Cool-down retry", mainOrdered[0]);
-    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, allowPrimarySearch);
+    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false);
     if (result) return result;
   }
 
