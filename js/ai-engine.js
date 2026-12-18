@@ -21,6 +21,7 @@ let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: 
 let aiLiveModelsByKey = {};      // key -> Set(modelNames)
 let aiKeyModelSupport = {};      // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
+let aiGlobalKeyCursor = 0;
 let aiModelCooldown = {};        // backward-compat map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
@@ -385,7 +386,7 @@ async function prepareMediaPartsForAi(files) {
     list.map((f) => {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
       if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, 1350, 0.82);
+      return compressImageForAi(f, 1150, 0.78);
     })
   );
 }
@@ -421,6 +422,8 @@ async function cbtCallGeminiUnified({
   maxOutputTokens = 65536,
   timeoutMs = 85000,
   keyStartOffset = 0,
+  stream = false,
+  onStreamProgress = null,
   onModelSwitch = null
 }) {
   const isPaid = cbtIsPaidAiMode();
@@ -437,15 +440,13 @@ async function cbtCallGeminiUnified({
 
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
 
-  const mainOrdered = [];
-  if (!useJudgeTier && !isShortLineTask && aiLastGoodMainModel && primaryPool.includes(aiLastGoodMainModel)) {
-    mainOrdered.push(aiLastGoodMainModel);
-  }
-  primaryPool.forEach((m) => {
-    if (!mainOrdered.includes(m)) mainOrdered.push(m);
-  });
+  // STRICT QUALITY PRIORITY: Always try gemini-4-hydrogen FIRST (never let fallback 3.8/3.6 override #1!)
+  const mainOrdered = primaryPool.slice();
 
-  const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
+  const startOff = keyStartOffset > 0
+    ? keyStartOffset % Math.max(1, apiKeys.length)
+    : (aiGlobalKeyCursor++ % Math.max(1, apiKeys.length));
+  const keyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
@@ -527,10 +528,13 @@ async function cbtCallGeminiUnified({
       bodyPayload.tools = [{ google_search: {} }];
     }
 
+    const useStreamNow = Boolean(stream && typeof TextDecoder !== "undefined");
     const controller = new AbortController();
-    const tId = setTimeout(() => controller.abort(), timeoutMs);
+    const headerTimeout = useStreamNow ? Math.max(timeoutMs, 110000) : timeoutMs;
+    const tId = setTimeout(() => controller.abort(), headerTimeout);
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const endpoint = useStreamNow ? "streamGenerateContent?alt=sse&" : "generateContent?";
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(url, {
         method: "POST",
         signal: controller.signal,
@@ -538,6 +542,8 @@ async function cbtCallGeminiUnified({
         body: JSON.stringify(bodyPayload)
       });
       clearTimeout(tId);
+      res._cbtStreamed = useStreamNow;
+      res._cbtAbortCtrl = controller;
       return res;
     } catch (err) {
       clearTimeout(tId);
@@ -545,10 +551,120 @@ async function cbtCallGeminiUnified({
     }
   };
 
+  const readGeminiSuccessResponse = async (res, model) => {
+    if (res._cbtStreamed && res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let sseBuf = "";
+      let nonThoughtOut = "";
+      let allOut = "";
+      let finReason = "";
+      const seenUris = new Set();
+      const groundingSources = [];
+      const webSearchQueries = [];
+      let lastReportedCnt = 0;
+
+      const ctrl = res._cbtAbortCtrl;
+      let idleTimer = null;
+      const hardTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 185000) : null;
+      const bumpIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (ctrl) idleTimer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 75000);
+      };
+      bumpIdle();
+
+      const processPayloadLine = (jsonLine) => {
+        if (!jsonLine || jsonLine === "[DONE]") return;
+        let obj;
+        try { obj = JSON.parse(jsonLine); } catch (_) { return; }
+        const cand = obj && obj.candidates && obj.candidates[0];
+        if (!cand) return;
+        if (cand.finishReason) finReason = cand.finishReason;
+        const chunks = (cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+        chunks.forEach((ch) => {
+          const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
+          if (!uri || seenUris.has(uri)) return;
+          seenUris.add(uri);
+          groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
+        });
+        const wq = (cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
+        wq.forEach((q) => { if (q && !webSearchQueries.includes(q)) webSearchQueries.push(q); });
+
+        const parts = (cand.content && cand.content.parts) || [];
+        parts.forEach((p) => {
+          if (!p || !p.text) return;
+          allOut += p.text;
+          if (!p.thought) nonThoughtOut += p.text;
+        });
+
+        if (typeof onStreamProgress === "function") {
+          const liveText = nonThoughtOut || allOut;
+          const matches = liveText.match(/"text"\s*:/g);
+          const estCnt = matches ? matches.length : 0;
+          if (estCnt > lastReportedCnt) {
+            lastReportedCnt = estCnt;
+            onStreamProgress(estCnt, model);
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          bumpIdle();
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split(/?
+/);
+          sseBuf = lines.pop() || "";
+          for (let i = 0; i < lines.length; i++) {
+            const ln = lines[i].trim();
+            if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
+          }
+        }
+        sseBuf += decoder.decode();
+        sseBuf.split(/?
+/).forEach((l) => {
+          const ln = l.trim();
+          if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
+        });
+      } catch (streamErr) {
+        // Salvage any completed questions already streamed before network drop!
+        const partialRaw = (nonThoughtOut || allOut).trim();
+        if (!partialRaw) throw streamErr;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+      }
+
+      const rawOut = (nonThoughtOut || allOut).trim();
+      return { rawOut, finReason, groundingSources, webSearchQueries };
+    }
+
+    const json = await res.json();
+    const cand = json.candidates && json.candidates[0];
+    const finReason = (cand && cand.finishReason) || "";
+    const rawChunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+    const seenUris = new Set();
+    const groundingSources = [];
+    rawChunks.forEach((ch) => {
+      const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
+      if (!uri || seenUris.has(uri)) return;
+      seenUris.add(uri);
+      groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
+    });
+    const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
+    const parts = (cand && cand.content && cand.content.parts) || [];
+    const nonThoughtText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n").trim();
+    const rawOut = nonThoughtText || parts.map((p) => p.text || "").join("\n").trim();
+    return { rawOut, finReason, groundingSources, webSearchQueries };
+  };
+
   const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false) => {
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
       const model = modelList[mIdx];
       const isLite = model.includes("lite");
+      let modelTimeouts = 0;
 
       for (let pos = 0; pos < keyOrder.length; pos++) {
         const kIdx = keyOrder[pos];
@@ -629,29 +745,9 @@ async function cbtCallGeminiUnified({
           }
 
           if (res.ok) {
-            const json = await res.json();
-            const cand = json.candidates && json.candidates[0];
-            const finReason = (cand && cand.finishReason) || "";
+            const { rawOut, finReason, groundingSources, webSearchQueries } = await readGeminiSuccessResponse(res, model);
             if (finReason === "MAX_TOKENS") sawMaxTokens = true;
-
-            const rawChunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
-            const seenUris = new Set();
-            const groundingSources = [];
-            rawChunks.forEach((ch) => {
-              const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
-              if (!uri || seenUris.has(uri)) return;
-              seenUris.add(uri);
-              groundingSources.push({
-                title: String((ch.web && ch.web.title) || "Google Source").trim(),
-                uri
-              });
-            });
-            const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
             const searchGrounded = Boolean(groundingSources.length > 0 || webSearchQueries.length > 0);
-
-            const parts = (cand && cand.content && cand.content.parts) || [];
-            const nonThoughtText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n").trim();
-            const rawOut = nonThoughtText || parts.map((p) => p.text || "").join("\n").trim();
             const items = cbtUnwrapJsonArray(rawOut);
 
             if (items.length > 0 || rawOut === "[]") {
@@ -669,9 +765,9 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
-            aiModelKeyCooldown[pk] = Date.now() + 18000;
-            break;
+            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
+            aiModelKeyCooldown[pk] = Date.now() + 15000;
+            continue;
           }
 
           const errData = await res.json().catch(() => ({}));
@@ -714,20 +810,27 @@ async function cbtCallGeminiUnified({
           }
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
-            if (res.status === 503) saw503 = true;
-            aiModelKeyCooldown[pk] = Date.now() + 25000;
-            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
+          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
+          if (res.status === 404) {
+            aiModelKeyCooldown[pk] = Date.now() + 60000;
             break;
+          }
+          if (res.status === 503 || res.status === 500 || res.status === 400) {
+            if (res.status === 503) saw503 = true;
+            aiModelKeyCooldown[pk] = Date.now() + 20000;
+            if (res.status === 400) break;
+            continue;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            attemptLogs.push(`${model}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 30000;
+            modelTimeouts++;
+            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
+            aiModelKeyCooldown[pk] = Date.now() + 25000;
+            if (modelTimeouts < 2 && pos + 1 < keyOrder.length) continue;
           } else {
-            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
+            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
+            if (pos + 1 < keyOrder.length) continue;
           }
           break;
         }
@@ -1076,7 +1179,9 @@ function cbtLoadProAuditSession() {
 /* =========================================================
    8. BACKWARD-COMPATIBLE WRAPPERS FOR premium.js & pyq.js
 ========================================================= */
-async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch) {
+async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0, opts = {}) {
+  const tLevel = (opts && opts.thinkingLevel) || "MEDIUM";
+  const tBudget = opts && typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : (tLevel === "LOW" ? 1024 : tLevel === "HIGH" ? 4096 : 2048);
   const res = await cbtCallGeminiUnified({
     apiKeys,
     mediaParts,
@@ -1085,11 +1190,14 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: "HIGH",
-    thinkingBudget: 4096,
+    thinkingLevel: tLevel,
+    thinkingBudget: tBudget,
     temperature: 0.45,
     maxOutputTokens: 65536,
-    timeoutMs: 120000,
+    timeoutMs: (opts && opts.timeoutMs) || 110000,
+    keyStartOffset,
+    stream: opts && opts.stream === false ? false : true,
+    onStreamProgress: (opts && opts.onStreamProgress) || null,
     onModelSwitch
   });
 

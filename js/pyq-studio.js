@@ -1332,7 +1332,7 @@ async function copyPyqStudioProPrompt() {
     const notesRule = typeof cbtBuildExamNotesPromptRule === "function" ? `\n${cbtBuildExamNotesPromptRule()}` : "";
     promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these PYQ book page photos with accurate answers, exam year tag (if printed), and crisp 2–3 bullet Exam Notes.${notesRule}\nReturn ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","examTag":"NTPC 2022","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
   } else {
-    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
+    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "", true);
     promptText = `${systemPrompt}\n\n${userPrompt}`;
   }
 
@@ -1425,6 +1425,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
         updateLiveBanner();
+      }, 0, {
+        thinkingLevel: "LOW",
+        thinkingBudget: 1024,
+        onStreamProgress: (cnt, model) => {
+          statusText = `🎯 ${model} • ${cnt} MCQs extract ho gaye...`;
+          updateLiveBanner();
+        }
       });
       lastUsedModel = resObj.usedModel;
       collected.push(...resObj.questions);
@@ -1440,10 +1447,19 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
 
         try {
+          const sThinkLvl = levelKey === "fast" ? "LOW" : "MEDIUM";
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
             updateLiveBanner();
+          }, b, {
+            thinkingLevel: sThinkLvl,
+            thinkingBudget: sThinkLvl === "LOW" ? 1024 : 2048,
+            onStreamProgress: (cnt, model) => {
+              const doneAll = collected.length + Math.min(cnt, batchSize);
+              statusText = `🧠 ${model} • ${doneAll}/${targetCount} Qs ban rahe hain...`;
+              updateLiveBanner();
+            }
           });
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {

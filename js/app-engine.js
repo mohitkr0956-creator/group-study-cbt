@@ -531,10 +531,21 @@ function cbtPersistSessionRoute(routeObj,draft) {
   if(!cbtValid(cbtSession())||!routeObj||routeObj.type==="overlay")return;
   const payload={...routeObj,uid:currentUser.id,scrollY:routeObj.scrollY??cbtGetScrollY(),savedAt:Date.now()};
   if(draft)payload.draft=draft;
-  cbtWriteBoth("cbt_route_v2",JSON.stringify(payload));
+  try {
+    sessionStorage.setItem("cbt_route_v2", JSON.stringify(payload));
+    localStorage.removeItem(cbtOwnerKey("cbt_route_v2"));
+  } catch (_) {}
 }
 function cbtGetPersistedSessionRoute(){
-  return cbtOwnedState("cbt_route_v2");
+  try {
+    const raw = sessionStorage.getItem("cbt_route_v2");
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !currentUser || obj.uid !== currentUser.id) return null;
+    return obj;
+  } catch (_) {
+    return null;
+  }
 }
 
 function cbtSnapshotCurrentEntry() {
@@ -1025,56 +1036,35 @@ function cbtViewValid(t){return cbtValid(t) && t.nav===cbtRestoreGeneration;}
 // path makes this decision. Visibility, focus and persisted pageshow never do.
 function cbtLaunchKind(login=false){
   if(login)return "login";
-  if(document.wasDiscarded)return "restore";
+  // Minimized & discarded tab -> treat as fresh launch so normal page opens + Exam Resume popup shows!
+  if(document.wasDiscarded)return "fresh";
   try{
     const type=performance.getEntriesByType?.("navigation")?.[0]?.type;
-    if(type==="reload"||type==="back_forward")return "restore";
-    if(type==="navigate")return "fresh";
-    if(performance.navigation)return [1,2].includes(performance.navigation.type)?"restore":"fresh";
+    if(type==="reload")return "restore";
+    if(type==="navigate"||type==="back_forward")return "fresh";
+    if(performance.navigation)return performance.navigation.type===1?"restore":"fresh";
   }catch(_){}
-  // Older engines with no timing API can distinguish only a retained tab.
-  try{return sessionStorage.getItem("cbt_route_v2")?"restore":"fresh";}catch(_){return "fresh";}
+  return "fresh";
 }
 function cbtLaunchTarget(login=false){
   const kind=cbtLaunchKind(login);
   const saved=cbtGetPersistedSessionRoute();
-  if(kind==="restore")return {route:saved};
   const home={type:"tab",tab:"create",uid:currentUser.id,scrollY:0};
-  if(saved && kind==="fresh" && !saved.finished){
-    const key={exam:"live",pqExam:"pq",pyqExam:"pyq"}[saved.type];
-    if(typeof key==="string"){
-      const snap=cbtReadExamShield(key);
-      const id={live:"subId",pq:"quizId",pyq:"pyqId"}[key];
-      if(snap && snap[id] && snap[id]===saved[id] && snap.startedAt>0 && snap.durationMin>0){
-        const route={...saved};
-        if(key==="live" && snap.savedAt>=Number(saved.savedAt||0)){
-          route.authorId=snap.authorId??saved.authorId;
-          route.qIndex=snap.qIndex??saved.qIndex;
-        }
-        return {route};
-      }
-    }
-    if(saved.type==="blitz" || saved.type==="revQuiz"){
-      cbtCheckpointWork(saved,true);
-      try{
-        const work=JSON.parse(sessionStorage.getItem(cbtWorkKey(saved)));
-        if(work?.uid===currentUser.id && !work.finished &&
-          (saved.type==="blitz" ? work.startedAt>0&&work.durationSec>0&&work.questions?.length : work.items?.length))
-          return {route:saved};
-      }catch(_){}
-    }
+  const blockedAutoRoutes = ["exam", "pqExam", "pyqExam", "blitz", "revQuiz", "uvViewer", "historyReview", "pyqReview", "personalReview"];
+  if(kind==="restore" && saved && saved.type && saved.type!=="overlay" && !blockedAutoRoutes.includes(saved.type)){
+    return {route:saved};
   }
-  // Keep form content separate from the route pointer. Do not reopen a
-  // different screen or an old modal just to preserve a pending form.
+  // Always open fresh on Home (Create) after minimize/close or when leaving exam/practice/review.
+  // Any unfinished exam (Live / PYQ / Personal) will automatically show the "Exam Resume Alert" popup!
   const d=saved?.draft;
-  if(d?.fields && saved.type==="tab" && saved.tab==="create"){
+  if(d?.fields && saved?.type==="tab" && saved.tab==="create"){
     home.draft={fields:d.fields,mode:d.mode,personal:false};
   }
-  if(d?.fields && (d.personal || saved.type==="builder")){
+  if(d?.fields && (d.personal || saved?.type==="builder")){
     try{
       if(d.personal)cbtWriteBoth("cbt_form_personal",JSON.stringify({...d,uid:currentUser.id}));
       if(saved.type==="builder")cbtWriteBoth("cbt_form_builder_"+saved.subId,JSON.stringify({...d,uid:currentUser.id,personal:false}));
-    }catch(_){showToast("Draft storage unavailable. Keep a copy of your edits.","warn");}
+    }catch(_){}
   }
   return {route:home,home:true};
 }
@@ -3089,7 +3079,7 @@ function cbtCheckPendingExamShield() {
   const totalQ = snap.totalQ || 0;
   const pct = totalQ > 0 ? Math.min(100, Math.round((solvedCnt / totalQ) * 100)) : 0;
   const ansText = totalQ ? `${solvedCnt} / ${totalQ} Solved` : `${solvedCnt} Solved`;
-  const timeText = isExpired ? "Time Over" : `${formatClock(snap.leftSec)} Left`;
+  const timeText = isExpired ? "Time Khatam" : `${formatClock(snap.leftSec)} Bache Hain`;
 
   cbtSkipNextModalNavRecord = true;
   openModal(
@@ -3097,12 +3087,13 @@ function cbtCheckPendingExamShield() {
     `<div class="cbt-shield-wrap">
        <div class="cbt-shield-hero">
          <div class="cbt-shield-icon ${isExpired ? "is-expired" : ""}">${isExpired ? "⏱" : "⚡"}</div>
-         <h4 class="cbt-shield-heading">${isExpired ? "Exam Time Ended" : "Unfinished Exam Found!"}</h4>
+         <div class="cbt-shield-safe-tag">🛡️ Data 100% Safe</div>
+         <h4 class="cbt-shield-heading">${isExpired ? "Exam Time Khatam Ho Gaya" : "Adhura Exam Mila!"}</h4>
          <p class="cbt-shield-sub">
            ${
              isExpired
-               ? "Submit the saved answers to view your result."
-               : "Resume this attempt or discard the saved progress."
+               ? "Tumhare tick kiye hue saare answers safe hain — 1 tap me result save kar lo."
+               : "App switch hone par bhi koi answer delete nahi hua — wahin se continue karo ya discard kar do."
            }
          </p>
        </div>
@@ -3124,10 +3115,10 @@ function cbtCheckPendingExamShield() {
 
        <div class="cbt-shield-actions">
          <button type="button" class="btn btn-success btn-full cbt-shield-resume-btn" onclick="cbtResumeFromShieldModal('${snap.kind}')">
-           ${isExpired ? "✅ Submit Saved Answers & View Result" : "▶ Resume Exam"}
+           ${isExpired ? "✅ Saved Answers Submit & Result Dekho" : "▶ Wahin Se Resume Karo"}
          </button>
          <button type="button" class="btn btn-outline btn-full cbt-shield-discard-btn" onclick="cbtDiscardShieldModal('${snap.kind}')">
-           🗑️ Discard & Start Fresh
+           🗑️ Discard & Naya Shuru Karo
          </button>
        </div>
      </div>`

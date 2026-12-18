@@ -355,8 +355,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
+            thinkingLevel: "MEDIUM",
+            thinkingBudget: 2048,
             maxOutputTokens: 65536,
             timeoutMs: 120000
           }
@@ -720,8 +720,8 @@ window.runPyqBulkAuditScan = async function () {
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
+            thinkingLevel: "MEDIUM",
+            thinkingBudget: 2048,
             maxOutputTokens: 65536,
             timeoutMs: 120000
           }
@@ -1023,8 +1023,8 @@ window.resumePendingBulkPass1 = async function () {
         const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
           useJudgeTier: false,
           responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-          thinkingLevel: "HIGH",
-          thinkingBudget: 4096,
+          thinkingLevel: "MEDIUM",
+          thinkingBudget: 2048,
           maxOutputTokens: 65536,
           timeoutMs: 120000
         });

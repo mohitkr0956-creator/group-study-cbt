@@ -1097,16 +1097,7 @@ function cbtTryInstantPrePaintCreate() {
     if (typeof cbtLaunchKind === "function" && cbtLaunchKind(false) === "restore") return false;
     const lastUid = localStorage.getItem("cbt_last_uid") || "";
     if (!lastUid) return false;
-    // Skip pre-paint if an unfinished exam route will auto-resume
-    try {
-      const rawR = sessionStorage.getItem("cbt_route_v2") || localStorage.getItem("cbt_route_v2:" + lastUid);
-      if (rawR) {
-        const r = JSON.parse(rawR);
-        if (r && r.uid === lastUid && !r.finished && ["exam", "pyqExam", "pqExam", "blitz", "revQuiz"].includes(r.type)) {
-          return false;
-        }
-      }
-    } catch (_) {}
+    // Unfinished exams always land on Create tab and show the Exam Resume Alert popup cleanly
     const cachedMember = cbtReadMemberCache(lastUid);
     if (!cachedMember || !loadCoreCache(lastUid)) return false;
 

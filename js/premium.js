@@ -3064,7 +3064,7 @@ function cbtBuildExamNotesPromptRule() {
 - STRICT ACCURACY: Include ONLY 100% verified textbook/static facts — NEVER guess uncertain rankings, figures, or unverified current affairs. Keep total strictly under 48 words.`;
 }
 
-function buildGenerationPrompts(batchSize, lang, levelKey, avoidLines) {
+function buildGenerationPrompts(batchSize, lang, levelKey, avoidLines, forProCopy = false) {
   const langRule = buildLanguageDirective(lang);
   const patternRule = buildPatternBlueprint(levelKey);
 
@@ -3091,10 +3091,11 @@ ANTI-REPETITION & QUALITY RULES:
 4. Distribute correct answers randomly across A, B, C, and D. Follow the EXAM NOTES rules below for "explanation".
 5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines}
 
-${cbtBuildExamNotesPromptRule()}
+${cbtBuildExamNotesPromptRule()}${forProCopy ? `
 
 Return ONLY a valid JSON array with exact keys:
-[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
+[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short topic","explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]` : ""}
+Use \n inside "text" for statements/lists and "• " separated by \n inside "explanation".`;
 
   return { systemPrompt, userPrompt };
 }
@@ -3164,6 +3165,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
         updateLiveBanner();
+      }, 0, {
+        thinkingLevel: "LOW",
+        thinkingBudget: 1024,
+        onStreamProgress: (cnt, model) => {
+          statusText = `🎯 ${model} • ${cnt} MCQs extract ho gaye...`;
+          updateLiveBanner();
+        }
       });
       lastUsedModel = resObj.usedModel;
       const extracted = resObj.questions;
@@ -3182,10 +3190,19 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
 
         try {
+          const vThinkLvl = levelKey === "fast" ? "LOW" : "MEDIUM";
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
             updateLiveBanner();
+          }, b, {
+            thinkingLevel: vThinkLvl,
+            thinkingBudget: vThinkLvl === "LOW" ? 1024 : 2048,
+            onStreamProgress: (cnt, model) => {
+              const doneAll = aiGeneratedPool.length + Math.min(cnt, batchSize);
+              statusText = `🧠 ${model} • ${doneAll}/${targetCount} Qs ban rahe hain...`;
+              updateLiveBanner();
+            }
           });
 
           lastUsedModel = resObj.usedModel;
@@ -3243,7 +3260,7 @@ async function copyProAiPrompt() {
   if (aiMode === "extract") {
     promptText = `${buildLanguageDirective(lang)}\nExtract ALL objective MCQs from these book page photos with accurate answers and crisp 2–3 bullet Exam Notes.\n${cbtBuildExamNotesPromptRule()}\nReturn ONLY a valid JSON array:\n[{"text":"Question","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"Topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
   } else {
-    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "");
+    const { systemPrompt, userPrompt } = buildGenerationPrompts(count, lang, levelKey, "", true);
     promptText = `${systemPrompt}\n\n${userPrompt}`;
   }
 
@@ -3950,6 +3967,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
         statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
         updateBanner();
+      }, 0, {
+        thinkingLevel: "LOW",
+        thinkingBudget: 1024,
+        onStreamProgress: (cnt, model) => {
+          statusText = `🎯 ${model} • ${cnt} MCQs extract ho gaye...`;
+          updateBanner();
+        }
       });
       lastUsedModel = resObj.usedModel;
       collected = resObj.questions;
@@ -3965,10 +3989,19 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
 
         try {
+          const pThinkLvl = levelKey === "fast" ? "LOW" : "MEDIUM";
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const bTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${bTag} ${batchSize} Qs bana raha hai...`;
             updateBanner();
+          }, b, {
+            thinkingLevel: pThinkLvl,
+            thinkingBudget: pThinkLvl === "LOW" ? 1024 : 2048,
+            onStreamProgress: (cnt, model) => {
+              const doneAll = collected.length + Math.min(cnt, batchSize);
+              statusText = `🧠 ${model} • ${doneAll}/${targetCount} Qs ban rahe hain...`;
+              updateBanner();
+            }
           });
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
