@@ -1553,7 +1553,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${batchTag} generating ${batchSize} Qs...`;
             updateLiveBanner();
-          });
+          }, b);
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
             const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();

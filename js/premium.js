@@ -3077,8 +3077,16 @@ Return ONLY a valid JSON array with exact keys:
 // getLiveGeminiModels & callGeminiVisionBatch are provided by js/ai-engine.js
 
 function buildSmartBatches(total) {
-  if (total <= 25) return [total];
-  return [25, total - 25];
+  if (total <= 15) return [total];
+  if (total <= 25) return [Math.ceil(total / 2), Math.floor(total / 2)];
+  const out = [];
+  let rem = total;
+  while (rem > 0) {
+    const step = rem > 25 ? 15 : rem > 15 ? Math.ceil(rem / 2) : rem;
+    out.push(step);
+    rem -= step;
+  }
+  return out;
 }
 
 async function runAiPhotoGeneration() {
@@ -3160,7 +3168,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${batchTag} generating ${batchSize} Qs...`;
             updateLiveBanner();
-          });
+          }, b);
 
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
@@ -3958,7 +3966,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
             const bTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
             statusText = `🧠 ${model} (${tag})${bTag} generating ${batchSize} Qs...`;
             updateBanner();
-          });
+          }, b);
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
             const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();

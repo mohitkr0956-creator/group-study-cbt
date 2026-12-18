@@ -21,6 +21,7 @@ let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: 
 let aiLiveModelsByKey = {};      // key -> Set(modelNames)
 let aiKeyModelSupport = {};      // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
+let aiGlobalKeyCursor = 0;
 let aiModelCooldown = {};        // backward-compat map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
@@ -437,15 +438,13 @@ async function cbtCallGeminiUnified({
 
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
 
-  const mainOrdered = [];
-  if (!useJudgeTier && !isShortLineTask && aiLastGoodMainModel && primaryPool.includes(aiLastGoodMainModel)) {
-    mainOrdered.push(aiLastGoodMainModel);
-  }
-  primaryPool.forEach((m) => {
-    if (!mainOrdered.includes(m)) mainOrdered.push(m);
-  });
+  // STRICT QUALITY PRIORITY: Always try gemini-4-hydrogen FIRST (never let fallback 3.8/3.6 flash override #1!)
+  const mainOrdered = primaryPool.slice();
 
-  const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
+  const startOff = keyStartOffset > 0
+    ? keyStartOffset % Math.max(1, apiKeys.length)
+    : (aiGlobalKeyCursor++ % Math.max(1, apiKeys.length));
+  const keyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
@@ -549,6 +548,7 @@ async function cbtCallGeminiUnified({
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
       const model = modelList[mIdx];
       const isLite = model.includes("lite");
+      let modelTimeouts = 0;
 
       for (let pos = 0; pos < keyOrder.length; pos++) {
         const kIdx = keyOrder[pos];
@@ -566,7 +566,8 @@ async function cbtCallGeminiUnified({
         if (typeof onModelSwitch === "function") {
           const keyNote = apiKeys.length > 1 ? ` Key ${kIdx + 1}` : "";
           const searchNote = wantSearch ? " 🌐" : "";
-          onModelSwitch(model, `${isLite ? "Lite" : passTag}${searchNote}${keyNote}`);
+          const prevNote = mIdx > 0 && attemptLogs.length ? ` • prev: ${attemptLogs[attemptLogs.length - 1].slice(0, 34)}` : "";
+          onModelSwitch(model, `${isLite ? "Lite" : passTag}${searchNote}${keyNote}${prevNote}`);
         }
 
         try {
@@ -587,14 +588,8 @@ async function cbtCallGeminiUnified({
               const e2 = await res.clone().json().catch(() => ({}));
               const m2 = (e2.error && e2.error.message) || "";
               if (/think|budget|level/i.test(m2) && !aiNoThinkCfgModels[model]) {
-                if (!aiThinkLevelModels[model] && !/^gemini-2\.5/i.test(model)) {
-                  aiThinkLevelModels[model] = true;
-                  res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
-                }
-                if (!res.ok && res.status === 400) {
-                  aiNoThinkCfgModels[model] = true;
-                  res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
-                }
+                aiNoThinkCfgModels[model] = true;
+                res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
               }
             }
             if (!res.ok && res.status === 400 && activeSearch) {
@@ -669,9 +664,9 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
-            aiModelKeyCooldown[pk] = Date.now() + 18000;
-            break;
+            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
+            aiModelKeyCooldown[pk] = Date.now() + 15000;
+            continue;
           }
 
           const errData = await res.json().catch(() => ({}));
@@ -714,20 +709,27 @@ async function cbtCallGeminiUnified({
           }
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
+          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
+          if (res.status === 404) {
+            aiModelKeyCooldown[pk] = Date.now() + 60000;
+            break; // Model ID doesn't exist -> skip to next model
+          }
+          if (res.status === 503 || res.status === 500 || res.status === 400) {
             if (res.status === 503) saw503 = true;
-            aiModelKeyCooldown[pk] = Date.now() + 25000;
-            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
-            break;
+            aiModelKeyCooldown[pk] = Date.now() + 20000;
+            if (res.status === 400) break;
+            continue; // 503/500 transient -> try next key on same model first!
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            attemptLogs.push(`${model}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 30000;
+            modelTimeouts++;
+            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
+            aiModelKeyCooldown[pk] = Date.now() + 25000;
+            if (modelTimeouts < 2 && pos + 1 < keyOrder.length) continue;
           } else {
-            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
+            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
+            if (pos + 1 < keyOrder.length) continue;
           }
           break;
         }
@@ -1194,7 +1196,8 @@ function cbtLoadProAuditSession() {
 /* =========================================================
    8. BACKWARD-COMPATIBLE WRAPPERS FOR premium.js & pyq.js
 ========================================================= */
-async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch) {
+async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0) {
+  const isStrict = modelPref === "strict";
   const res = await cbtCallGeminiUnified({
     apiKeys,
     mediaParts,
@@ -1203,11 +1206,12 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: "LOW",
-    thinkingBudget: 1024,
+    thinkingLevel: isStrict ? "HIGH" : "MEDIUM",
+    thinkingBudget: isStrict ? 4096 : 2048,
     temperature: 0.35,
-    maxOutputTokens: 32768,
-    timeoutMs: 65000,
+    maxOutputTokens: 65536,
+    timeoutMs: isStrict ? 110000 : 85000,
+    keyStartOffset,
     onModelSwitch
   });
 

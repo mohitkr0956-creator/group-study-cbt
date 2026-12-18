@@ -543,7 +543,10 @@ async function loadCoreData(startup=false) {
   cbtCoreLoadPromise = (async () => {
     if(startup && typeof fs.collection("members").onSnapshot==="function"){
       await startRealtimeCoreSync(true);
-      if(cbtValid(owner))cbtLastCoreLoadMs=Date.now();
+      if(cbtValid(owner)){
+        cbtLastCoreLoadMs=Date.now();
+        saveCoreCache();
+      }
       return;
     }
     const [memSnap, subSnap, stSnap, attStSnap] = await Promise.all([
@@ -876,6 +879,7 @@ function cbtSaveMemberCache(memberObj) {
   if (!memberObj || !memberObj.id) return;
   try {
     localStorage.setItem(cbtMemberCacheKey(memberObj.id), JSON.stringify({ ...memberObj, _cachedAt: Date.now() }));
+    localStorage.setItem("cbt_last_uid", memberObj.id);
     localStorage.setItem("cbt_last_user_badge", `${memberObj.name} • ${memberObj.role === "admin" ? "Admin" : "Student"}`);
     localStorage.setItem("cbt_last_user_admin", memberObj.role === "admin" ? "1" : "0");
   } catch (_) {}
@@ -1007,6 +1011,7 @@ function cbtEndSession() {
   clearSavedRoute();
   try {
     localStorage.removeItem("cbt_has_session");
+    localStorage.removeItem("cbt_last_uid");
     localStorage.removeItem("cbt_last_user_badge");
     localStorage.removeItem("cbt_last_user_admin");
   } catch (_) {}
@@ -1085,9 +1090,106 @@ async function cbtOfferSetupRecovery(user, same) {
   return true;
 }
 
+let cbtPrePaintedUid = "";
+
+function cbtTryInstantPrePaintCreate() {
+  try {
+    if (currentUser || cbtLeaving || localStorage.getItem("cbt_has_session") !== "1") return false;
+    if (typeof cbtLaunchKind === "function" && cbtLaunchKind(false) === "restore") return false;
+    const lastUid = localStorage.getItem("cbt_last_uid") || "";
+    if (!lastUid) return false;
+    // Skip pre-paint if an unfinished exam route will auto-resume
+    try {
+      const rawR = sessionStorage.getItem("cbt_route_v2") || localStorage.getItem("cbt_route_v2:" + lastUid);
+      if (rawR) {
+        const r = JSON.parse(rawR);
+        if (r && r.uid === lastUid && !r.finished && ["exam", "pyqExam", "pqExam", "blitz", "revQuiz"].includes(r.type)) {
+          return false;
+        }
+      }
+    } catch (_) {}
+    const cachedMember = cbtReadMemberCache(lastUid);
+    if (!cachedMember || !loadCoreCache(lastUid)) return false;
+
+    currentUser = cachedMember;
+    cbtPrePaintedUid = lastUid;
+    document.getElementById("login-screen").classList.remove("active");
+    document.getElementById("app-screen").classList.add("active");
+    document.getElementById("user-badge").textContent =
+      `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
+    document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
+    renderCreateTab();
+    updateLiveNavDot();
+    return true;
+  } catch (_) {
+    cbtPrePaintedUid = "";
+    return false;
+  }
+}
+
 async function cbtAuthChanged(fbUser,login=false) {
   if (cbtLeaving) return;
   if(cbtNet.owner && cbtNet.owner!==fbUser?.uid)cbtResetConnection(cbtNet.owner);
+
+  // Seamless handoff if bootApp() already pre-painted the Create tab at 0ms!
+  if (cbtPrePaintedUid) {
+    const preUid = cbtPrePaintedUid;
+    cbtPrePaintedUid = "";
+    if (fbUser && fbUser.uid === preUid && currentUser && currentUser.id === preUid) {
+      const gen = ++cbtEpoch;
+      const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser.uid;
+      cbtBootBlocked = false;
+      cbtNet.fault = false;
+      cbtNet.verified = cbtSession();
+      cbtNet.interrupted = navigator.onLine === false;
+      cbtFinishStartup();
+      cbtEntered();
+      if (typeof cbtBindAllNavWrappers === "function") cbtBindAllNavWrappers();
+      if (typeof cbtBindExamShieldWrappers === "function") cbtBindExamShieldWrappers();
+      if (typeof cbtResetNavRoot === "function" && (!cbtNavIdx || cbtNavIdx === 0)) {
+        cbtResetNavRoot({ type: "tab", tab: activeTab || "create" });
+      }
+      if (typeof cbtCloudSyncLoad === "function") cbtCloudSyncLoad(false).catch(() => {});
+      if (typeof startRealtimeCoreSync === "function") startRealtimeCoreSync(false);
+      // Background fresh data & membership verification (surgical DOM update, zero flash!)
+      const oldSig = getCoreSig();
+      if (navigator.onLine !== false) {
+        fs.collection("members").doc(fbUser.uid).get({ source: "server" }).then((doc) => {
+          if (!same()) return;
+          if (!doc.exists) { cbtLogout(); return; }
+          const fresh = { ...doc.data(), id: fbUser.uid };
+          const roleChanged = currentUser && currentUser.role && fresh.role && currentUser.role !== fresh.role;
+          currentUser = fresh;
+          cbtSaveMemberCache(fresh);
+          const ub = document.getElementById("user-badge");
+          if (ub) ub.textContent = `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
+          document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
+          if (roleChanged) location.reload();
+        }).catch((err) => {
+          if (same() && err && err.code === "permission-denied") cbtLogout();
+        });
+        loadCoreData().then(() => {
+          if (!same()) return;
+          updateLiveNavDot();
+          if (getCoreSig() !== oldSig && activeTab === "create" && !builderSubjectId && !examSubjectId && !historySubjectId) {
+            if (typeof refreshCreateTabDynamicSlots === "function") refreshCreateTabDynamicSlots();
+          }
+        }).catch(() => {});
+      }
+      if (typeof cbtCheckPendingExamShield === "function") {
+        setTimeout(() => {
+          if (same() && !cbtBlockedRoute && !cbtGuardMode() && !cbtDialogs.length) cbtCheckPendingExamShield();
+        }, 180);
+      }
+      return;
+    } else {
+      // Signed out or different user -> wipe pre-painted UI immediately before normal flow
+      currentUser = null;
+      const mv = document.getElementById("main-view");
+      if (mv) mv.textContent = "";
+    }
+  }
+
   if (currentUser && !(cbtBootBlocked && currentUser.id===fbUser?.uid)) {
     if (currentUser.id === fbUser?.uid) return;
     cbtEndSession();
@@ -1240,6 +1342,7 @@ async function bootApp() {
       if(typeof firebase==="undefined"){cbtNet.fault=true;return cbtStartupFailure("You're offline or Firebase SDK failed to load. Reconnect and tap Retry.");}
       return cbtStartupFailure("Firebase configuration unavailable.");
     }
+    cbtTryInstantPrePaintCreate();
     cbtAttachEngineAuthListeners();
   } catch (_) { cbtStartupFailure("Startup failed. Reconnect and retry."); }
 }
