@@ -1,34 +1,77 @@
+
 /* =========================================================
-   UNIFIED AI ENGINE v4.0 (js/ai-engine.js) — Hydrogen Turbo Free-Tier Stack
-   - Live Verified Priority Stack (Dec 2026):
-     Tier-1 / Judge: gemini-4-hydrogen (ALWAYS #1) -> gemini-3.8-flash -> gemini-3.6-flash
-     Backup Lite:    gemini-3.5-flash-lite -> gemini-3.1-flash-lite
-     Legacy Search:  gemini-2.5-flash-lite (only if supported by key)
+   UNIFIED AI ENGINE v4.3 (js/ai-engine.js) — 100% Full Tier-1 Only
+   - Strict Quality-Only Priority Stack (Zero Lite Models!):
+     Tier-1 / Judge: gemini-4-hydrogen (#1) -> gemini-3.8-flash (#2) -> gemini-3.6-flash (#3) -> gemini-3-flash-preview (#4)
+     Legacy Search:  gemini-2.5-flash-lite (ONLY if explicitly requested for live web search & supported by key)
+   - REMOVED gemini-3.5-flash-lite & gemini-3.1-flash-lite completely from Gen, Short-Lines & Audit
+   - MODEL-LEVEL Circuit Breaker: On HTTP 503 / 500 / Stall Timeout, skips ALL keys
+     of that overloaded model for 3 minutes (saves 120s-200s of dead waiting!)
+   - Dual Watchdog Timers: 22s First-Byte Guard on 4-Hydrogen/3.8-Flash + 45s First-JSON Guard
+   - Gemini 3 & 4 Clean Config: Omits temperature on Gemini 3/4 (prevents thinking loops)
+   - Auto Client-Side PDF.js Page Splitter (converts up to 12 PDF pages to light JPEGs)
    - Fixed Multi-Key Collision Bug (true worker-to-key pinning for 3+ keys)
-   - Live SSE Streaming + Thinking Heartbeat (eliminates mobile idle drops!)
-   - Fast Smart Timeouts & Session Model Discovery Cache (0ms warm boot)
-   - Zero Key-Killer Bug on Free-Tier 429 / 400 / 403
-   - Safe PDF Upload Cap (Max 1 PDF <= 25 MB) + Tuned Image Compression
-   - Anti-Guess Randomizer with Explanation Option-Letter Guard
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
-const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v4";
+const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v43";
+const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v43";
 
-// Live model discovery cache & per-(model::keyIdx) health maps
+// Live model discovery cache & health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-let aiLiveModelsByKey = {};      // key -> Set(modelNames)
-let aiKeyModelSupport = {};      // model -> Set(keyIdx)
+let aiLiveModelsByKey = {};       // key -> Set(modelNames)
+let aiKeyModelSupport = {};       // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
 let aiGlobalKeyCursor = 0;
-let aiModelCooldown = {};        // backward-compat map
-let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
-let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
-let aiThinkLevelModels = {};     // dynamic override map
-let aiNoThinkCfgModels = {};     // model -> true if thinkingConfig rejected completely
-let aiNoIncludeThoughts = {};    // model -> true if includeThoughts rejected
-let aiNoSchemaModels = {};       // model -> true if responseSchema rejected
-let aiNoSearchModels = {};       // `${model}::${keyIdx}` -> true if google_search rejected
+let aiModelCooldown = {};         // model -> timestamp ms (MODEL-LEVEL 503/stall circuit breaker!)
+let aiModelKeyCooldown = {};      // `${model}::${keyIdx}` -> timestamp ms (per-key 429 minute limit)
+let aiModelKeyDailyDead = {};     // `${model}::${keyIdx}` -> true (per-key daily dead)
+let aiThinkLevelModels = {};      // dynamic override map
+let aiNoThinkCfgModels = {};      // model -> true if thinkingConfig rejected completely
+let aiNoIncludeThoughts = {};     // model -> true if includeThoughts rejected
+let aiNoSchemaModels = {};        // model -> true if responseSchema rejected
+let aiNoSearchModels = {};        // `${model}::${keyIdx}` -> true if google_search rejected
+let aiPdfJsLoadPromise = null;
+
+function cbtLoadModelCircuitBreaker() {
+  try {
+    const raw = sessionStorage.getItem(CBT_AI_MODEL_CB_SESS_KEY);
+    if (!raw) return;
+    const obj = JSON.parse(raw);
+    const now = Date.now();
+    if (obj && typeof obj === "object") {
+      Object.entries(obj).forEach(([m, ts]) => {
+        if (Number(ts) > now) aiModelCooldown[m] = Number(ts);
+      });
+    }
+  } catch (_) {}
+}
+
+function cbtSaveModelCircuitBreaker() {
+  try {
+    const now = Date.now();
+    const active = {};
+    Object.entries(aiModelCooldown || {}).forEach(([m, ts]) => {
+      if (Number(ts) > now) active[m] = Number(ts);
+    });
+    sessionStorage.setItem(CBT_AI_MODEL_CB_SESS_KEY, JSON.stringify(active));
+  } catch (_) {}
+}
+
+function cbtTripModelCircuitBreaker(model, durationMs = 180000) {
+  if (!model) return;
+  aiModelCooldown[model] = Date.now() + durationMs;
+  cbtSaveModelCircuitBreaker();
+}
+
+function cbtClearAiHealthCache() {
+  aiModelCooldown = {};
+  aiModelKeyCooldown = {};
+  aiModelKeyDailyDead = {};
+  try { sessionStorage.removeItem(CBT_AI_MODEL_CB_SESS_KEY); } catch (_) {}
+}
+
+cbtLoadModelCircuitBreaker();
 
 /* =========================================================
    1. STRICT JSON SCHEMAS (OPENAPI / GEMINI STRUCTURED OUTPUT)
@@ -60,7 +103,7 @@ const CBT_AI_SCHEMAS = {
     }
   },
 
-  // Pass 1: Reason-First True Blind Audit (analysis MUST come before status & correct)
+  // Pass 1: Reason-First Audit (analysis MUST come before status & correct)
   pass1Audit: {
     type: "ARRAY",
     items: {
@@ -114,92 +157,41 @@ const CBT_AI_SCHEMAS = {
 };
 
 /* =========================================================
-   2. LIVE MULTI-KEY MODEL DISCOVERY (WITH 30-MIN SESSION CACHE)
+   2. LIVE MULTI-KEY MODEL DISCOVERY (FULL TIER-1 ONLY • NO LITE)
 ========================================================= */
 function cbtIsPaidOnlyGeminiModel(name) {
-  return /(4-neon|4-carbon|3\.1-pro|3-pro|pro-preview)/i.test(String(name || ""));
-}
-
-function cbtHashKeySig(keys) {
-  let h = 2166136261;
-  const s = (keys || []).join("|");
-  for (let i = 0; i < s.length; i++) {
-    h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-  }
-  return `free_v4_${(h >>> 0).toString(36)}_${(keys || []).length}`;
-}
-
-function cbtReadModelsSessionCache(cacheSig) {
-  try {
-    const raw = sessionStorage.getItem(CBT_AI_MODELS_SESS_KEY);
-    if (!raw) return null;
-    const obj = JSON.parse(raw);
-    if (!obj || obj.key !== cacheSig) return null;
-    if (Date.now() - (obj.savedAt || 0) > 30 * 60 * 1000) return null;
-    if (!Array.isArray(obj.tier1) || !obj.tier1.length) return null;
-    return obj;
-  } catch (_) {
-    return null;
-  }
-}
-
-function cbtWriteModelsSessionCache(cacheObj) {
-  try {
-    sessionStorage.setItem(
-      CBT_AI_MODELS_SESS_KEY,
-      JSON.stringify({
-        key: cacheObj.key,
-        tier1: cacheObj.tier1,
-        judge: cacheObj.judge,
-        tier2: cacheObj.tier2,
-        searchFree: cacheObj.searchFree,
-        savedAt: Date.now()
-      })
-    );
-  } catch (_) {}
+  return /(4-neon|4-carbon|4-argon|3\.1-pro|3-pro|pro-preview)/i.test(String(name || ""));
 }
 
 async function cbtFetchModelsForSingleKey(apiKey) {
   if (!apiKey) return [];
   if (aiLiveModelsByKey[apiKey]) return Array.from(aiLiveModelsByKey[apiKey]);
 
-  const ctrl = new AbortController();
-  const tid = setTimeout(() => ctrl.abort(), 9000);
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
-      { signal: ctrl.signal }
-    );
-    clearTimeout(tid);
-    if (!res.ok) return [];
-    const data = await res.json();
-    const rawModels = Array.isArray(data.models) ? data.models : [];
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  const rawModels = Array.isArray(data.models) ? data.models : [];
 
-    const usable = rawModels
-      .filter((m) => {
-        const name = (m.name || "").replace(/^models\//, "");
-        const methods = m.supportedGenerationMethods || [];
-        if (!methods.includes("generateContent")) return false;
-        if (!name.startsWith("gemini-")) return false;
-        if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano|transcribe|omni|decision|argon|lyria|genie)/i.test(name)) {
-          return false;
-        }
-        // Exclude deprecated/legacy models & auto-routing aliases (3.7->3.8, 3.5->3.6) so quota isn't double-hit
-        if (/^gemini-(1\.|2\.0|2\.5-pro)/i.test(name)) return false;
-        if (/^gemini-2\.5-flash(?!-lite)/i.test(name)) return false;
-        if (/^gemini-3\.7-flash$/i.test(name)) return false;
-        if (/^gemini-3\.5-flash$/i.test(name)) return false;
-        return name.includes("hydrogen") || name.includes("flash");
-      })
-      .map((m) => (m.name || "").replace(/^models\//, ""));
+  const usable = rawModels
+    .filter((m) => {
+      const name = (m.name || "").replace(/^models\//, "");
+      const methods = m.supportedGenerationMethods || [];
+      if (!methods.includes("generateContent")) return false;
+      if (!name.startsWith("gemini-")) return false;
+      if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano|transcribe|omni|decision|argon|lyria|genie)/i.test(name)) {
+        return false;
+      }
+      if (/^gemini-(1\.|2\.0|2\.5-pro)/i.test(name)) return false;
+      if (/^gemini-2\.5-flash(?!-lite)/i.test(name)) return false;
+      // Exclude 3.5-flash-lite & 3.1-flash-lite completely (keep 2.5-flash-lite only for optional searchFree)
+      if (name.includes("lite") && name !== "gemini-2.5-flash-lite") return false;
+      return name.includes("hydrogen") || name.includes("flash");
+    })
+    .map((m) => (m.name || "").replace(/^models\//, ""));
 
-    const unique = Array.from(new Set(usable));
-    aiLiveModelsByKey[apiKey] = new Set(unique);
-    return unique;
-  } catch (_) {
-    clearTimeout(tid);
-    return [];
-  }
+  const unique = Array.from(new Set(usable));
+  aiLiveModelsByKey[apiKey] = new Set(unique);
+  return unique;
 }
 
 async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
@@ -209,7 +201,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const cacheSig = cbtHashKeySig(keys);
+  const cacheSig = `free_v43_nolit::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -219,30 +211,36 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
   if (
     !opts.force &&
     aiLiveModelsCache.key === cacheSig &&
-    (aiLiveModelsCache.tier1.length || aiLiveModelsCache.tier2.length)
+    aiLiveModelsCache.tier1.length
   ) {
     return aiLiveModelsCache;
   }
 
+  // Fast 30-min sessionStorage restore (saves ~1s discovery latency on reload)
   if (!opts.force && keys.length) {
-    const sessCached = cbtReadModelsSessionCache(cacheSig);
-    if (sessCached) {
-      aiLiveModelsCache = {
-        key: cacheSig,
-        tier1: sessCached.tier1,
-        judge: sessCached.judge,
-        tier2: sessCached.tier2,
-        searchFree: sessCached.searchFree || []
-      };
-      return aiLiveModelsCache;
-    }
+    try {
+      const rawSess = sessionStorage.getItem(CBT_AI_MODELS_SESS_KEY);
+      if (rawSess) {
+        const parsed = JSON.parse(rawSess);
+        if (parsed && parsed.key === cacheSig && Date.now() - (parsed.savedAt || 0) < 30 * 60 * 1000) {
+          aiLiveModelsCache = {
+            key: parsed.key,
+            tier1: parsed.tier1 || [],
+            judge: parsed.judge || [],
+            tier2: [],
+            searchFree: parsed.searchFree || []
+          };
+          return aiLiveModelsCache;
+        }
+      }
+    } catch (_) {}
   }
 
   const fallback = {
     key: cacheSig,
-    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    tier2: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"],
+    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"],
+    tier2: [],
     searchFree: []
   };
 
@@ -268,53 +266,46 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
 
     const allowedForTier = unique.filter((n) => !cbtIsPaidOnlyGeminiModel(n));
 
+    // STRICT FULL TIER-1 PRIORITY: 4-Hydrogen (#1) -> 3.8-Flash (#2) -> 3.6-Flash (#3) -> 3-Flash-Preview (#4)
     const tier1 = allowedForTier
       .filter((n) => !n.includes("lite"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
           if (x === "gemini-4-hydrogen") s += 300;
-          else if (x.includes("4-hydrogen")) s += 280;
-          else if (x === "gemini-3.8-flash") s += 230;
-          else if (x.includes("3.8-flash")) s += 215;
-          else if (x === "gemini-3.6-flash") s += 200;
-          else if (x.includes("3.6-flash")) s += 185;
-          else if (x.includes("3-flash")) s += 160;
-          else s += 110;
-          if (x.includes("preview") || x.includes("exp")) s -= 20;
+          else if (x.includes("4-hydrogen")) s += 290;
+          else if (x === "gemini-3.8-flash") s += 260;
+          else if (x.includes("3.8-flash")) s += 250;
+          else if (x === "gemini-3.6-flash") s += 230;
+          else if (x.includes("3.6-flash")) s += 220;
+          else if (x === "gemini-3-flash-preview") s += 190;
+          else if (x.includes("3-flash")) s += 180;
+          else s += 120;
+          if (x.includes("exp")) s -= 12;
           return s;
         };
         return rank(b) - rank(a);
       })
-      .slice(0, 4);
-
-    // Always ensure gemini-4-hydrogen stays #1 even if discovery omitted it transiently
-    if (tier1.length && !tier1.includes("gemini-4-hydrogen")) {
-      tier1.unshift("gemini-4-hydrogen");
-    }
+      .slice(0, 5);
 
     const judge = tier1.slice();
-
-    const tier2 = allowedForTier
-      .filter((n) => n.includes("lite") && !n.includes("2.5-flash-lite"))
-      .sort((a, b) => {
-        const rank = (x) =>
-          (x === "gemini-3.5-flash-lite" ? 170 : x.includes("3.5") ? 155 : x.includes("3.1") ? 130 : 100) -
-          (x.includes("preview") ? 10 : 0);
-        return rank(b) - rank(a);
-      })
-      .slice(0, 3);
-
     const searchFree = unique.filter((n) => n === "gemini-2.5-flash-lite");
 
     aiLiveModelsCache = {
       key: cacheSig,
       tier1: tier1.length ? tier1 : fallback.tier1,
       judge: judge.length ? judge : fallback.judge,
-      tier2: tier2.length ? tier2 : fallback.tier2,
+      tier2: [], // Zero Lite models!
       searchFree
     };
-    cbtWriteModelsSessionCache(aiLiveModelsCache);
+
+    try {
+      sessionStorage.setItem(
+        CBT_AI_MODELS_SESS_KEY,
+        JSON.stringify({ ...aiLiveModelsCache, savedAt: Date.now() })
+      );
+    } catch (_) {}
+
     return aiLiveModelsCache;
   } catch (_) {
     return fallback;
@@ -324,42 +315,6 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
 /* =========================================================
    3. ROBUST JSON UNWRAPPER & PARTIAL RECOVERY
 ========================================================= */
-function cbtRecoverPartialJsonObjects(str) {
-  if (typeof recoverPartialJsonObjects === "function") {
-    const rec = recoverPartialJsonObjects(str);
-    if (Array.isArray(rec) && rec.length) return rec;
-  }
-  const items = [];
-  let depth = 0;
-  let start = -1;
-  let inStr = false;
-  let escaped = false;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') { inStr = true; continue; }
-    if (ch === "{") {
-      if (depth === 0) start = i;
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0 && start !== -1) {
-        try {
-          const obj = JSON.parse(str.slice(start, i + 1));
-          if (obj && typeof obj === "object") items.push(obj);
-        } catch (_) {}
-        start = -1;
-      }
-    }
-  }
-  return items;
-}
-
 function cbtUnwrapJsonArray(rawText) {
   const cleaned = String(rawText || "").replace(/```json/gi, "").replace(/```/g, "").trim();
   if (!cleaned) return [];
@@ -400,19 +355,100 @@ function cbtUnwrapJsonArray(rawText) {
     } catch (__) {}
   }
 
-  const sliceForRecovery = s !== -1 ? cleaned.slice(s) : cleaned;
-  const rec = cbtRecoverPartialJsonObjects(sliceForRecovery);
-  return Array.isArray(rec) && rec.length ? rec : [];
+  if (typeof recoverPartialJsonObjects === "function") {
+    const rec = recoverPartialJsonObjects(cleaned);
+    if (Array.isArray(rec) && rec.length) return rec;
+  }
+  return [];
 }
 
 /* =========================================================
-   4. SAFE PDF (MAX 1 PDF <= 25 MB) + TUNED IMAGE PREPARER
+   4. SMART PDF.JS PAGE SPLITTER (UP TO 12 PAGES) + IMAGE PREPARER
 ========================================================= */
+function cbtEnsurePdfJsLoaded() {
+  const existing = window.pdfjsLib || window["pdfjs-dist/build/pdf"];
+  if (existing) {
+    if (existing.GlobalWorkerOptions && !existing.GlobalWorkerOptions.workerSrc) {
+      existing.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
+    return Promise.resolve(existing);
+  }
+  if (aiPdfJsLoadPromise) return aiPdfJsLoadPromise;
+
+  aiPdfJsLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    script.async = true;
+    script.onload = () => {
+      const lib = window.pdfjsLib || window["pdfjs-dist/build/pdf"];
+      if (!lib) {
+        aiPdfJsLoadPromise = null;
+        reject(new Error("PDF engine load nahi ho paya."));
+        return;
+      }
+      if (lib.GlobalWorkerOptions) {
+        lib.GlobalWorkerOptions.workerSrc =
+          "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      }
+      resolve(lib);
+    };
+    script.onerror = () => {
+      aiPdfJsLoadPromise = null;
+      reject(new Error("PDF engine load error — internet check karo."));
+    };
+    document.head.appendChild(script);
+  });
+  return aiPdfJsLoadPromise;
+}
+
+async function cbtRenderPdfToPageJpegs(file, opts = {}) {
+  const maxPages = Math.max(1, Math.min(12, Number(opts.maxPdfPages) || 12));
+  const maxDim = Number(opts.maxDim) || 1050;
+  const quality = Number(opts.quality) || 0.74;
+  const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
+
+  const pdfjs = await cbtEnsurePdfJsLoaded();
+  const arrayBuf = await file.arrayBuffer();
+  const pdfDoc = await pdfjs.getDocument({ data: arrayBuf }).promise;
+  const totalPages = pdfDoc.numPages || 1;
+  const renderCount = Math.min(totalPages, maxPages);
+
+  if (totalPages > maxPages && typeof showToast === "function") {
+    showToast(`PDF me ${totalPages} pages hain — fast speed ke liye pehle ${maxPages} pages process ho rahe hain.`, "warn");
+  }
+
+  const parts = [];
+  for (let p = 1; p <= renderCount; p++) {
+    if (onProgress) onProgress(`📄 PDF Page ${p}/${renderCount} taiyaar ho raha hai...`);
+    const page = await pdfDoc.getPage(p);
+    const vp0 = page.getViewport({ scale: 1 });
+    const baseMax = Math.max(vp0.width || 1, vp0.height || 1);
+    const scale = Math.min(1.85, maxDim / baseMax);
+    const vp = page.getViewport({ scale });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext("2d");
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    parts.push({ mimeType: "image/jpeg", data: dataUrl.split(",")[1], pageNum: p });
+
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
+  try { await pdfDoc.destroy(); } catch (_) {}
+  return parts;
+}
+
 function readPdfAsBase64ForAi(file) {
   return new Promise((resolve, reject) => {
-    const maxRawBytes = 25 * 1024 * 1024;
+    const maxRawBytes = 14 * 1024 * 1024;
     if (file.size > maxRawBytes) {
-      reject(new Error(`PDF "${file.name}" exceeds 25 MB. Please select a smaller PDF (<= 25 MB).`));
+      reject(new Error(`PDF "${file.name}" > 14 MB hai aur PDF splitter load nahi ho paya. Chhoti PDF ya photo chuno.`));
       return;
     }
     const reader = new FileReader();
@@ -431,28 +467,47 @@ async function prepareMediaPartsForAi(files, opts = {}) {
   const pdfFiles = list.filter((f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || "")));
 
   if (pdfFiles.length > 1) {
-    throw new Error("Select only 1 PDF at a time (multiple PDFs exceed upload memory limits on mobile).");
+    throw new Error("Ek baar me sirf 1 PDF select karo (multiple PDFs mobile memory bhar dete hain).");
   }
 
-  const totalRawBytes = list.reduce((sum, f) => sum + ((f && f.size) || 0), 0);
-  if (pdfFiles.length === 1 && totalRawBytes > 28 * 1024 * 1024) {
-    throw new Error("Total selected files exceed 28 MB. Please select a smaller PDF or fewer pages.");
+  if (pdfFiles.length === 1 && pdfFiles[0].size > 30 * 1024 * 1024) {
+    throw new Error(`PDF "${pdfFiles[0].name}" 30 MB se badi hai. 30 MB se chhoti PDF select karo.`);
   }
 
-  const maxDim = Number(opts.maxDim) || 1080;
-  const quality = Number(opts.quality) || 0.75;
+  const maxDim = Number(opts.maxDim) || 1050;
+  const quality = Number(opts.quality) || 0.74;
+  const outParts = [];
 
-  return Promise.all(
-    list.map((f) => {
-      const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
-      if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, maxDim, quality);
-    })
-  );
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    if (!f) continue;
+    const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
+    if (isPdf) {
+      try {
+        const renderedPages = await cbtRenderPdfToPageJpegs(f, {
+          maxDim,
+          quality,
+          maxPdfPages: opts.maxPdfPages || 12,
+          onProgress: opts.onProgress
+        });
+        outParts.push(...renderedPages);
+      } catch (pdfErr) {
+        if (f.size <= 12 * 1024 * 1024) {
+          outParts.push(await readPdfAsBase64ForAi(f));
+        } else {
+          throw pdfErr;
+        }
+      }
+    } else {
+      const imgPart = await compressImageForAi(f, maxDim, quality);
+      outParts.push({ ...imgPart, pageNum: outParts.length + 1 });
+    }
+  }
+  return outParts;
 }
 
 /* =========================================================
-   5. CORE UNIFIED GEMINI CALLER (HYDROGEN FIRST + STREAM HEARTBEAT)
+   5. CORE UNIFIED GEMINI CALLER (FULL TIER-1 ONLY + CIRCUIT BREAKER)
 ========================================================= */
 function cbtResolveThinkingLevel(thinkingLevel, thinkingBudget) {
   if (thinkingLevel) {
@@ -464,6 +519,14 @@ function cbtResolveThinkingLevel(thinkingLevel, thinkingBudget) {
   if (thinkingBudget <= 1024) return "LOW";
   if (thinkingBudget <= 2500) return "MEDIUM";
   return "HIGH";
+}
+
+function cbtGetThinkingForTier1Model(model, baseLevel) {
+  let lvl = baseLevel || "LOW";
+  if (lvl === "XHIGH" && !/^gemini-4-hydrogen/i.test(model)) {
+    lvl = "HIGH";
+  }
+  return lvl;
 }
 
 async function cbtCallGeminiUnified({
@@ -480,32 +543,27 @@ async function cbtCallGeminiUnified({
   thinkingBudget = 2048,
   temperature = 0.15,
   maxOutputTokens = 65536,
-  timeoutMs = 55000,
+  timeoutMs = 35000,
   keyStartOffset = -1,
   stream = true,
   onStreamProgress = null,
   onModelSwitch = null
 }) {
-  const { tier1, judge, tier2, searchFree } = await getLiveGeminiModels(apiKeys);
+  const { tier1, judge, searchFree } = await getLiveGeminiModels(apiKeys);
 
-  const isShortLineTask = Boolean(
-    preferLite && !useGoogleSearch && !useJudgeTier
-  );
-  const resolvedLevel = cbtResolveThinkingLevel(
-    thinkingLevel || (isShortLineTask ? "LOW" : ""),
-    thinkingBudget
-  );
+  const resolvedLevel = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
 
-  // STRICT QUALITY PRIORITY: gemini-4-hydrogen is ALWAYS tried #1 across all healthy keys
+  // 100% FULL TIER-1 ONLY: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash -> 3-Flash-Preview
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
   const mainOrdered = primaryPool.slice();
 
-  // FIXED MULTI-KEY PINNING: keyStartOffset === 0 now properly pins to Key 1 (no collision with Key 2!)
   const startOff =
     typeof keyStartOffset === "number" && keyStartOffset >= 0
       ? keyStartOffset % Math.max(1, apiKeys.length)
       : aiGlobalKeyCursor++ % Math.max(1, apiKeys.length);
   const keyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
+
+  const isModelTripped = (model) => Boolean(aiModelCooldown[model] && aiModelCooldown[model] > Date.now());
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
@@ -521,7 +579,7 @@ async function cbtCallGeminiUnified({
     const secs = Math.max(2, Math.round(totalSec));
     for (let left = secs; left > 0; left--) {
       if (typeof onModelSwitch === "function") {
-        onModelSwitch(nextModel || "gemini-4-hydrogen", `${reasonLabel} • ${left}s`);
+        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s`);
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
@@ -540,12 +598,13 @@ async function cbtCallGeminiUnified({
     const isGemini4 = /^gemini-4/i.test(model);
     const isGemini3 = /^gemini-3/i.test(model);
     const isGemini25 = /^gemini-2\.5/i.test(model);
+    const isCongestedProne = /^gemini-(4-hydrogen|3\.8-flash)/i.test(model);
 
     const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
     const genCfg = { maxOutputTokens: safeMaxOut };
 
-    // Gemini 4 rejects/ignores sampling params; keep clean for 4-Hydrogen
-    if (!isGemini4 && typeof temperature === "number") {
+    // Omit temperature on Gemini 3 & 4 (prevents thinking loops & degraded quality)
+    if (!isGemini4 && !isGemini3 && typeof temperature === "number") {
       genCfg.temperature = temperature;
     }
 
@@ -560,13 +619,9 @@ async function cbtCallGeminiUnified({
 
     if (useThinkCap && !aiNoThinkCfgModels[model]) {
       if (isGemini4 || isGemini3 || aiThinkLevelModels[model]) {
-        let lvl = resolvedLevel;
-        if (lvl === "XHIGH" && !/^gemini-4-hydrogen/i.test(model)) {
-          lvl = "HIGH";
-        }
+        const lvl = cbtGetThinkingForTier1Model(model, resolvedLevel);
         if (lvl) {
           genCfg.thinkingConfig = { thinkingLevel: lvl };
-          // HEARTBEAT TRICK: includeThoughts:true ONLY during SSE streaming keeps mobile networks alive!
           if (includeThoughtsOpt && !aiNoIncludeThoughts[model]) {
             genCfg.thinkingConfig.includeThoughts = useStreamNow;
           }
@@ -592,8 +647,11 @@ async function cbtCallGeminiUnified({
     }
 
     const controller = new AbortController();
-    // Fast header timeout: with SSE + thought heartbeat, headers arrive in 2-8s
-    const headerTimeout = useStreamNow ? Math.max(45000, Math.min(timeoutMs, 65000)) : Math.max(timeoutMs, 75000);
+    const hasPdf = mediaParts.some((p) => p && p.mimeType === "application/pdf");
+    const headerTimeout = useStreamNow
+      ? (hasPdf ? 38000 : isCongestedProne ? 22000 : 32000)
+      : Math.max(timeoutMs, 55000);
+
     const tId = setTimeout(() => controller.abort(), headerTimeout);
     try {
       const endpoint = useStreamNow ? "streamGenerateContent?alt=sse&" : "generateContent?";
@@ -618,6 +676,7 @@ async function cbtCallGeminiUnified({
     if (res._cbtStreamed && res.body && typeof res.body.getReader === "function") {
       const reader = res.body.getReader();
       const decoder = new TextDecoder("utf-8");
+      const isCongestedProne = /^gemini-(4-hydrogen|3\.8-flash)/i.test(model);
       let sseBuf = "";
       let nonThoughtOut = "";
       let allOut = "";
@@ -626,14 +685,23 @@ async function cbtCallGeminiUnified({
       const groundingSources = [];
       const webSearchQueries = [];
       let lastReportedCnt = 0;
+      let sawAnyChunk = false;
+      let sawOutputJson = false;
       let reportedThinking = false;
 
       const ctrl = res._cbtAbortCtrl;
       let idleTimer = null;
-      const hardTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 135000) : null;
+      const firstChunkTimer = ctrl
+        ? setTimeout(() => { if (!sawAnyChunk) { try { ctrl.abort(); } catch (_) {} } }, isCongestedProne ? 22000 : 32000)
+        : null;
+      const firstJsonTimer = ctrl
+        ? setTimeout(() => { if (!sawOutputJson) { try { ctrl.abort(); } catch (_) {} } }, useJudgeTier ? 55000 : 45000)
+        : null;
+      const hardTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 105000) : null;
+
       const bumpIdle = () => {
         if (idleTimer) clearTimeout(idleTimer);
-        if (ctrl) idleTimer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 38000);
+        if (ctrl) idleTimer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 26000);
       };
       bumpIdle();
 
@@ -659,9 +727,11 @@ async function cbtCallGeminiUnified({
         let sawThoughtChunk = false;
         parts.forEach((p) => {
           if (!p || !p.text) return;
+          sawAnyChunk = true;
           if (p.thought) {
             sawThoughtChunk = true;
           } else {
+            sawOutputJson = true;
             nonThoughtOut += p.text;
           }
           allOut += p.text;
@@ -702,11 +772,12 @@ async function cbtCallGeminiUnified({
           if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
         });
       } catch (streamErr) {
-        // Salvage any completed items already streamed before network drop
         const partialRaw = nonThoughtOut.trim();
         if (!partialRaw) throw streamErr;
       } finally {
         if (idleTimer) clearTimeout(idleTimer);
+        if (firstChunkTimer) clearTimeout(firstChunkTimer);
+        if (firstJsonTimer) clearTimeout(firstJsonTimer);
         if (hardTimer) clearTimeout(hardTimer);
       }
 
@@ -736,8 +807,11 @@ async function cbtCallGeminiUnified({
   const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false) => {
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
       const model = modelList[mIdx];
-      const isLite = model.includes("lite");
-      let modelTimeouts = 0;
+
+      if (!skipCooldownCheck && isModelTripped(model)) {
+        skippedByCooldown++;
+        continue;
+      }
 
       for (let pos = 0; pos < keyOrder.length; pos++) {
         const kIdx = keyOrder[pos];
@@ -755,7 +829,8 @@ async function cbtCallGeminiUnified({
         if (typeof onModelSwitch === "function") {
           const keyNote = apiKeys.length > 1 ? ` K${kIdx + 1}` : "";
           const searchNote = wantSearch ? " 🌐" : "";
-          onModelSwitch(model, `${isLite ? "Lite" : passTag}${searchNote}${keyNote}`);
+          const failNote = attemptLogs.length ? ` • ${attemptLogs[attemptLogs.length - 1].replace(/^gemini-/, "")}` : "";
+          onModelSwitch(model, `${passTag}${searchNote}${keyNote}${failNote}`);
         }
 
         try {
@@ -763,7 +838,6 @@ async function cbtCallGeminiUnified({
           let activeSchema = initialSchema;
           let res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, true);
 
-          // 1. Recover cleanly from HTTP 400 parameter incompatibilities
           if (!res.ok && res.status === 400) {
             const chkErr = await res.clone().json().catch(() => ({}));
             const chkMsg = (chkErr.error && chkErr.error.message) || "";
@@ -804,12 +878,11 @@ async function cbtCallGeminiUnified({
             }
           }
 
-          // 2. Never let Google Search 429/403 kill a healthy API key
           if (!res.ok && activeSearch && (res.status === 429 || res.status === 403)) {
             aiNoSearchModels[pk] = true;
             activeSearch = false;
             if (model === "gemini-2.5-flash-lite") {
-              attemptLogs.push(`${model} K${kIdx + 1}: Search N/A (${res.status})`);
+              attemptLogs.push(`${model}: Search N/A`);
               continue;
             }
             activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
@@ -823,8 +896,10 @@ async function cbtCallGeminiUnified({
             const items = cbtUnwrapJsonArray(rawOut);
 
             if (items.length > 0 || rawOut === "[]") {
-              if (!isLite && !useJudgeTier) aiLastGoodMainModel = model;
+              if (!useJudgeTier) aiLastGoodMainModel = model;
               delete aiModelKeyCooldown[pk];
+              delete aiModelCooldown[model];
+              cbtSaveModelCircuitBreaker();
               return {
                 items,
                 rawOut,
@@ -837,7 +912,7 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
+            attemptLogs.push(`${model}: Empty`);
             aiModelKeyCooldown[pk] = Date.now() + 12000;
             continue;
           }
@@ -847,15 +922,15 @@ async function cbtCallGeminiUnified({
 
           if (res.status === 400 && /api[\s_-]?key/i.test(rawMsg)) {
             aiModelKeyDailyDead[pk] = true;
-            attemptLogs.push(`${model} K${kIdx + 1}: Invalid Key`);
+            attemptLogs.push(`K${kIdx + 1}: Invalid Key`);
             continue;
           }
 
           if (res.status === 403) {
             aiModelKeyDailyDead[pk] = true;
             const label = /free tier|billing|paid|restricted|permission/i.test(rawMsg)
-              ? "Paid/Restricted"
-              : "403 Denied";
+              ? "Restricted"
+              : "403";
             attemptLogs.push(`${model} K${kIdx + 1}: ${label}`);
             continue;
           }
@@ -872,7 +947,7 @@ async function cbtCallGeminiUnified({
               const parsedWait = mWait ? Math.ceil(parseFloat(mWait[1])) : 16;
               const coolSec = Math.min(35, Math.max(8, parsedWait));
               aiModelKeyCooldown[pk] = Date.now() + coolSec * 1000;
-              attemptLogs.push(`${model} K${kIdx + 1}: 429 Min`);
+              attemptLogs.push(`${model} K${kIdx + 1}: 429 RPM`);
               if (parsedWait > 0 && (suggestedWaitSec === 0 || parsedWait < suggestedWaitSec)) {
                 suggestedWaitSec = parsedWait;
               }
@@ -880,31 +955,34 @@ async function cbtCallGeminiUnified({
             continue;
           }
 
-          const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 404) {
-            aiModelKeyCooldown[pk] = Date.now() + 60000;
+          if (res.status === 503 || res.status === 500 || res.status === 504) {
+            saw503 = true;
+            attemptLogs.push(`${model}: 503 Busy`);
+            cbtTripModelCircuitBreaker(model, 180000);
             break;
           }
-          if (res.status === 503 || res.status === 500 || res.status === 400) {
-            if (res.status === 503) saw503 = true;
-            aiModelKeyCooldown[pk] = Date.now() + 15000;
-            if (res.status === 400) break;
-            continue;
+
+          if (res.status === 404) {
+            attemptLogs.push(`${model}: 404`);
+            cbtTripModelCircuitBreaker(model, 300000);
+            break;
           }
+
+          const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 50)})` : "";
+          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
+          aiModelKeyCooldown[pk] = Date.now() + 15000;
+          break;
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            modelTimeouts++;
-            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 18000;
-            // Fast failover: max 1 retry on another key of same model, then switch immediately to next fast model!
-            if (modelTimeouts < 2 && pos + 1 < keyOrder.length) continue;
+            attemptLogs.push(`${model}: Slow/Stalled`);
+            cbtTripModelCircuitBreaker(model, 180000);
+            break;
           } else {
-            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
+            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
             if (pos + 1 < keyOrder.length) continue;
+            break;
           }
-          break;
         }
       }
     }
@@ -913,49 +991,37 @@ async function cbtCallGeminiUnified({
 
   let result = null;
 
-  // Optional Free Web Search (only when explicitly requested AND a key supports legacy free search)
   if (useGoogleSearch && searchFree.length) {
     result = await tryModelsPass(searchFree, "Free Web Search", false, true);
     if (result) return result;
   }
 
-  // Optional Lite-First (only when caller explicitly sets preferLite: true)
-  if (isShortLineTask && modelPref !== "strict" && tier2.length) {
-    result = await tryModelsPass(tier2, "Fast Lite", false, false);
-    if (result) return result;
-  }
-
-  // PRIMARY PASS: Always gemini-4-hydrogen #1 across all healthy keys, then 3.8-flash -> 3.6-flash
+  // Strictly Full Tier-1 Models ONLY (4-Hydrogen -> 3.8-Flash -> 3.6-Flash -> 3-Flash-Preview)
   result = await tryModelsPass(
     mainOrdered,
-    useJudgeTier ? "Judge AI" : "Hydrogen AI",
+    useJudgeTier ? "Judge AI" : "Tier-1 AI",
     false,
     false
   );
   if (result) return result;
 
-  // COOL-DOWN RETRY on Tier-1 (only if minute-429 / 503 / cooldown skipped keys)
   if (sawMinute429 || saw503 || skippedByCooldown > 0) {
-    const waitSec = sawMinute429 ? Math.min(14, Math.max(4, (suggestedWaitSec || 6) + 1)) : 3;
-    await waitWithCountdown(waitSec, sawMinute429 ? "⏳ RPM cool-down" : "⏳ Quick retry", mainOrdered[0]);
-    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Hydrogen Retry", true, false);
+    const waitSec = sawMinute429 ? Math.min(12, Math.max(4, (suggestedWaitSec || 5) + 1)) : 3;
+    await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Limit cool-down" : "⏳ Quick retry", mainOrdered[0]);
+    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false);
     if (result) return result;
   }
 
-  // LAST-RESORT BACKUP LITE (keeps app 100% working even if all 3 keys exhausted daily Hydrogen/Flash quota)
-  if ((modelPref !== "strict" || useGoogleSearch) && tier2.length) {
-    result = await tryModelsPass(tier2, "Backup Lite", true, false);
-    if (result) return result;
-  }
-
-  const diag = attemptLogs.length ? ` [${attemptLogs.slice(-3).join(" | ")}]` : "";
+  const diag = attemptLogs.length ? ` [${attemptLogs.slice(-4).join(" | ")}]` : "";
   const errObj = new Error(
-    sawTimeout
+    saw503
+      ? `Google Free Servers overloaded (503)${diag}. 30s baad retry karo ya Pro App use karo.`
+      : sawTimeout
       ? `Request timed out${diag}`
       : sawMaxTokens
       ? `Output truncated at MAX_TOKENS${diag}`
       : saw429
-      ? `Free API limit reached${diag}. 15–20s me retry karo ya Pro App Plan B use karo.`
+      ? `Free API rate limit reached${diag}. 15–20s me retry karo.`
       : `AI did not respond${diag}`
   );
   errObj.isRetryableSplit = Boolean(sawTimeout || sawMaxTokens);
@@ -991,7 +1057,7 @@ async function cbtRunParallelBatches({
   shouldAbort = () => false,
   processBatch,
   bisectBatchFn = null,
-  paceMs = 1200
+  paceMs = 1000
 }) {
   const queue = batches.map((b, i) => ({ items: b, batchIdx: i, depth: 0 }));
   const workerCount = Math.max(1, Math.min(concurrency, queue.length, 4));
@@ -1005,7 +1071,6 @@ async function cbtRunParallelBatches({
       const job = queue.shift();
       if (!job) break;
       try {
-        // Zero wait on each worker's FIRST job (all 3 keys fire simultaneously at t=0!)
         if (workerDoneCount > 0 && paceMs > 0) {
           await new Promise((r) => setTimeout(r, paceMs));
         }
@@ -1014,7 +1079,7 @@ async function cbtRunParallelBatches({
         completedJobs++;
       } catch (err) {
         const errMsg = String((err && err.message) || "");
-        const isRateLimit = /429|limit|quota/i.test(errMsg);
+        const isRateLimit = /429|limit|quota|503/i.test(errMsg);
         if (!isRateLimit && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
           const mid = Math.ceil(job.items.length / 2);
           queue.unshift(
@@ -1073,7 +1138,7 @@ function cbtBuildProPromptHeader(lang, mode, totalQs, partLabel = "") {
     return `You are a senior Indian competitive exam teacher (SSC CGL, CHSL, RRB NTPC, Group D, BPSC).
 ${langRule}
 
-TASK: Write crisp, 100% verified 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 35–48 words total: direct answer proof + 1–2 high-yield related static exam facts) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
+TASK: Write crisp, 100% verified 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 32–45 words total: direct answer proof + 1–2 high-yield related static exam facts) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
 RULES:
 1. Do NOT change the SavedAns — explain clearly WHY the SavedAns is right.
 2. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Always use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →).
@@ -1087,7 +1152,7 @@ QUESTIONS:`;
 
   const includeOkRule =
     mode === "audit_and_exp"
-      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 35–48 words total).`
+      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 32–45 words total).`
       : `3. SKIP CORRECT QUESTIONS: Do NOT include questions where SavedAns is already 100% correct. If ALL questions are correct, return [].`;
 
   return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
@@ -1118,12 +1183,7 @@ function cbtBuildUnlimitedProPrompts(lang, mode, chapterBlocks, maxCharsPerChunk
   chapterBlocks.forEach((blk, cIdx) => {
     blk.questions.forEach((q, qIdx) => {
       const textBlock = cbtFormatQuestionBlockForProPrompt(cIdx, qIdx, q, true);
-      flatEntries.push({
-        cIdx,
-        qIdx,
-        chapterTitle: blk.title,
-        textBlock
-      });
+      flatEntries.push({ cIdx, qIdx, chapterTitle: blk.title, textBlock });
     });
   });
 
@@ -1167,12 +1227,7 @@ function cbtBuildUnlimitedProPrompts(lang, mode, chapterBlocks, maxCharsPerChunk
     };
   });
 
-  return {
-    totalQs,
-    totalChars: fullText.length,
-    fullText,
-    parts: partList
-  };
+  return { totalQs, totalChars: fullText.length, fullText, parts: partList };
 }
 
 function cbtBuildProPass2ReverifyPrompt(lang, flaggedItems) {
@@ -1273,7 +1328,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     thinkingBudget: tBudget,
     temperature: 0.4,
     maxOutputTokens: 65536,
-    timeoutMs: (opts && opts.timeoutMs) || 55000,
+    timeoutMs: (opts && opts.timeoutMs) || 35000,
     keyStartOffset,
     stream: opts && opts.stream === false ? false : true,
     onStreamProgress: (opts && opts.onStreamProgress) || null,
@@ -1322,14 +1377,14 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     userPrompt,
     modelPref: modelPref || "smart",
     useJudgeTier: Boolean(opts.useJudgeTier),
-    preferLite: Boolean(opts.preferLite),
+    preferLite: false,
     useGoogleSearch: Boolean(opts.useGoogleSearch),
     responseSchema: opts.responseSchema || null,
     thinkingLevel: opts.thinkingLevel || "",
     thinkingBudget: typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : 4096,
     temperature: typeof opts.temperature === "number" ? opts.temperature : 0.1,
     maxOutputTokens: opts.maxOutputTokens || 65536,
-    timeoutMs: opts.timeoutMs || 55000,
+    timeoutMs: opts.timeoutMs || 35000,
     keyStartOffset,
     stream: opts.stream === false ? false : true,
     onStreamProgress: opts.onStreamProgress || null,
