@@ -178,6 +178,21 @@
       </button>
     </nav>
   </section>
+  <script>
+    try {
+      if (localStorage.getItem("cbt_has_session") === "1") {
+        var s = document.getElementById("app-screen");
+        if (s) s.classList.add("active");
+        var b = localStorage.getItem("cbt_last_user_badge");
+        var ub = document.getElementById("user-badge");
+        if (b && ub) ub.textContent = b;
+        if (localStorage.getItem("cbt_last_user_admin") === "1") {
+          var fm = document.getElementById("btn-manage-users");
+          if (fm) fm.classList.remove("hidden");
+        }
+      }
+    } catch (_) {}
+  </script>
 
   <!-- QUESTION PALETTE BOTTOM SHEET DRAWER -->
   <div id="palette-overlay" role="dialog" aria-label="Question palette" aria-modal="true" tabindex="-1" class="drawer-overlay hidden" onclick="if(event.target===this) closePaletteDrawer()">

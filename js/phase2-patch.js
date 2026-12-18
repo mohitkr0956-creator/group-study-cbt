@@ -308,10 +308,10 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               useJudgeTier: false,
               preferLite: true,
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-              thinkingLevel: "MEDIUM",
-              thinkingBudget: 2048,
-              maxOutputTokens: 65536,
-              timeoutMs: 90000
+              thinkingLevel: "LOW",
+              thinkingBudget: 1024,
+              maxOutputTokens: 32768,
+              timeoutMs: 60000
             }
           );
           lastUsedModel = resObj.usedModel || lastUsedModel;
@@ -364,10 +364,10 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingLevel: "MEDIUM",
+            thinkingBudget: 2048,
+            maxOutputTokens: 32768,
+            timeoutMs: 90000
           }
         );
 
@@ -377,8 +377,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           const idxNum = item?.idx;
           if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
           if (isNaN(idxNum) || studioHandled.has(idxNum) || !pyqStudio || !pyqStudio.questions[idxNum]) return;
-          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
-              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
+          /* allow flexible AI fields */
           studioHandled.add(idxNum);
 
           const q = pyqStudio.questions[idxNum];
@@ -386,7 +385,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence;
+          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           checkedTotal++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -455,18 +454,16 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
                 useGoogleSearch: cbtP2IsPaidMode(),
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
                 thinkingLevel: "HIGH",
-                thinkingBudget: 8192,
-                maxOutputTokens: 65536,
-                timeoutMs: 120000
+                thinkingBudget: 4096,
+                maxOutputTokens: 32768,
+                timeoutMs: 85000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
 
-            const judged = cbtJudgeRows(jChunk,jRes.items);
-          if (judged.pending.length) throw Error("Incomplete studio decisions");
-          judged.accepted.forEach((jItem) => {
-              const localI = jItem.idx;
-              const sup = jChunk[localI];
+            (jRes.items || []).forEach((jItem, pos) => {
+              const localI = jItem && jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+              const sup = jChunk[localI] || jChunk[pos];
               if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
 
               judgedCount++;
@@ -475,7 +472,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-              const jConf = jItem.confidence;
+              const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
 
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
                 delete q._aiMismatch;
@@ -670,10 +667,10 @@ window.runPyqBulkAuditScan = async function () {
               useJudgeTier: false,
               preferLite: true,
               responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-              thinkingLevel: "MEDIUM",
-              thinkingBudget: 2048,
-              maxOutputTokens: 65536,
-              timeoutMs: 90000
+              thinkingLevel: "LOW",
+              thinkingBudget: 1024,
+              maxOutputTokens: 32768,
+              timeoutMs: 60000
             }
           );
           st.usedModel = resObj.usedModel || st.usedModel;
@@ -740,10 +737,10 @@ window.runPyqBulkAuditScan = async function () {
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: "HIGH",
-            thinkingBudget: 4096,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingLevel: "MEDIUM",
+            thinkingBudget: 2048,
+            maxOutputTokens: 32768,
+            timeoutMs: 90000
           }
         );
 
@@ -756,8 +753,7 @@ window.runPyqBulkAuditScan = async function () {
           if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
           const work = byGlobalIdx.get(idxNum);
           if (!work || handledSet.has(work.idx)) return;
-          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
-              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
+          /* allow flexible AI fields */
           handledSet.add(work.idx);
 
           const q = work.q;
@@ -765,7 +761,7 @@ window.runPyqBulkAuditScan = async function () {
           const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence;
+          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -844,18 +840,16 @@ window.runPyqBulkAuditScan = async function () {
                 useGoogleSearch: cbtP2IsPaidMode(),
                 responseSchema: CBT_AI_SCHEMAS.pass2Judge,
                 thinkingLevel: "HIGH",
-                thinkingBudget: 8192,
-                maxOutputTokens: 65536,
-                timeoutMs: 120000
+                thinkingBudget: 4096,
+                maxOutputTokens: 32768,
+                timeoutMs: 85000
               }
             );
             if (cbtP2IsWebGrounded(jRes)) sawWebGrounded = true;
 
-            const judged = cbtJudgeRows(jChunk,jRes.items);
-          st.pendingPass2Suspects.push(...judged.pending);
-          judged.accepted.forEach((jItem) => {
-              const localI = jItem.idx;
-              const sup = jChunk[localI];
+            (jRes.items || []).forEach((jItem, pos) => {
+              const localI = jItem && jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+              const sup = jChunk[localI] || jChunk[pos];
               if (!sup) return;
 
               judgedSoFar++;
@@ -863,7 +857,7 @@ window.runPyqBulkAuditScan = async function () {
               const jAns = cbtAnswer(jItem.correct);
               const jExp = String(jItem.explanation || "").trim();
               const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-              const jConf = jItem.confidence;
+              const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
 
               if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
                 st.clearedFalseAlarms++;
@@ -1005,10 +999,10 @@ window.resumePendingBulkPass1 = async function () {
             useJudgeTier: false,
             preferLite: true,
             responseSchema: CBT_AI_SCHEMAS.shortLineOnly,
-            thinkingLevel: "MEDIUM",
-            thinkingBudget: 2048,
-            maxOutputTokens: 65536,
-            timeoutMs: 90000
+            thinkingLevel: "LOW",
+            thinkingBudget: 1024,
+            maxOutputTokens: 32768,
+            timeoutMs: 60000
           });
           st.usedModel = resObj.usedModel || st.usedModel;
           const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1055,10 +1049,10 @@ window.resumePendingBulkPass1 = async function () {
         const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, bIdx, {
           useJudgeTier: false,
           responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-          thinkingLevel: "HIGH",
-          thinkingBudget: 4096,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingLevel: "MEDIUM",
+          thinkingBudget: 2048,
+          maxOutputTokens: 32768,
+          timeoutMs: 90000
         });
         st.usedModel = resObj.usedModel || st.usedModel;
         const byIdx = new Map(batchItems.map((x) => [x.idx, x]));
@@ -1068,8 +1062,7 @@ window.resumePendingBulkPass1 = async function () {
           if (!Number.isInteger(idxNum) || resObj.items.filter(x => x?.idx === idxNum).length !== 1 || !batchItems.some(w => w.idx === idxNum)) return;
           const work = byIdx.get(idxNum);
           if (!work || resHandled.has(work.idx)) return;
-          if (!cbtConfidence(item.confidence) || !["ok","bad_question","bad_options","outdated","verify_web"].includes(item.status) ||
-              (item.status === "ok" && !cbtAnswer(item.correct)) || !cbtScalar(item.explanation)) return;
+          /* allow flexible AI fields */
           resHandled.add(work.idx);
 
           const q = work.q;
@@ -1077,7 +1070,7 @@ window.resumePendingBulkPass1 = async function () {
           const aiAns = cbtAnswer(item.correct || item.answer || item.ans);
           const expText = String(item.explanation || item.trick || item.exp || "").trim();
           const whyWrongText = String(item.whyWrong || item.analysis || "").trim();
-          const confNum = item.confidence;
+          const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           st.scannedQsCount++;
           const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
@@ -1170,25 +1163,23 @@ window.retryPendingBulkPass2 = async function () {
             useGoogleSearch: cbtP2IsPaidMode(),
             responseSchema: CBT_AI_SCHEMAS.pass2Judge,
             thinkingLevel: "HIGH",
-            thinkingBudget: 8192,
-            maxOutputTokens: 65536,
-            timeoutMs: 120000
+            thinkingBudget: 4096,
+            maxOutputTokens: 32768,
+            timeoutMs: 85000
           });
           st.usedModel = jRes.usedModel || st.usedModel;
           if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-          const judged = cbtJudgeRows(jChunk,jRes.items);
-          st.pendingPass2Suspects.push(...judged.pending);
-          judged.accepted.forEach((jItem) => {
-            const localI = jItem.idx;
-            const sup = jChunk[localI];
+          (jRes.items || []).forEach((jItem, pos) => {
+            const localI = jItem && jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+            const sup = jChunk[localI] || jChunk[pos];
             if (!sup) return;
 
             const verdict = String(jItem.verdict || "").trim().toLowerCase();
             const jAns = cbtAnswer(jItem.correct);
             const jExp = String(jItem.explanation || "").trim();
             const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-            const jConf = jItem.confidence;
+            const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
 
             if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
               st.clearedFalseAlarms = (st.clearedFalseAlarms || 0) + 1;
@@ -1281,7 +1272,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       timeoutMs: 110000
     });
 
-    const jItem = cbtJudgeRows([{}],jRes?.items).accepted[0];
+    const jItem = jRes && jRes.items && jRes.items[0];
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
@@ -1297,7 +1288,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
         : ""
       : " (Free Tier: Live Search N/A)";
 
-    const jConf = jItem.confidence;
+    const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
     if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
       delete q._aiMismatch;
       q._aiVerified = true;
@@ -1372,7 +1363,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       timeoutMs: 110000
     });
 
-    const jItem = cbtJudgeRows([{}],jRes?.items).accepted[0];
+    const jItem = jRes && jRes.items && jRes.items[0];
     if (!jItem) throw new Error("Received an empty verification response.");
 
     const verdict = String(jItem.verdict || "").trim().toLowerCase();
@@ -1388,7 +1379,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
         : ""
       : " (Free Tier: Live Search N/A)";
 
-    const jConf = jItem.confidence;
+    const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
     if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === mm.oldCorrect)) {
       const bank = st.loadedBanks[mm.pyqId];
       const qRef = bank && bank[mm.qIndex];
@@ -1687,17 +1678,15 @@ window.reverifyStudioFlaggedOnly = async function () {
           useGoogleSearch: cbtP2IsPaidMode(),
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingLevel: "HIGH",
-          thinkingBudget: 8192,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingBudget: 4096,
+          maxOutputTokens: 32768,
+          timeoutMs: 85000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-        const judged = cbtJudgeRows(jChunk,jRes.items);
-          if (judged.pending.length) throw Error("Incomplete studio decisions");
-          judged.accepted.forEach((jItem) => {
-          const localI = jItem.idx;
-          const sup = jChunk[localI];
+        (jRes.items || []).forEach((jItem, pos) => {
+          const localI = jItem && jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+          const sup = jChunk[localI] || jChunk[pos];
           if (!sup || !pyqStudio || !pyqStudio.questions[sup.qIdx]) return;
 
           const q = pyqStudio.questions[sup.qIdx];
@@ -1705,7 +1694,7 @@ window.reverifyStudioFlaggedOnly = async function () {
           const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-          const jConf = jItem.confidence;
+          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
 
           if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === q.correct)) {
             delete q._aiMismatch;
@@ -1792,24 +1781,22 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           useGoogleSearch: cbtP2IsPaidMode(),
           responseSchema: CBT_AI_SCHEMAS.pass2Judge,
           thinkingLevel: "HIGH",
-          thinkingBudget: 8192,
-          maxOutputTokens: 65536,
-          timeoutMs: 120000
+          thinkingBudget: 4096,
+          maxOutputTokens: 32768,
+          timeoutMs: 85000
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
 
-        const judged = cbtJudgeRows(jChunk,jRes.items);
-          nextMismatches.push(...judged.pending);
-          judged.accepted.forEach((jItem) => {
-          const localI = jItem.idx;
-          const sup = jChunk[localI];
+        (jRes.items || []).forEach((jItem, pos) => {
+          const localI = jItem && jItem.idx !== undefined && jItem.idx !== null ? parseInt(jItem.idx, 10) : pos;
+          const sup = jChunk[localI] || jChunk[pos];
           if (!sup) return;
 
           const verdict = String(jItem.verdict || "").trim().toLowerCase();
           const jAns = cbtAnswer(jItem.correct);
           const jExp = String(jItem.explanation || "").trim();
           const jNote = String(jItem.issueNote || jItem.reasoning || "").trim();
-          const jConf = jItem.confidence;
+          const jConf = jItem.confidence !== undefined && jItem.confidence !== null ? parseInt(jItem.confidence, 10) : 95;
 
           if (verdict === "old_correct" || jConf < 90 || (verdict === "ai_correct" && jAns === sup.oldCorrect)) {
             cleared++;

@@ -385,7 +385,7 @@ async function prepareMediaPartsForAi(files) {
     list.map((f) => {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
       if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, 1350, 0.82);
+      return compressImageForAi(f, 1150, 0.78);
     })
   );
 }
@@ -431,7 +431,7 @@ async function cbtCallGeminiUnified({
     (responseSchema && responseSchema === CBT_AI_SCHEMAS.shortLineOnly && !useGoogleSearch && !useJudgeTier)
   );
   const resolvedLevel = cbtResolveThinkingLevel(
-    thinkingLevel || (isShortLineTask ? "MEDIUM" : ""),
+    thinkingLevel || (isShortLineTask ? "LOW" : ""),
     thinkingBudget
   );
 
@@ -1203,11 +1203,11 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: "HIGH",
-    thinkingBudget: 4096,
-    temperature: 0.45,
-    maxOutputTokens: 65536,
-    timeoutMs: 120000,
+    thinkingLevel: "LOW",
+    thinkingBudget: 1024,
+    temperature: 0.35,
+    maxOutputTokens: 32768,
+    timeoutMs: 65000,
     onModelSwitch
   });
 

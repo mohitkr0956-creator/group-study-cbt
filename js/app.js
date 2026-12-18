@@ -140,7 +140,7 @@ function cbtBeginStartup(label) {
       if (!cbtStartupActive) return;
       const ov = document.getElementById("loader-overlay");
       if (ov) ov.classList.remove("hidden");
-    }, 260);
+    }, 1200);
   }
 }
 function cbtFinishStartup() {
@@ -876,6 +876,8 @@ function cbtSaveMemberCache(memberObj) {
   if (!memberObj || !memberObj.id) return;
   try {
     localStorage.setItem(cbtMemberCacheKey(memberObj.id), JSON.stringify({ ...memberObj, _cachedAt: Date.now() }));
+    localStorage.setItem("cbt_last_user_badge", `${memberObj.name} • ${memberObj.role === "admin" ? "Admin" : "Student"}`);
+    localStorage.setItem("cbt_last_user_admin", memberObj.role === "admin" ? "1" : "0");
   } catch (_) {}
 }
 
@@ -1003,7 +1005,11 @@ function cbtEndSession() {
   db.users = []; db.subjects = [];
   db.sets = {}; db.attempts = {}; db.setStatuses = {}; db.attemptStatuses = {};
   clearSavedRoute();
-  try { localStorage.removeItem("cbt_has_session"); } catch (_) {}
+  try {
+    localStorage.removeItem("cbt_has_session");
+    localStorage.removeItem("cbt_last_user_badge");
+    localStorage.removeItem("cbt_last_user_admin");
+  } catch (_) {}
   document.getElementById("app-screen").classList.remove("active");
   for (const id of ["main-view","modal-body","palette-content","user-badge","toast-container"]) {
     const node = document.getElementById(id);
@@ -1157,6 +1163,12 @@ async function cbtAuthChanged(fbUser,login=false) {
       document.getElementById("setup-error").textContent = "";
       const pending = !cfgExists && cbtSetupMarker()?.email;
       document.getElementById("resume-admin").classList.toggle("hidden",!pending);
+      try {
+        localStorage.removeItem("cbt_has_session");
+        localStorage.removeItem("cbt_last_user_badge");
+        localStorage.removeItem("cbt_last_user_admin");
+      } catch (_) {}
+      document.getElementById("app-screen").classList.remove("active");
       document.getElementById("login-card").classList.toggle("hidden", !cfgExists);
       document.getElementById("setup-card").classList.toggle("hidden", cfgExists);
       document.getElementById("login-screen").classList.add("active");

@@ -893,7 +893,6 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <div class="section-title" style="margin-top:0;">Add Questions ${isSectionalFull ? `→ ${esc(pyqStudio.activeSection)}` : isMixedFull ? "→ 🔀 Mixed Paper" : ""}</div>
       ${tabHtml}
       ${uploaderBody}
-      ${cbtEduPanel("studio")}
     </div>
 
     ${
@@ -1117,10 +1116,75 @@ function readFileAsTextPromise(file) {
 }
 
 async function handlePyqJsonFilePicked(inputEl) {
-  const files=Array.from(inputEl.files||[]);
-  inputEl.value="";
-  files.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:"base"}));
-  if(files.length)return cbtEduStart("studio","files",files);
+  syncPyqStudioFormFields();
+  const files = Array.from(inputEl.files || []);
+  inputEl.value = "";
+  if (!files.length) return;
+
+  files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+  const isFull = pyqStudio.type === "full";
+
+  if (files.length === 1) {
+    try {
+      const raw = await readFileAsTextPromise(files[0]);
+      const fallbackTitle = cleanFileNameToTitle(files[0].name);
+      const parsed = parseMultiChapterJsonPayload(raw, fallbackTitle);
+
+      if (!isFull && !pyqStudio.isEdit && parsed.mode === "multi" && parsed.chapters.length > 0) {
+        pyqBulkQueue.push(...parsed.chapters);
+        haptic(20);
+        showToast(`🚀 ${parsed.chapters.length} chapters added to Bulk Queue! Tap Publish to upload all.`, "success");
+        renderPyqUploadStudio();
+        return;
+      }
+
+      const list = parsed.mode === "multi"
+        ? parsed.chapters.reduce((a, c) => a.concat(c.questions), [])
+        : parsed.questions;
+      if (!list.length) return showToast("No valid questions found in this JSON file.", "warn");
+      if (!pyqStudio.title && parsed.title) pyqStudio.title = parsed.title;
+      if (parsed.examTag && (!pyqStudio.examTag || pyqStudio.examTag === "NTPC / SSC PYQ")) pyqStudio.examTag = parsed.examTag;
+      pyqStudio.questions.push(...list);
+      haptic(16);
+      showToast(`✓ ${list.length} questions imported from ${files[0].name}!`, "success");
+      renderPyqUploadStudio();
+    } catch (err) {
+      console.error(err);
+      showToast("Could not read JSON file.", "warn");
+    }
+    return;
+  }
+
+  // MULTI-FILE FLOW
+  let addedChapters = 0;
+  let addedQs = 0;
+  for (const file of files) {
+    try {
+      const raw = await readFileAsTextPromise(file);
+      const fallbackTitle = cleanFileNameToTitle(file.name);
+      const parsed = parseMultiChapterJsonPayload(raw, fallbackTitle);
+      if (parsed.mode === "multi") {
+        parsed.chapters.forEach((ch) => {
+          pyqBulkQueue.push(ch);
+          addedChapters++;
+          addedQs += ch.questions.length;
+        });
+      } else if (parsed.questions.length) {
+        pyqBulkQueue.push({
+          title: parsed.title || fallbackTitle || `Chapter ${pyqBulkQueue.length + 1}`,
+          examTag: parsed.examTag || "",
+          questions: parsed.questions
+        });
+        addedChapters++;
+        addedQs += parsed.questions.length;
+      }
+    } catch (_) {}
+  }
+
+  if (!addedChapters) return showToast("No valid questions found in the selected files.", "warn");
+  haptic(20);
+  showToast(`🚀 ${addedChapters} chapters (${addedQs} Qs) added to Bulk Queue!`, "success");
+  renderPyqUploadStudio();
 }
 
 function removePyqBulkQueueItem(idx) {
@@ -1221,7 +1285,36 @@ async function publishPyqBulkQueue() {
   }
 }
 
-function importPyqFromJsonText(){return cbtEduStart("studio","ps-json-paste");}
+function importPyqFromJsonText() {
+  syncPyqStudioFormFields();
+  const raw = (document.getElementById("ps-json-paste").value || "").trim();
+  if (!raw) return showToast("Please paste JSON text first!", "warn");
+
+  const isFull = pyqStudio.type === "full";
+  const parsed = parseMultiChapterJsonPayload(raw, "");
+
+  if (!isFull && !pyqStudio.isEdit && parsed.mode === "multi" && parsed.chapters.length > 0) {
+    pyqBulkQueue.push(...parsed.chapters);
+    pyqStudio.jsonPasteDraft = "";
+    haptic(20);
+    showToast(`🚀 ${parsed.chapters.length} chapters added to Bulk Queue!`, "success");
+    renderPyqUploadStudio();
+    return;
+  }
+
+  const list = parsed.mode === "multi"
+    ? parsed.chapters.reduce((a, c) => a.concat(c.questions), [])
+    : parsed.questions;
+
+  if (!list.length) return showToast("No valid JSON questions found.", "warn");
+  if (!pyqStudio.title && parsed.title) pyqStudio.title = parsed.title;
+  if (parsed.examTag && (!pyqStudio.examTag || pyqStudio.examTag === "NTPC / SSC PYQ")) pyqStudio.examTag = parsed.examTag;
+  pyqStudio.questions.push(...list);
+  pyqStudio.jsonPasteDraft = "";
+  haptic(16);
+  showToast(`✓ ${list.length} questions added from JSON!`, "success");
+  renderPyqUploadStudio();
+}
 
 async function copyPyqJsonTemplate() {
   const sample = JSON.stringify(
@@ -1247,7 +1340,19 @@ async function copyPyqJsonTemplate() {
   }
 }
 
-function importPyqFromBulkText(){return cbtEduStart("studio","ps-bulk-paste");}
+function importPyqFromBulkText() {
+  syncPyqStudioFormFields();
+  const raw = (document.getElementById("ps-bulk-paste").value || "").trim();
+  if (!raw) return showToast("Please paste questions first!", "warn");
+  const parsed = parseBulkText(raw, "");
+  if (!parsed.valid.length) return showToast("Invalid format — use options A–D + Ans: X.", "warn");
+  const normalized = normalizeImportedPyqList(parsed.valid);
+  pyqStudio.questions.push(...normalized);
+  pyqStudio.bulkPasteDraft = "";
+  haptic(16);
+  showToast(`✓ ${normalized.length} questions added!`, "success");
+  renderPyqUploadStudio();
+}
 
 function handlePyqStudioAiFiles(inputEl) {
   const picked = Array.from(inputEl.files || []);
@@ -1354,7 +1459,25 @@ async function copyPyqStudioProPrompt() {
   }
 }
 
-function importPyqStudioFromProApp(){return cbtEduStart("studio","ps-pro-paste-in");}
+function importPyqStudioFromProApp() {
+  syncPyqStudioFormFields();
+  const raw = ((document.getElementById("ps-pro-paste-in") && document.getElementById("ps-pro-paste-in").value) || "").trim();
+  if (!raw) return showToast("Paste the Gemini App output here first!", "warn");
+
+  let list = parseFlexibleJsonPayload(raw);
+  if (!list.length && typeof parseBulkText === "function") {
+    const bulk = parseBulkText(raw, "");
+    list = normalizeImportedPyqList(bulk.valid);
+  }
+  if (!list.length) {
+    return showToast("Invalid format — paste the JSON or MCQ output from Gemini App.", "warn");
+  }
+
+  pyqStudio.questions.push(...list);
+  haptic(20);
+  showToast(`🔥 ${list.length} Pro Questions added to Studio!`, "success");
+  renderPyqUploadStudio();
+}
 
 async function runPyqStudioAiImport() {
   syncPyqStudioFormFields();

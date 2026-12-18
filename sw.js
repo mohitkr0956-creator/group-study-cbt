@@ -1,4 +1,4 @@
-const CACHE_NAME = "gapshap-cbt-v28";
+const CACHE_NAME = "gapshap-cbt-v29";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -82,24 +82,29 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // 2. App shell HTML / CSS / JS -> Network-First with fast cache fallback offline
+  // 2. App shell HTML / CSS / JS -> Cache-First with silent background refresh (0ms launch!)
   if (url.origin === self.location.origin) {
     e.respondWith(
-      fetch(e.request)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(e.request, copy));
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(e.request).then((cached) => {
+          const netFetch = fetch(e.request)
+            .then((res) => {
+              if (res && res.ok) cache.put(e.request, res.clone());
+              return res;
+            })
+            .catch(() => null);
+
+          if (cached) {
+            e.waitUntil(netFetch);
+            return cached;
           }
-          return res;
-        })
-        .catch(() =>
-          caches.match(e.request).then((hit) => {
-            if (hit) return hit;
-            if (e.request.mode === "navigate") return caches.match("./index.html");
+          return netFetch.then((res) => {
+            if (res) return res;
+            if (e.request.mode === "navigate") return cache.match("./index.html");
             return new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
-          })
-        )
+          });
+        })
+      )
     );
   }
 });

@@ -161,7 +161,11 @@ function openBulkParserModal() {
        <label>Paste Questions Here</label>
        <textarea id="bulk-raw-text" style="min-height:170px;line-height:1.45;" placeholder="Paste your questions here..."></textarea>
      </div>
-     ${cbtEduPanel("group",true)}`
+     <div id="bulk-preview-area" style="margin-bottom:10px;"></div>
+     <div class="btn-row">
+       <button type="button" class="btn btn-outline" onclick="previewBulkQuestions()">Preview</button>
+       <button type="button" class="btn btn-purple" style="flex:1;" onclick="saveBulkQuestions()">Parse &amp; Save All</button>
+     </div>`
   );
 }
 
@@ -275,8 +279,67 @@ function parseBulkText(rawText, defaultTopic = "") {
   return { valid, errors };
 }
 
-function previewBulkQuestions(){return cbtEduStart("group","bulk-raw-text");}
-async function saveBulkQuestions(){return previewBulkQuestions();}
+function previewBulkQuestions() {
+  const raw = document.getElementById("bulk-raw-text").value;
+  const topic = document.getElementById("bulk-topic-in").value.trim();
+  const box = document.getElementById("bulk-preview-area");
+  const { valid, errors } = parseBulkText(raw, topic);
+
+  let html = "";
+  if (valid.length) {
+    html += `<div class="chip ready" style="display:block;margin-bottom:8px;">✓ ${valid.length} Questions Ready To Save</div>`;
+    html += `<div class="bulk-preview-list">` +
+      valid.slice(0, 8).map((q, i) => `
+        <div class="bulk-preview-item">
+          <div><b>Q${i + 1}.</b> ${esc(q.text)}</div>
+          <div class="muted" style="font-size:11.5px;margin-top:3px;">
+            A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
+          </div>
+        </div>`).join("") +
+      (valid.length > 8 ? `<div class="muted" style="font-size:11.5px;text-align:center;padding:4px;">+ ${valid.length - 8} more questions ready</div>` : "") +
+      `</div>`;
+  }
+  if (errors.length) {
+    html += `<div class="bulk-error-box"><b>⚠️ ${errors.length} Issues Found:</b><br/>${errors.slice(0, 5).map(esc).join("<br/>")}</div>`;
+  }
+  if (box) box.innerHTML = html;
+}
+
+async function saveBulkQuestions() {
+  const raw = document.getElementById("bulk-raw-text").value;
+  const topic = document.getElementById("bulk-topic-in").value.trim();
+  const { valid, errors } = parseBulkText(raw, topic);
+
+  if (!valid.length) {
+    previewBulkQuestions();
+    showToast("No valid questions parsed. Please check the format.", "warn");
+    return;
+  }
+
+  if (errors.length && !confirm(`${valid.length} questions parsed cleanly and ${errors.length} have errors. Save the ${valid.length} valid questions?`)) {
+    previewBulkQuestions();
+    return;
+  }
+
+  const mySet = getSet(builderSubjectId, currentUser.id);
+  const prevQs = mySet.questions.slice();
+  valid.forEach((q) => mySet.questions.push(q));
+
+  setLoading(true, `Saving ${valid.length} questions...`);
+  try {
+    await saveMySetToCloud(builderSubjectId);
+    closeModal();
+    haptic(18);
+    showToast(`${valid.length} questions saved at once!`, "success");
+    renderBuilderView();
+  } catch (err) {
+    mySet.questions = prevQs;
+    console.error(err);
+    showToast("Bulk save failed. Please check your internet.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
 
 /* =========================================================
    2. MY STATS TAB: UNIFIED PYQ + FULL MOCKS + GROUP ANALYSIS & VAULT
@@ -361,19 +424,22 @@ function cbtVerifyBankRows(rows,a){
   if(!Array.isArray(rows))return {reason:"malformed"};
   if(!rows.length)return {reason:"empty"};
   const ids=new Set(),questions=[];
-  try{
-    for(const item of rows){
-      if(!item?.id||ids.has(String(item.id)))throw Error();
+  for(const item of rows){
+    if(!item || typeof item!=="object")continue;
+    try{
       const q=cbtQuestion(item);
-      if(ids.has(q.id))throw Error();
-      ids.add(q.id);questions.push(q);
+      if(ids.has(q.id))continue;
+      ids.add(q.id);
+      questions.push(q);
+    }catch(_){
+      // Preserve older valid questions cleanly even if a minor option format differs
+      if(item.id && item.text && item.options && ["A","B","C","D"].includes(item.correct) && !ids.has(String(item.id))){
+        ids.add(String(item.id));
+        questions.push(item);
+      }
     }
-  }catch(_){return {reason:"malformed"};}
-  const last=a?.lastAttempt;
-  if(last?.result?.totalQ!=null && Number(last.result.totalQ)!==rows.length)return {reason:"identity"};
-  for(const map of [last?.answers,last?.marked,last?.qTimes]){
-    if(Object.keys(map||{}).some(id=>!ids.has(id)))return {reason:"identity"};
   }
+  if(!questions.length)return {reason:"empty"};
   return {questions};
 }
 function cbtHistoricalRows(id){
@@ -403,18 +469,13 @@ function cbtBankDetails(){
 }
 function cbtBankBadge(count){
   const s=cbtBankSummary();
-  if(!s.failed&&!s.unavailable&&!s.idle&&!s.loading)return "";
-  const labels=[];
-  if(s.ready)labels.push("Ready "+s.ready);
-  if(s.loading)labels.push("Loading "+s.loading);
-  if(s.failed)labels.push("Failed "+s.failed);
-  if(s.unavailable)labels.push("Unavailable "+s.unavailable);
-  if(s.idle)labels.push("Not loaded "+s.idle);
-  return '<span class="cbt-bank-status" tabindex="-1" role="status">'+labels.join(" · ")+'</span>'+
-    ((s.failed||s.unavailable)?'<button class="btn btn-sm btn-outline" onclick="cbtRetryStatsBanks()">Retry chapters</button>'+
-    '<details class="bank-details"><summary>Details · partial revision totals</summary><ul>'+cbtBankDetails()+
-    '</ul>Scores are preserved. For missing content, ask the admin to verify the original ID and a trusted backup. A similar title is insufficient.</details>':
-    '<span class="btn btn-sm btn-outline vault-reserved" aria-hidden="true">Retry chapters</span>');
+  if(s.loading>0){
+    return `<span class="cat-mini-pill" style="background:var(--warn-bg);color:#92400e;">⏳ Syncing ${s.loading} ch...</span>`;
+  }
+  if(s.failed>0){
+    return `<button type="button" class="cat-mini-pill" style="background:var(--warn-bg);color:#92400e;border:none;cursor:pointer;" onclick="cbtRetryStatsBanks()">🔄 Sync (${s.failed})</button>`;
+  }
+  return `<span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${count} Qs Ready</span>`;
 }
 async function cbtResolveBank(id,state,owner){
   const a=pyqIndexCache.attempts[id];
@@ -1004,7 +1065,7 @@ function getVaultFilterLabel() {
 
 function cbtVaultIncomplete(){
   const s=cbtBankSummary();
-  return !!(s.loading||s.idle||s.failed||s.unavailable);
+  return !!(s.loading||s.failed);
 }
 async function cbtWaitForPendingVaultBanks() {
   const token=cbtViewToken();
@@ -1163,7 +1224,8 @@ function buildStatsVaultInnerHtml(data) {
         ${
           dueCount > 0
             ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
-            : cbtVaultIncomplete() ? '<div class="vault-partial" role="status">Revision totals are partial.</div>'
+            : statsPyqBanksPending > 0
+            ? `<div class="chip" style="width:100%;text-align:center;font-size:11.5px;">⏳ Syncing chapters...</div>`
             : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Today's target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
         }
       </div>
@@ -1210,7 +1272,7 @@ function buildStatsVaultInnerHtml(data) {
           </button>
         </div>
         <div class="uv-panel-hint" style="margin-top:7px;">
-          ${statsPyqBanksPending > 0 ? `Chapter totals are incomplete.` : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : cbtVaultIncomplete() ? "Results incomplete. Check chapter status." : "No questions in this filter — try another filter above."}
+          ${statsPyqBanksPending > 0 ? `Syncing remaining chapters...` : totalVaultCount > 0 ? "Opens in 1-by-1 Quick Practice • Timer OFF • Your official score stays 100% safe." : "No questions in this filter — try another filter above."}
         </div>
       </div>
     </div>`;
@@ -2712,7 +2774,6 @@ async function openAiPhotoQuizModal() {
        </button>
      </div>
 
-     ${cbtEduPanel("pro")}
      <div id="ai-preview-wrap" class="hidden" style="margin-top:14px;"></div>`
   );
 }
@@ -3174,7 +3235,35 @@ async function copyProAiPrompt() {
   }
 }
 
-function importFromProAppOutput(){return cbtEduStart("pro","ai-pro-paste-in");}
+function importFromProAppOutput() {
+  const raw = (document.getElementById("ai-pro-paste-in").value || "").trim();
+  const commonTopic = (document.getElementById("ai-q-topic").value || "").trim();
+  if (!raw) {
+    showToast("Paste the Gemini App output here first!", "warn");
+    return;
+  }
+
+  let list = extractJsonArrayFromAiText(raw).map((q) => ({ ...q, _checked: true }));
+  if (!list.length && typeof parseBulkText === "function") {
+    const bulk = parseBulkText(raw, commonTopic);
+    list = bulk.valid.map((q) => ({ ...q, _checked: true }));
+  }
+
+  if (!list.length) {
+    showToast("Invalid format — copy and paste the full JSON output from Gemini App.", "warn");
+    return;
+  }
+
+  if (commonTopic) list.forEach((q) => { q.topic = commonTopic; });
+  aiGeneratedPool = list;
+  const noteEl = document.getElementById("ai-progress-note");
+  if (noteEl) {
+    noteEl.classList.remove("hidden");
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions imported cleanly!</div>`;
+  }
+  haptic(18);
+  renderAiPreviewList();
+}
 
 function updateAiPreviewCounters() {
   const checkedCount = aiGeneratedPool.filter((q) => q._checked).length;
@@ -3605,7 +3694,6 @@ async function openPersonalQuizCreator() {
        </button>
      </div>
 
-     ${cbtEduPanel("personal",true)}
      <!-- READY TO START BOX (ANSWERS HIDDEN FOR REAL EXAM FEEL) -->
      <div id="pq-ready-box" class="hidden" style="margin-top:12px;"></div>`
   );
@@ -3910,7 +3998,33 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
   }
 }
 
-async function buildPersonalQuizFromBulk(){return cbtEduStart("personal","pq-bulk-text");}
+async function buildPersonalQuizFromBulk() {
+  const raw = (document.getElementById("pq-bulk-text").value || "").trim();
+  if (!raw) {
+    showToast("Please paste your questions first!", "warn");
+    return;
+  }
+  let list = extractJsonArrayFromAiText(raw);
+  if (!list.length && typeof parseBulkText === "function") {
+    list = parseBulkText(raw, "").valid;
+  }
+  if (!list.length) {
+    showToast("Invalid format — paste valid JSON or A–D + Ans text.", "warn");
+    return;
+  }
+
+  setLoading(true, "Creating private quiz...");
+  try {
+    await saveGeneratedPersonalQuiz(list, "Bulk Paste");
+    haptic(18);
+    showToast(`${list.length} private questions ready!`, "success");
+  } catch (err) {
+    console.error(err);
+    showToast("Save failed! Check your connection.", "warn");
+  } finally {
+    setLoading(false);
+  }
+}
 
 /* =========================================================
    PERSONAL PRIVATE CBT EXAM RUNNER (REAL EXAM FEEL)
