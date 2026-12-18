@@ -613,7 +613,7 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
   const rawKey = typeof getSharedAiKeyRaw === "function" ? await getSharedAiKeyRaw() : "";
   const apiKeys = typeof parseAiKeysList === "function" ? parseAiKeysList(rawKey) : [];
   if (!apiKeys.length) {
-    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Please paste and save your Gemini API Key first.</div>`;
+    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Please save at least 1 Gemini API key first!</div>`;
     return;
   }
 
@@ -627,52 +627,14 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
       ? `Legacy Free Search OK (${info.searchFree.join(", ")})`
       : "AI Knowledge Judge (Live Search N/A on Free Tier)";
 
-    // Live 1-token ping on #1 Tier-1 model (gemini-4-hydrogen) to verify real API response
-    const topModel = (info.tier1 && info.tier1[0]) || "gemini-4-hydrogen";
-    let pingHtml = `<div><b>🔬 ${escRaw(topModel)} Ping:</b> Checking...</div>`;
-    const renderDiag = () => {
-      outEl.innerHTML = `
-        <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.5;">
-          <div><b>✅ Mode:</b> ${paidOn ? "💎 Paid Tier" : "⚡ Free Tier"} (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
-          <div><b>🧠 Tier-1:</b> ${escRaw((info.tier1 || []).join(" → "))}</div>
-          <div><b>⚖️ Judge:</b> ${escRaw((info.judge || []).join(" → "))}</div>
-          <div><b>⚡ Lite:</b> ${escRaw((info.tier2 || []).join(" → "))}</div>
-          <div><b>🌐 Search:</b> ${escRaw(searchLabel)}</div>
-          ${pingHtml}
-        </div>`;
-    };
-    renderDiag();
-
-    let pingOk = false;
-    let pingMsg = "";
-    for (let kIdx = 0; kIdx < apiKeys.length; kIdx++) {
-      const t0 = Date.now();
-      try {
-        const pRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${topModel}:generateContent?key=${encodeURIComponent(apiKeys[kIdx])}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: "Reply OK" }] }],
-              generationConfig: { maxOutputTokens: 32, thinkingConfig: { thinkingLevel: "LOW", includeThoughts: false } }
-            })
-          }
-        );
-        const ms = ((Date.now() - t0) / 1000).toFixed(1);
-        if (pRes.ok) {
-          pingOk = true;
-          pingMsg = `✅ Working (${ms}s on Key ${kIdx + 1})`;
-          break;
-        }
-        const ed = await pRes.json().catch(() => ({}));
-        pingMsg = `⚠️ Key ${kIdx + 1}: HTTP ${pRes.status} ${String((ed.error && ed.error.message) || "").slice(0, 75)}`;
-      } catch (pe) {
-        pingMsg = `⚠️ Key ${kIdx + 1}: ${(pe && pe.message) || "NetErr"}`;
-      }
-    }
-    pingHtml = `<div><b>🔬 ${escRaw(topModel)} Live:</b> <span style="color:${pingOk ? "var(--success)" : "var(--danger)"};font-weight:700;">${escRaw(pingMsg)}</span></div>`;
-    renderDiag();
+    outEl.innerHTML = `
+      <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.5;">
+        <div><b>✅ Mode:</b> ${paidOn ? "💎 Paid Tier" : "⚡ Free Tier"} (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>🧠 Tier-1:</b> ${escRaw((info.tier1 || []).join(" → "))}</div>
+        <div><b>⚖️ Judge:</b> ${escRaw((info.judge || []).join(" → "))}</div>
+        <div><b>⚡ Lite:</b> ${escRaw((info.tier2 || []).join(" → "))}</div>
+        <div><b>🌐 Search:</b> ${escRaw(searchLabel)}</div>
+      </div>`;
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
   }

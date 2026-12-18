@@ -2568,11 +2568,9 @@ async function saveFixedAnswerKey(subId, authorId, qId) {
 ========================================================= */
 let aiSelectedFiles = [];
 let aiGeneratedPool = [];
+let aiCachedKeyRaw = null;
 let aiMode = "generate"; // 'generate' (Book/Notes) | 'extract' (PYQ Book)
 // Model cache & per-(model,key) cooldowns managed by js/ai-engine.js
-
-let aiCachedKeyRaw = null;
-const CBT_AI_PAUSED = "Please set your Gemini API Key first (tap ⚙️ API Key).";
 
 async function getSharedAiKeyRaw() {
   if (aiCachedKeyRaw) return aiCachedKeyRaw;
@@ -2595,23 +2593,15 @@ async function getSharedAiKeyRaw() {
 
 function parseAiKeysList(rawStr) {
   return String(rawStr || "")
-    .split(/[\n,;]+/)
+    .split(/[\n,]+/)
     .map((k) => k.trim())
     .filter((k) => k.length >= 20);
-}
-
-function cbtToggleKeyInputEye(inputId, btnEl) {
-  const inp = document.getElementById(inputId);
-  if (!inp) return;
-  const show = inp.type === "password";
-  inp.type = show ? "text" : "password";
-  if (btnEl) btnEl.textContent = show ? "🙈" : "👁️";
 }
 
 async function saveSharedAiKey(rawKey) {
   const keys = parseAiKeysList(rawKey);
   if (!keys.length) {
-    showToast("Please paste at least 1 valid Gemini API key!", "warn");
+    showToast("Kam se kam 1 sahi Gemini API Key paste karo!", "warn");
     return false;
   }
   const cleanValue = keys.join(", ");
@@ -2624,22 +2614,17 @@ async function saveSharedAiKey(rawKey) {
         updatedBy: currentUser.id
       });
       aiCachedKeyRaw = cleanValue;
-      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [] };
       aiLastGoodMainModel = "";
       aiModelCooldown = {};
       if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
       if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
-      if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
-      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved! All members can now use Photo → AI.`, "success");
+      showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
       return true;
     } catch (cloudErr) {
       if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
       aiCachedKeyRaw = cleanValue;
-      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-      aiLastGoodMainModel = "";
-      if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
-      if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
-      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved to your private cloud!`, "success");
+      showToast("Key tumhare private cloud me save ho gayi!", "success");
       return true;
     }
   } finally {
@@ -2656,6 +2641,7 @@ async function openAiPhotoQuizModal() {
   aiSelectedFiles = [];
   aiGeneratedPool = [];
   aiMode = "generate";
+
   const rawKey = await getSharedAiKeyRaw();
   const keyCount = parseAiKeysList(rawKey).length;
   const isAdmin = currentUser && currentUser.role === "admin";
@@ -2664,21 +2650,22 @@ async function openAiPhotoQuizModal() {
     "📸 Photo → Auto Quiz AI",
     `<div class="ai-header-bar">
        <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ API Key Not Set"}
+         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Set Nahi Hai"}
        </span>
-       <button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>
+       ${
+         isAdmin || !keyCount
+           ? `<button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>`
+           : ""
+       }
      </div>
 
      <div id="ai-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
-       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">
-         ${isAdmin ? "Group Gemini API Keys (Multi-Key Supported)" : "Personal Gemini API Key (Private Fallback)"}
-       </div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-         Separate multiple free keys with <b>commas (,)</b> — automatic rotation avoids 429 rate limits.
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:6px;">Free Gemini API Key Setup (Multi-Key Supported)</div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
+         1 key daalo ya 2–3 doston ki free keys <b>comma (,)</b> laga kar daal do — ek key par limit aate hi app khud doosri key use kar lega.
        </p>
        <div style="display:flex;gap:6px;">
-         <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
-         <button type="button" class="btn btn-sm btn-outline" style="padding:6px 9px;" title="Show/Hide" onclick="cbtToggleKeyInputEye('ai-key-input', this)">👁️</button>
+         <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(rawKey)}" />
          <button type="button" class="btn btn-sm btn-success" onclick="handleSaveAiKeyClick()">Save</button>
        </div>
      </div>
@@ -2686,25 +2673,25 @@ async function openAiPhotoQuizModal() {
      <div class="ai-mode-grid">
        <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
          <div class="ai-mode-title">📖 Book / Notes</div>
-         <div class="ai-mode-sub">Generate new MCQs from pages</div>
+         <div class="ai-mode-sub">Book/Notes se naye MCQs banao</div>
        </button>
        <button type="button" id="ai-mode-ext" class="ai-mode-btn" onclick="setAiMode('extract')">
          <div class="ai-mode-title">🎯 PYQ Extractor</div>
-         <div class="ai-mode-sub">Extract printed MCQs from photos</div>
+         <div class="ai-mode-sub">Printed MCQs photo se copy karo</div>
        </button>
      </div>
 
      <label class="ai-upload-zone" for="ai-file-input">
        <div style="font-size:22px;margin-bottom:3px;">📷</div>
-       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Select 1–4 Book/Note Pages or PDF</div>
-       <div class="muted" style="font-size:11.5px;margin-top:2px;">Choose from Camera, Gallery, or PDF file</div>
+       <div style="font-weight:800;font-size:13.5px;color:var(--navy);">Book / Notes ke 1–4 Pages ya PDF Chuno</div>
+       <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF file select karo</div>
        <input type="file" id="ai-file-input" accept="image/*,application/pdf" multiple class="hidden" onchange="handleAiFilesPicked(this)" />
      </label>
      <div id="ai-thumb-grid" class="ai-thumb-grid"></div>
 
      <div class="grid-2" id="ai-gen-controls">
        <div class="form-group">
-         <label>Number of Questions</label>
+         <label>Kitne Questions Banane Hain?</label>
          <select id="ai-q-count">
            <option value="10">10 Best Questions</option>
            <option value="15">15 Best Questions</option>
@@ -2736,39 +2723,39 @@ async function openAiPhotoQuizModal() {
          <label>AI Quality Engine</label>
          <select id="ai-model-pref">
            <option value="smart" selected>Auto: 4 Hydrogen First (Backup ON)</option>
-           <option value="strict">Strict: 4 Hydrogen / Tier-1 Only (No Lite)</option>
+           <option value="strict">Strict: Sirf 4 Hydrogen / Tier-1 (No Lite)</option>
          </select>
        </div>
      </div>
 
      <div class="form-group">
        <label>Topic Tag (Optional)</label>
-       <input type="text" id="ai-q-topic" placeholder="e.g., Polity / PYQ" />
+       <input type="text" id="ai-q-topic" placeholder="Jaise: Polity / PYQ" />
      </div>
 
      <div id="ai-progress-note" class="hidden" style="margin-bottom:10px;"></div>
 
      <div class="btn-row" style="margin-top:4px;">
        <button type="button" id="btn-run-ai-gen" class="btn btn-ai-magic btn-full" onclick="runAiPhotoGeneration()">
-         ✨ Generate Questions from Photo
+         ✨ Photo Se Questions Banao
        </button>
      </div>
 
      <div style="margin-top:10px;text-align:center;">
        <button type="button" class="btn btn-sm btn-outline btn-full" onclick="toggleProAppFallback()">
-         ⚡ API Busy? 1-Click Import from Gemini App
+         ⚡ Free API Busy Ho? Gemini App (Pro) Se 1-Click Import Karo
        </button>
      </div>
 
      <div id="ai-pro-fallback" class="ai-key-box hidden" style="margin-top:10px;">
        <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;">⚡ Zero-Fail Pro Plan B (Gemini App → Direct Import)</div>
        <p class="muted" style="font-size:11.5px;margin-bottom:8px;">
-         1) Copy prompt → 2) Send photo + prompt in Gemini App → 3) Paste the JSON reply below and tap Import.
+         1) Prompt Copy karo → 2) Gemini App me photo + prompt bhejo → 3) Answer copy karke neeche paste karo aur Import dabao.
        </p>
        <button type="button" class="btn btn-sm btn-primary btn-full" style="margin-bottom:8px;" onclick="copyProAiPrompt()">
          📋 Copy Super Prompt (Selected Level & Language)
        </button>
-       <textarea id="ai-pro-paste-in" style="min-height:95px;font-size:12px;line-height:1.4;" placeholder="Paste JSON or questions from Gemini App here..."></textarea>
+       <textarea id="ai-pro-paste-in" style="min-height:95px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON ya questions yahan paste karo..."></textarea>
        <button type="button" class="btn btn-sm btn-success btn-full" style="margin-top:6px;" onclick="importFromProAppOutput()">
          ✓ Import Questions To Preview
        </button>
@@ -2789,8 +2776,7 @@ function toggleProAppFallback() {
 }
 
 async function handleSaveAiKeyClick() {
-  const inp = document.getElementById("ai-key-input");
-  const val = (inp ? inp.value : "").trim();
+  const val = document.getElementById("ai-key-input").value.trim();
   const ok = await saveSharedAiKey(val);
   if (ok) openAiPhotoQuizModal();
 }
@@ -2807,11 +2793,11 @@ function setAiMode(mode) {
   if (mode === "extract") {
     if (countEl) countEl.parentElement.classList.add("hidden");
     if (diffWrap) diffWrap.classList.add("hidden");
-    if (btn) btn.textContent = "🎯 Extract All MCQs from Photo";
+    if (btn) btn.textContent = "🎯 Photo Se Saare MCQs Extract Karo";
   } else {
     if (countEl) countEl.parentElement.classList.remove("hidden");
     if (diffWrap) diffWrap.classList.remove("hidden");
-    if (btn) btn.textContent = "✨ Generate Questions from Photo";
+    if (btn) btn.textContent = "✨ Photo Se Questions Banao";
   }
 }
 
@@ -2823,7 +2809,7 @@ function handleAiFilesPicked(inputEl) {
     if (aiSelectedFiles.length < 4) aiSelectedFiles.push(f);
   });
   if (picked.length > 4 || aiSelectedFiles.length >= 4) {
-    showToast("You can select up to 4 pages at a time.");
+    showToast("Ek baar me max 4 pages select kar sakte ho.");
   }
   inputEl.value = "";
   renderAiThumbnails();
@@ -2902,7 +2888,7 @@ async function renderAiThumbnails() {
 function compressImageForAi(file, maxDim = 1150, quality = 0.78) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
     reader.onload = (ev) => {
       const img = new Image();
       img.onerror = () => reject(new Error("Invalid image file."));
@@ -2978,14 +2964,53 @@ function extractJsonArrayFromAiText(rawText) {
     .replace(/```/g, "")
     .trim();
 
-  const parsed = cbtStrictReply(cleaned, rows=>{
-    if (rows.length) showToast(cbtHoldRows(rows) ? "Recovered fields in Account → Incomplete imports." :
-      "Backup incomplete. Keep original input.", "warn");
-  });
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const start = cleaned.indexOf("[");
+    const end = cleaned.lastIndexOf("]");
+    if (start !== -1 && end !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+      } catch (__) {
+        parsed = recoverPartialJsonObjects(cleaned);
+      }
+    } else {
+      parsed = recoverPartialJsonObjects(cleaned);
+    }
+  }
 
   if (!Array.isArray(parsed)) return [];
 
-  return cbtQuestions(parsed, true);
+  return parsed
+    .map((item) => {
+      const text = String(item.text || item.question || item.q || "").trim();
+      const opts = item.options || item.opts || {};
+      const A = String(opts.A || item.A || "").trim();
+      const B = String(opts.B || item.B || "").trim();
+      const C = String(opts.C || item.C || "").trim();
+      const D = String(opts.D || item.D || "").trim();
+      const correct = String(item.correct || item.answer || item.ans || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-D]/g, "")
+        .slice(0, 1);
+      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
+      const topic = String(item.topic || "").trim();
+
+      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+      return {
+        id: uid("q"),
+        text,
+        options: { A, B, C, D },
+        correct,
+        ...(topic ? { topic } : {}),
+        ...(explanation ? { explanation } : {}),
+        _checked: true
+      };
+    })
+    .filter(Boolean);
 }
 
 /* --- STRICT LANGUAGE & EXAM PATTERN BUILDERS --- */
@@ -3077,28 +3102,21 @@ Return ONLY a valid JSON array with exact keys:
 // getLiveGeminiModels & callGeminiVisionBatch are provided by js/ai-engine.js
 
 function buildSmartBatches(total) {
-  if (total <= 15) return [total];
-  if (total <= 25) return [Math.ceil(total / 2), Math.floor(total / 2)];
-  const out = [];
-  let rem = total;
-  while (rem > 0) {
-    const step = rem > 25 ? 15 : rem > 15 ? Math.ceil(rem / 2) : rem;
-    out.push(step);
-    rem -= step;
-  }
-  return out;
+  if (total <= 25) return [total];
+  return [25, total - 25];
 }
 
 async function runAiPhotoGeneration() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast(CBT_AI_PAUSED, "warn");
+    document.getElementById("ai-key-box").classList.remove("hidden");
+    showToast("Pehle apni free Gemini API Key save karo!", "warn");
     return;
   }
 
   if (!aiSelectedFiles.length) {
-    showToast("Please select at least 1 photo or PDF first!", "warn");
+    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
     return;
   }
 
@@ -3115,7 +3133,7 @@ async function runAiPhotoGeneration() {
   aiGeneratedPool = [];
 
   const startedMs = Date.now();
-  let statusText = "⏳ Preparing images...";
+  let statusText = "⏳ Photo ready ho rahi hai...";
   let lastUsedModel = "";
 
   noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="ai-live-msg"></span> (<span id="ai-live-sec">0</span>s)</div>`;
@@ -3144,7 +3162,7 @@ ${lang === "English" ? "Translate all Hindi questions and options into 100% pure
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
-        statusText = `🎯 ${model} (${tag}) extracting MCQs...`;
+        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
         updateLiveBanner();
       });
       lastUsedModel = resObj.usedModel;
@@ -3166,9 +3184,9 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         try {
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const batchTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
-            statusText = `🧠 ${model} (${tag})${batchTag} generating ${batchSize} Qs...`;
+            statusText = `🧠 ${model} (${tag})${batchTag} ${batchSize} Qs bana raha hai...`;
             updateLiveBanner();
-          }, b);
+          });
 
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
@@ -3184,7 +3202,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         } catch (batchErr) {
           if (aiGeneratedPool.length > 0) {
             const sec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions for review via ${lastUsedModel} (${sec}s)! Save them below.</div>`;
+            noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${aiGeneratedPool.length} Questions (${lastUsedModel}) ${sec}s me ready! Inhe Save kar lo.</div>`;
             haptic(18);
             return;
           }
@@ -3194,22 +3212,22 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     if (!aiGeneratedPool.length) {
-      throw new Error("Could not read the page clearly. Please upload a sharper photo and try again.");
+      throw new Error("Photo clear nahi padh paya. Saaf/seedhi photo upload karke dobara try karo.");
     }
     if (aiMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
       aiGeneratedPool = cbtRandomizeGeneratedQuiz(aiGeneratedPool, { shuffleOrder: true, balanceOptions: true });
     }
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs for review via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Tap Save below.</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${aiGeneratedPool.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)! Neeche Save dabao.</div>`;
     haptic(20);
     renderAiPreviewList();
   } catch (err) {
     console.error(err);
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation failed.")}</div>`;
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
     const fb = document.getElementById("ai-pro-fallback");
     if (fb) fb.classList.remove("hidden");
-    showToast(err.message || "AI request failed.", "warn");
+    showToast(err.message || "AI fail ho gaya.", "warn");
   } finally {
     clearInterval(liveClock);
     btn.disabled = false;
@@ -3232,13 +3250,13 @@ async function copyProAiPrompt() {
   try {
     await navigator.clipboard.writeText(promptText);
     haptic(15);
-    showToast("Super Prompt copied! Paste it with your photo in Gemini App.", "success");
+    showToast("Super Prompt copy ho gaya! Ab Gemini App me photo ke saath paste karo.", "success");
   } catch (_) {
     const box = document.getElementById("ai-pro-paste-in");
     if (box) {
       box.value = promptText;
       box.select();
-      showToast("Copy the prompt from the text box.");
+      showToast("Text box se copy kar lo.");
     }
   }
 }
@@ -3247,18 +3265,18 @@ function importFromProAppOutput() {
   const raw = (document.getElementById("ai-pro-paste-in").value || "").trim();
   const commonTopic = (document.getElementById("ai-q-topic").value || "").trim();
   if (!raw) {
-    showToast("Paste the Gemini App output here first!", "warn");
+    showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
     return;
   }
 
-  let list = extractJsonArrayFromAiText(raw).map((q) => ({ ...q, _checked: true }));
+  let list = extractJsonArrayFromAiText(raw);
   if (!list.length && typeof parseBulkText === "function") {
     const bulk = parseBulkText(raw, commonTopic);
     list = bulk.valid.map((q) => ({ ...q, _checked: true }));
   }
 
   if (!list.length) {
-    showToast("Invalid format — copy and paste the full JSON output from Gemini App.", "warn");
+    showToast("Format samajh nahi aaya — Gemini App ka JSON output poora copy karke paste karo.", "warn");
     return;
   }
 
@@ -3267,9 +3285,9 @@ function importFromProAppOutput() {
   const noteEl = document.getElementById("ai-progress-note");
   if (noteEl) {
     noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions imported cleanly!</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">✓ ${list.length} Pro Questions Import Ho Gaye! Neeche Save dabao.</div>`;
   }
-  haptic(18);
+  haptic(20);
   renderAiPreviewList();
 }
 
@@ -3349,12 +3367,11 @@ function toggleAllAiChecked() {
 async function saveAiGeneratedQuestions() {
   const chosen = aiGeneratedPool.filter((q) => q._checked);
   if (!chosen.length) {
-    showToast("Select at least 1 question!", "warn");
+    showToast("Kam se kam 1 question select karo!", "warn");
     return;
   }
 
   const mySet = getSet(builderSubjectId, currentUser.id);
-  const prevQuestions = mySet.questions.slice();
   chosen.forEach((q) => {
     const cleanQ = {
       id: q.id || uid("q"),
@@ -3363,7 +3380,6 @@ async function saveAiGeneratedQuestions() {
       correct: q.correct
     };
     if (q.topic) cleanQ.topic = q.topic;
-    if(q.revisionLine)cleanQ.revisionLine=q.revisionLine;
     if (q.explanation) cleanQ.explanation = q.explanation;
     mySet.questions.push(cleanQ);
   });
@@ -3373,12 +3389,11 @@ async function saveAiGeneratedQuestions() {
     await saveMySetToCloud(builderSubjectId);
     closeModal();
     haptic(22);
-    showToast(`🔥 ${chosen.length} AI Questions saved to your draft!`, "success");
+    showToast(`🔥 ${chosen.length} AI Questions tumhare Draft me save ho gaye!`, "success");
     renderBuilderView();
   } catch (err) {
-    mySet.questions = prevQuestions;
     console.error(err);
-    showToast("Save failed. Please check your internet.", "warn");
+    showToast("Save fail ho gaya, internet check karo.", "warn");
   } finally {
     setLoading(false);
   }
@@ -3557,6 +3572,7 @@ async function openPersonalQuizCreator() {
   pqDraftQuiz = null;
   pqCreatorTab = "ai";
   pqCreatorMode = "generate";
+
   const rawKey = await getSharedAiKeyRaw();
   const keyCount = parseAiKeysList(rawKey).length;
   const isAdmin = currentUser && currentUser.role === "admin";
@@ -3573,21 +3589,20 @@ async function openPersonalQuizCreator() {
     "🔒 Create Your Own Quiz (Private)",
     `<div class="ai-header-bar">
        <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
-         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Not Set"}
+         ${keyCount ? "🧠 AI Engine Ready • 100% Private" : "⚠️ AI Key Set Nahi Hai"}
        </span>
-       <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('pq-key-box').classList.toggle('hidden')">⚙️ API Key</button>
+       ${
+         isAdmin || !keyCount
+           ? `<button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('pq-key-box').classList.toggle('hidden')">⚙️ API Key</button>`
+           : ""
+       }
      </div>
 
      <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
-       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">
-         ${isAdmin ? "Group Gemini API Keys (Multi-Key Supported)" : "Your Private Gemini API Key"}
-       </div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-         Separate multiple free keys with <b>commas (,)</b> for automatic rotation.
-       </p>
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Key</div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Apni free Gemini API key yahan save karo (sirf tumhare browser me safe rahegi).</p>
        <div style="display:flex;gap:6px;">
-         <input type="password" id="pq-key-in" placeholder="AIzaSy..., AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
-         <button type="button" class="btn btn-sm btn-outline" style="padding:6px 9px;" title="Show/Hide" onclick="cbtToggleKeyInputEye('pq-key-in', this)">👁️</button>
+         <input type="password" id="pq-key-in" placeholder="AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
          <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
        </div>
      </div>
@@ -3599,7 +3614,7 @@ async function openPersonalQuizCreator() {
        </div>
        <div class="form-group">
          <label>Chapter / Topic Name</label>
-         <input type="text" id="pq-title" placeholder="e.g., Mughal Empire / Polity Ch-2" />
+         <input type="text" id="pq-title" placeholder="Jaise: Mughal Vansh / Polity Ch-2" />
        </div>
      </div>
 
@@ -3611,10 +3626,10 @@ async function openPersonalQuizCreator() {
        <div class="form-group">
          <label>Negative Marking</label>
          <select id="pq-neg">
-           <option value="0.25" selected>-0.25 per wrong (1/4)</option>
+           <option value="0.25" selected>1/4 (-0.25)</option>
            <option value="0">No Negative (0)</option>
-           <option value="0.33">-1/3 per wrong (exact 0.333)</option>
-           <option value="0.5">-0.50 per wrong (1/2)</option>
+           <option value="0.33">1/3 (-0.33)</option>
+           <option value="0.5">1/2 (-0.50)</option>
          </select>
        </div>
      </div>
@@ -3622,32 +3637,32 @@ async function openPersonalQuizCreator() {
      <div class="ai-mode-grid" style="margin-bottom:10px;">
        <button type="button" id="pq-tab-ai" class="ai-mode-btn active" onclick="switchPqCreatorTab('ai')">
          <div class="ai-mode-title">📸 Photo → AI</div>
-         <div class="ai-mode-sub">Auto MCQs from book/note photos</div>
+         <div class="ai-mode-sub">Book / Notes photo se auto MCQs</div>
        </button>
        <button type="button" id="pq-tab-bulk" class="ai-mode-btn" onclick="switchPqCreatorTab('bulk')">
          <div class="ai-mode-title">📋 Bulk Paste</div>
-         <div class="ai-mode-sub">Paste text or JSON from Gemini App</div>
+         <div class="ai-mode-sub">Text / Gemini App se paste karo</div>
        </button>
      </div>
 
      <!-- AI PHOTO SECTION -->
      <div id="pq-sec-ai">
        <div class="filter-bar" style="margin:0 0 10px;">
-         <button type="button" id="pq-m-gen" class="filter-pill active" onclick="setPqAiMode('generate')">📖 From Book / Notes</button>
-         <button type="button" id="pq-m-ext" class="filter-pill" onclick="setPqAiMode('extract')">🎯 Extract PYQs</button>
+         <button type="button" id="pq-m-gen" class="filter-pill active" onclick="setPqAiMode('generate')">📖 Book/Notes se Banao</button>
+         <button type="button" id="pq-m-ext" class="filter-pill" onclick="setPqAiMode('extract')">🎯 PYQ Extract Karo</button>
        </div>
 
        <label class="ai-upload-zone" for="pq-file-in">
          <div style="font-size:21px;margin-bottom:2px;">📷</div>
-         <div style="font-weight:800;font-size:13px;color:var(--navy);">Select 1–4 Study Pages or PDF</div>
-         <div class="muted" style="font-size:11.5px;margin-top:2px;">Choose from Camera, Gallery, or PDF</div>
+         <div style="font-weight:800;font-size:13px;color:var(--navy);">Aaj Padhe Hue 1–4 Pages ya PDF Chuno</div>
+         <div class="muted" style="font-size:11.5px;margin-top:2px;">Camera, Gallery ya direct PDF select karo</div>
          <input type="file" id="pq-file-in" accept="image/*,application/pdf" multiple class="hidden" onchange="handlePqFilesPicked(this)" />
        </label>
        <div id="pq-thumb-grid" class="ai-thumb-grid"></div>
 
        <div class="grid-2" id="pq-ai-count-row">
          <div class="form-group">
-           <label>How Many Questions?</label>
+           <label>Kitne Questions?</label>
            <select id="pq-q-count">
              <option value="10">10 Questions</option>
              <option value="15">15 Questions</option>
@@ -3679,7 +3694,7 @@ async function openPersonalQuizCreator() {
            <label>AI Quality Engine</label>
            <select id="pq-model-pref">
              <option value="smart" selected>Auto: 4 Hydrogen First</option>
-             <option value="strict">Strict: 4 Hydrogen Only</option>
+             <option value="strict">Strict: Sirf 4 Hydrogen</option>
            </select>
          </div>
        </div>
@@ -3687,39 +3702,31 @@ async function openPersonalQuizCreator() {
        <div id="pq-progress-note" class="hidden" style="margin-bottom:10px;"></div>
 
        <button type="button" id="btn-pq-generate" class="btn btn-ai-magic btn-full" onclick="runPersonalAiQuizGen()">
-         ✨ Create Private Quiz (No-Spoiler)
+         ✨ Private Quiz Banao (No-Spoiler)
        </button>
      </div>
 
      <!-- BULK PASTE / PRO FALLBACK SECTION -->
      <div id="pq-sec-bulk" class="hidden">
        <p class="muted" style="font-size:12px;margin-bottom:8px;">
-         Paste JSON from Gemini App or formatted MCQ text — check privately before saving. Answers stay collapsed until opened.
+         Gemini App se bana JSON ya normal MCQ text paste karo — seedha private blind exam start ho jayega.
        </p>
-       <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="Paste JSON or numbered MCQs (A–D + Ans) here..."></textarea>
+       <textarea id="pq-bulk-text" style="min-height:130px;font-size:12.5px;line-height:1.45;" placeholder="JSON ya numbered MCQs (A-D + Ans) yahan paste karo..."></textarea>
        <button type="button" class="btn btn-purple btn-full" style="margin-top:8px;" onclick="buildPersonalQuizFromBulk()">
-         ✓ Prepare Questions
+         ✓ Questions Ready Karo
        </button>
      </div>
 
      <!-- READY TO START BOX (ANSWERS HIDDEN FOR REAL EXAM FEEL) -->
      <div id="pq-ready-box" class="hidden" style="margin-top:12px;"></div>`
   );
-  cbtTakeLaunchForm("personal",d=>{
-    if(d.tab==="bulk")switchPqCreatorTab("bulk");
-    for(const id of cbtFieldIds({},true)){
-      const el=document.getElementById(id);
-      if(el && typeof d.fields[id]==="string")el.value=d.fields[id];
-    }
-    return true;
-  });
 }
 
 async function savePqLocalKey() {
-  const val = ((document.getElementById("pq-key-in") && document.getElementById("pq-key-in").value) || "").trim();
+  const val = (document.getElementById("pq-key-in").value || "").trim();
   const keys = parseAiKeysList(val);
   if (!keys.length) {
-    showToast("Paste at least 1 valid Gemini API key!", "warn");
+    showToast("Sahi Gemini API Key daalo!", "warn");
     return;
   }
   if (currentUser && currentUser.role === "admin") {
@@ -3727,7 +3734,7 @@ async function savePqLocalKey() {
   } else {
     if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
     aiCachedKeyRaw = keys.join(", ");
-    showToast(`${keys.length} personal API ${keys.length === 1 ? "key" : "keys"} saved!`, "success");
+    showToast("Tumhari personal API key private cloud me save ho gayi!", "success");
   }
   openPersonalQuizCreator();
 }
@@ -3764,7 +3771,7 @@ function handlePqFilesPicked(inputEl) {
     if (pqFiles.length < 4) pqFiles.push(f);
   });
   if (picked.length > 4 || pqFiles.length >= 4) {
-    showToast("You can select up to 4 pages at a time.");
+    showToast("Ek baar me max 4 pages select kar sakte ho.");
   }
   inputEl.value = "";
   renderPqThumbs();
@@ -3798,15 +3805,13 @@ async function renderPqThumbs() {
     .join("");
 }
 
-async function saveGeneratedPersonalQuiz(questions, sourceLabel, canRender=()=>true) {
-  const session = cbtSession();
-  if (!cbtValid(session)) return;
+async function saveGeneratedPersonalQuiz(questions, sourceLabel) {
   const category = (document.getElementById("pq-category") && document.getElementById("pq-category").value) || "Other";
   const rawTitle = (document.getElementById("pq-title") && document.getElementById("pq-title").value.trim()) || "";
   const timeMin = Math.max(1, parseInt((document.getElementById("pq-time") && document.getElementById("pq-time").value) || "15", 10) || 15);
   const negMark = parseFloat((document.getElementById("pq-neg") && document.getElementById("pq-neg").value) || "0.25") || 0;
 
-  const cleanQs = cbtQuestions(questions).map((q) => {
+  const cleanQs = questions.map((q) => {
     const o = {
       id: q.id || uid("pq"),
       text: q.text,
@@ -3814,7 +3819,6 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel, canRender=()=>t
       correct: q.correct
     };
     if (q.topic) o.topic = q.topic;
-    if(q.revisionLine)o.revisionLine=q.revisionLine;
     if (q.explanation) o.explanation = q.explanation;
     return o;
   });
@@ -3847,7 +3851,6 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel, canRender=()=>t
     .collection("quizzes")
     .doc(quizId)
     .set(quizObj);
-  if (!cbtValid(session)) return;
 
   if (pqCache.uid === currentUser.id) {
     pqCache.list.unshift(quizObj);
@@ -3855,7 +3858,6 @@ async function saveGeneratedPersonalQuiz(questions, sourceLabel, canRender=()=>t
     pqCache = { uid: currentUser.id, list: [quizObj] };
   }
 
-  if(!canRender())return;
   pqDraftQuiz = quizObj;
   renderPqReadyLaunchBox(quizObj);
 }
@@ -3867,13 +3869,13 @@ function renderPqReadyLaunchBox(quizObj) {
   box.innerHTML = `
     <div style="background:linear-gradient(135deg,#ecfdf5,#f0fdfa);border:1.5px solid #6ee7b7;border-radius:15px;padding:13px;">
       <div style="font-size:13.5px;font-weight:800;color:#065f46;">
-        🙈 ${quizObj.questions.length} Private Questions Ready! (Answers Hidden)
+        🙈 ${quizObj.questions.length} Private Questions Ready! (Answers Chhupe Hain)
       </div>
       <div class="muted" style="font-size:12px;margin-top:3px;color:#047857;">
-        <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Saved to your private cloud.
+        <b>${esc(quizObj.title)}</b> • ${quizObj.timeMin} Min • +${quizObj.marksPerQ} / -${quizObj.negMark} • Tumhare private cloud me save ho gaya hai.
       </div>
       <div class="btn-row" style="margin-top:10px;">
-        <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${escJs(quizObj.id)}')">
+        <button type="button" class="btn btn-success btn-full" onclick="closeModal(); startPersonalExam('${quizObj.id}')">
           ▶ Start Private Exam Now &rarr;
         </button>
       </div>
@@ -3895,12 +3897,13 @@ async function runPersonalAiQuizGen() {
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
   if (!apiKeys.length) {
-    showToast(CBT_AI_PAUSED, "warn");
+    document.getElementById("pq-key-box").classList.remove("hidden");
+    showToast("Pehle AI API Key set karo (ya Admin se bolo save kare).", "warn");
     return;
   }
 
   if (!pqFiles.length) {
-    showToast("Please select at least 1 photo or PDF first!", "warn");
+    showToast("Pehle book ya notes ka kam se kam 1 photo chuno!", "warn");
     return;
   }
 
@@ -3915,7 +3918,7 @@ async function runPersonalAiQuizGen() {
   noteEl.classList.remove("hidden");
 
   const startedMs = Date.now();
-  let statusText = "⏳ Preparing images...";
+  let statusText = "⏳ Photo ready ho rahi hai...";
   let lastUsedModel = "";
 
   noteEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;"><span id="pq-live-msg"></span> (<span id="pq-live-sec">0</span>s)</div>`;
@@ -3945,7 +3948,7 @@ ${lang === "English" ? "Translate all Hindi questions and options into 100% pure
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A","topic":"short topic","explanation":"• Direct answer concept\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
 
       const resObj = await callGeminiVisionBatch(apiKeys, imageParts, sysPrompt, usrPrompt, modelPref, (model, tag) => {
-        statusText = `🎯 ${model} (${tag}) extracting MCQs...`;
+        statusText = `🎯 ${model} (${tag}) MCQs extract kar raha hai...`;
         updateBanner();
       });
       lastUsedModel = resObj.usedModel;
@@ -3964,9 +3967,9 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         try {
           const resObj = await callGeminiVisionBatch(apiKeys, imageParts, systemPrompt, userPrompt, modelPref, (model, tag) => {
             const bTag = batches.length > 1 ? ` [Batch ${b + 1}/${batches.length}]` : "";
-            statusText = `🧠 ${model} (${tag})${bTag} generating ${batchSize} Qs...`;
+            statusText = `🧠 ${model} (${tag})${bTag} ${batchSize} Qs bana raha hai...`;
             updateBanner();
-          }, b);
+          });
           lastUsedModel = resObj.usedModel;
           resObj.questions.forEach((q) => {
             const sig = q.text.toLowerCase().replace(/\s+/g, " ").trim();
@@ -3983,23 +3986,23 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     }
 
     if (!collected.length) {
-      throw new Error("Could not read the photo clearly. Try again with a clearer image.");
+      throw new Error("Photo clear nahi padh paya. Saaf photo ke saath dobara try karo.");
     }
     if (pqCreatorMode === "generate" && typeof cbtRandomizeGeneratedQuiz === "function") {
       collected = cbtRandomizeGeneratedQuiz(collected, { shuffleOrder: true, balanceOptions: true });
     }
 
-    statusText = "☁️ Saving to your private cloud...";
+    statusText = "☁️ Private cloud me save ho raha hai...";
     updateBanner();
     await saveGeneratedPersonalQuiz(collected, `AI (${lastUsedModel || "Gemini"})`);
 
     const totalSec = Math.max(1, Math.round((Date.now() - startedMs) / 1000));
-    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${collected.length} Qs for review via <b>${esc(lastUsedModel)}</b> (${totalSec}s)</div>`;
+    noteEl.innerHTML = `<div class="chip ready" style="width:100%;text-align:center;">🚀 ${collected.length} Qs Ready via <b>${esc(lastUsedModel)}</b> (${totalSec}s)</div>`;
     haptic(22);
   } catch (err) {
     console.error(err);
-    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation failed.")}</div>`;
-    showToast(err.message || "AI request failed.", "warn");
+    noteEl.innerHTML = `<div class="bulk-error-box">${esc(err.message || "AI generation fail ho gaya.")}</div>`;
+    showToast(err.message || "AI fail ho gaya.", "warn");
   } finally {
     clearInterval(clock);
     btn.disabled = false;
@@ -4009,7 +4012,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 async function buildPersonalQuizFromBulk() {
   const raw = (document.getElementById("pq-bulk-text").value || "").trim();
   if (!raw) {
-    showToast("Please paste your questions first!", "warn");
+    showToast("Pehle questions paste karo!", "warn");
     return;
   }
   let list = extractJsonArrayFromAiText(raw);
@@ -4017,7 +4020,7 @@ async function buildPersonalQuizFromBulk() {
     list = parseBulkText(raw, "").valid;
   }
   if (!list.length) {
-    showToast("Invalid format — paste valid JSON or A–D + Ans text.", "warn");
+    showToast("Format sahi nahi mila — valid JSON ya A-D + Ans format paste karo.", "warn");
     return;
   }
 
@@ -4025,10 +4028,10 @@ async function buildPersonalQuizFromBulk() {
   try {
     await saveGeneratedPersonalQuiz(list, "Bulk Paste");
     haptic(18);
-    showToast(`${list.length} private questions ready!`, "success");
+    showToast(`${list.length} Private questions ready ho gaye!`, "success");
   } catch (err) {
     console.error(err);
-    showToast("Save failed! Check your connection.", "warn");
+    showToast("Save fail ho gaya! Firestore Rules check karo.", "warn");
   } finally {
     setLoading(false);
   }

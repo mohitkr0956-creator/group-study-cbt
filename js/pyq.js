@@ -424,7 +424,23 @@ async function fetchPyqQuestions(pyqId, force = false) {
   return req;
 }
 
-function sanitizePyqQuestionForSave(q) { return cbtQuestion(q); }
+function sanitizePyqQuestionForSave(q) {
+  const clean = {
+    id: q.id || uid("pq"),
+    text: String(q.text || "").trim(),
+    options: {
+      A: String((q.options && q.options.A) || "").trim(),
+      B: String((q.options && q.options.B) || "").trim(),
+      C: String((q.options && q.options.C) || "").trim(),
+      D: String((q.options && q.options.D) || "").trim()
+    },
+    correct: String(q.correct || "A").trim().toUpperCase().slice(0, 1)
+  };
+  if (q.explanation && String(q.explanation).trim()) clean.explanation = String(q.explanation).trim();
+  if (q.examTag && String(q.examTag).trim()) clean.examTag = String(q.examTag).trim();
+  if (q.section && String(q.section).trim()) clean.section = String(q.section).trim();
+  return clean;
+}
 
 async function savePyqToCloud(metaObj, questionsArr) {
   const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(sanitizePyqQuestionForSave);

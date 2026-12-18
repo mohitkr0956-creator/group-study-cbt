@@ -21,7 +21,6 @@ let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: 
 let aiLiveModelsByKey = {};      // key -> Set(modelNames)
 let aiKeyModelSupport = {};      // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
-let aiGlobalKeyCursor = 0;
 let aiModelCooldown = {};        // backward-compat map
 let aiModelKeyCooldown = {};     // `${model}::${keyIdx}` -> timestamp ms
 let aiModelKeyDailyDead = {};    // `${model}::${keyIdx}` -> true (skip rest of session)
@@ -386,7 +385,7 @@ async function prepareMediaPartsForAi(files) {
     list.map((f) => {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
       if (isPdf) return readPdfAsBase64ForAi(f);
-      return compressImageForAi(f, 1150, 0.78);
+      return compressImageForAi(f, 1350, 0.82);
     })
   );
 }
@@ -438,13 +437,15 @@ async function cbtCallGeminiUnified({
 
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
 
-  // STRICT QUALITY PRIORITY: Always try gemini-4-hydrogen FIRST (never let fallback 3.8/3.6 flash override #1!)
-  const mainOrdered = primaryPool.slice();
+  const mainOrdered = [];
+  if (!useJudgeTier && !isShortLineTask && aiLastGoodMainModel && primaryPool.includes(aiLastGoodMainModel)) {
+    mainOrdered.push(aiLastGoodMainModel);
+  }
+  primaryPool.forEach((m) => {
+    if (!mainOrdered.includes(m)) mainOrdered.push(m);
+  });
 
-  const startOff = keyStartOffset > 0
-    ? keyStartOffset % Math.max(1, apiKeys.length)
-    : (aiGlobalKeyCursor++ % Math.max(1, apiKeys.length));
-  const keyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
+  const keyOrder = apiKeys.map((_, i) => (i + keyStartOffset) % apiKeys.length);
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
@@ -548,7 +549,6 @@ async function cbtCallGeminiUnified({
     for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
       const model = modelList[mIdx];
       const isLite = model.includes("lite");
-      let modelTimeouts = 0;
 
       for (let pos = 0; pos < keyOrder.length; pos++) {
         const kIdx = keyOrder[pos];
@@ -566,8 +566,7 @@ async function cbtCallGeminiUnified({
         if (typeof onModelSwitch === "function") {
           const keyNote = apiKeys.length > 1 ? ` Key ${kIdx + 1}` : "";
           const searchNote = wantSearch ? " 🌐" : "";
-          const prevNote = mIdx > 0 && attemptLogs.length ? ` • prev: ${attemptLogs[attemptLogs.length - 1].slice(0, 34)}` : "";
-          onModelSwitch(model, `${isLite ? "Lite" : passTag}${searchNote}${keyNote}${prevNote}`);
+          onModelSwitch(model, `${isLite ? "Lite" : passTag}${searchNote}${keyNote}`);
         }
 
         try {
@@ -588,8 +587,14 @@ async function cbtCallGeminiUnified({
               const e2 = await res.clone().json().catch(() => ({}));
               const m2 = (e2.error && e2.error.message) || "";
               if (/think|budget|level/i.test(m2) && !aiNoThinkCfgModels[model]) {
-                aiNoThinkCfgModels[model] = true;
-                res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
+                if (!aiThinkLevelModels[model] && !/^gemini-2\.5/i.test(model)) {
+                  aiThinkLevelModels[model] = true;
+                  res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
+                }
+                if (!res.ok && res.status === 400) {
+                  aiNoThinkCfgModels[model] = true;
+                  res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
+                }
               }
             }
             if (!res.ok && res.status === 400 && activeSearch) {
@@ -664,9 +669,9 @@ async function cbtCallGeminiUnified({
               };
             }
 
-            attemptLogs.push(`${model} K${kIdx + 1}: Empty (${finReason || "NO_JSON"})`);
-            aiModelKeyCooldown[pk] = Date.now() + 15000;
-            continue;
+            attemptLogs.push(`${model}: Empty (${finReason || "NO_JSON"})`);
+            aiModelKeyCooldown[pk] = Date.now() + 18000;
+            break;
           }
 
           const errData = await res.json().catch(() => ({}));
@@ -709,27 +714,20 @@ async function cbtCallGeminiUnified({
           }
 
           const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 70)})` : "";
-          attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
-          if (res.status === 404) {
-            aiModelKeyCooldown[pk] = Date.now() + 60000;
-            break; // Model ID doesn't exist -> skip to next model
-          }
-          if (res.status === 503 || res.status === 500 || res.status === 400) {
+          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
+          if (res.status === 503 || res.status === 500 || res.status === 404 || res.status === 400) {
             if (res.status === 503) saw503 = true;
-            aiModelKeyCooldown[pk] = Date.now() + 20000;
-            if (res.status === 400) break;
-            continue; // 503/500 transient -> try next key on same model first!
+            aiModelKeyCooldown[pk] = Date.now() + 25000;
+            if (aiLastGoodMainModel === model) aiLastGoodMainModel = "";
+            break;
           }
         } catch (err) {
           if (err && err.name === "AbortError") {
             sawTimeout = true;
-            modelTimeouts++;
-            attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-            aiModelKeyCooldown[pk] = Date.now() + 25000;
-            if (modelTimeouts < 2 && pos + 1 < keyOrder.length) continue;
+            attemptLogs.push(`${model}: Timeout`);
+            aiModelKeyCooldown[pk] = Date.now() + 30000;
           } else {
-            attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
-            if (pos + 1 < keyOrder.length) continue;
+            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
           }
           break;
         }
@@ -869,120 +867,6 @@ function cbtSanitizePromptField(str = "") {
     .trim();
 }
 
-// Identity is scoped to a chapter and its current question content.
-function cbtReviewToken(q) {
-  let hash = 2166136261;
-  for (const ch of JSON.stringify([q.id,q.text,...["A","B","C","D"].map(k=>q.options?.[k]),q.correct]))
-    hash = Math.imul(hash ^ ch.codePointAt(0),16777619);
-  return (hash >>> 0).toString(36);
-}
-function cbtConfidence(v) { return Number.isInteger(v) && v >= 0 && v <= 100; }
-function cbtJudgeRows(expected, rows, manual = false) {
-  const accepted = [], pending = [];
-  const grouped = new Map();
-  for (const row of rows || []) {
-    if (!Number.isInteger(row?.idx) || !expected[row.idx]) continue;
-    grouped.set(row.idx,grouped.has(row.idx) ? null : row);
-  }
-  expected.forEach((sup,i) => {
-    const row = grouped.get(i), answer = cbtAnswer(row?.correct);
-    const verdict = row?.verdict;
-    if (!row || ((manual || row.qId != null) && row.qId !== sup.qId) ||
-        !cbtConfidence(row.confidence) || row.confidence < 90 ||
-        !["old_correct","ai_correct","bad_question","bad_options","outdated"].includes(verdict) ||
-        (verdict === "ai_correct" && (!answer || answer === sup.oldCorrect)) ||
-        (verdict === "old_correct" && row.correct && answer !== sup.oldCorrect) ||
-        !cbtScalar(row.explanation)) pending.push(sup);
-    else accepted.push({...row,correct:answer});
-  });
-  return {accepted,pending};
-}
-function cbtAuditComplete(st) {
-  return !!st.totalTargetQs && st.scannedQsCount === st.totalTargetQs &&
-    !st.pendingPass1Work?.length && !st.pendingPass2Suspects?.length && !st.missingBanks?.length;
-}
-function cbtReviewRows(st, ids, rows, merge) {
-  const expected = new Map(), replies = new Map(), missing = [];
-  ids.forEach((pid,c) => {
-    const bank = st.loadedBanks[pid];
-    if (!bank?.length || bank.some(q=>!q.id) || new Set(bank.map(q=>q.id)).size !== bank.length) {
-      missing.push(pid);
-      return;
-    }
-    bank.forEach((q,qIdx) => {
-      const key = JSON.stringify([pid,q.id,cbtReviewToken(q)]);
-      expected.set(c + "/" + qIdx,{key,q,pyqId:pid,qIdx,idx:expected.size});
-    });
-  });
-  for (const row of rows) {
-    if (!Number.isInteger(row?.c) || !Number.isInteger(row.q)) continue;
-    const key = row.c + "/" + row.q;
-    replies.set(key,replies.has(key) ? null : row);
-  }
-  const done = new Set(merge ? st.reviewedKeys : []), accepted = [], pending = [];
-  let reviewed = 0;
-  for (const [pos,w] of expected) {
-    if (done.has(w.key)) { reviewed++; continue; }
-    const r = replies.get(pos);
-    const ans = cbtAnswer(r?.correct);
-    const exp = cbtScalar(r?.explanation ?? r?.exp);
-    const fault = ["bad_question","bad_options","outdated"].includes(r?.verdict);
-    const ok = ["ok","old_correct"].includes(r?.verdict);
-    if (!r || r.qId !== w.q.id || r.ref !== cbtReviewToken(w.q) ||
-        !cbtConfidence(r.confidence) || r.confidence < 90 ||
-        (st.auditMode !== "audit_only" && !exp) ||
-        (st.auditMode === "exp_only" && !ok) ||
-        (ok && r.correct && ans !== w.q.correct) ||
-        (!ok && !fault && !(r.verdict === "ai_correct" && ans && ans !== w.q.correct))) {
-      pending.push(w);
-      continue;
-    }
-    done.add(w.key);
-    reviewed++;
-    accepted.push({...r,correct:ans,explanation:exp});
-  }
-  const partial = missing.length || pending.length || accepted.length !== rows.length;
-  if (partial && accepted.length && !confirm("Partial reply. Review " + accepted.length +
-      " matched rows? Unmatched and incomplete items will stay pending.")) return null;
-  Object.assign(st,{reviewedKeys:[...done], missingBanks:missing, pendingPass1Work:pending,
-    totalTargetQs:expected.size, scannedQsCount:reviewed, scannedChaptersCount:ids.length-missing.length});
-  st.scannedDone = cbtAuditComplete(st);
-  return accepted;
-}
-function cbtStrictReply(raw,onPartial) {
-  try {
-    const parsed = JSON.parse(raw);
-    const rows = Array.isArray(parsed) ? parsed : parsed?.items ?? parsed?.questions;
-    if (!Array.isArray(rows)) return null;
-    if (parsed.finishReason && parsed.finishReason !== "STOP") {
-      onPartial?.(rows);
-      if (!confirm("Incomplete output. Review the recovered rows before using them?")) return null;
-    }
-    return rows;
-  } catch (_) {
-    const rows = recoverPartialJsonObjects(raw);
-    onPartial?.(rows);
-    return rows.length && confirm("Malformed JSON. Review only the recovered complete objects?") ? rows : null;
-  }
-}
-function cbtSavedOutput(res) {
-  const questions = [], quarantine = [], ids = new Set();
-  for (const row of res?.items || []) {
-    try {
-      const q = cbtQuestion(row);
-      if (ids.has(q.id) || !q.explanation || (res.finishReason && res.finishReason !== "STOP")) throw Error();
-      ids.add(q.id);
-      questions.push({...q,_checked:false});
-    } catch (_) { quarantine.push(row); }
-  }
-  if (quarantine.length) {
-    const saved = cbtHoldRows(quarantine);
-    showToast(quarantine.length + " incomplete or invalid rows. " + (saved ? "Check Account → Incomplete imports." : "Local backup incomplete. Keep original output."), "warn");
-    if (questions.length && !confirm("Review just the complete subset?")) quarantine.push(...questions.splice(0));
-  }
-  return { questions,quarantine,usedModel:res?.usedModel };
-}
-
 function cbtFormatQuestionBlockForProPrompt(cIdx, qIdx, q, includeSaved = true) {
   const o = q.options || {};
   const qText = cbtSanitizePromptField(q.text).replace(/\n/g, " \\n ");
@@ -990,7 +874,7 @@ function cbtFormatQuestionBlockForProPrompt(cIdx, qIdx, q, includeSaved = true) 
   const optB = cbtSanitizePromptField(o.B).replace(/\n/g, " ");
   const optC = cbtSanitizePromptField(o.C).replace(/\n/g, " ");
   const optD = cbtSanitizePromptField(o.D).replace(/\n/g, " ");
-  return `[c:${cIdx},q:${qIdx},qId:${q.id},ref:${cbtReviewToken(q)}] Q: ${qText}\n  A) ${optA}\n  B) ${optB}\n  C) ${optC}\n  D) ${optD}${includeSaved ? `\n  SavedAns: ${q.correct}` : ""}`;
+  return `[c:${cIdx},q:${qIdx}] Q: ${qText}\n  A) ${optA}\n  B) ${optB}\n  C) ${optC}\n  D) ${optD}${includeSaved ? `\n  SavedAns: ${q.correct}` : ""}`;
 }
 
 function cbtBuildProPromptHeader(lang, mode, totalQs, partLabel = "") {
@@ -1014,8 +898,7 @@ RULES:
 3. Keep exact "c" and "q" index numbers from [c:X,q:Y]. Do NOT skip any question.
 
 Return ONLY a valid JSON array:
-Copy qId and ref exactly. Include an integer confidence from 0 to 100 for each row.
-[{"qId":"...","ref":"...","confidence":0,"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+[{"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
   }
@@ -1023,7 +906,7 @@ QUESTIONS:`;
   const includeOkRule =
     mode === "audit_and_exp"
       ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \n, 35–48 words total).`
-      : `3. Include every row, even correct ones with verdict "ok".`;
+      : `3. SKIP CORRECT QUESTIONS: Do NOT include questions where SavedAns is already 100% correct. If ALL questions are correct, return [].`;
 
   return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
 ${langRule}
@@ -1043,8 +926,7 @@ ${includeOkRule}
 6. Keep exact "c" and "q" numbers from [c:X,q:Y].
 
 Return ONLY a valid JSON array:
-Copy qId and ref exactly. Include an integer confidence from 0 to 100 for each row.
-[{"qId":"...","ref":"...","confidence":0,"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"|"ok","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 QUESTIONS:`;
 }
@@ -1123,7 +1005,7 @@ function cbtBuildProPass2ReverifyPrompt(lang, flaggedItems) {
     .map((m, idx) => {
       const o = m.options || {};
       const qText = cbtSanitizePromptField(m.text).replace(/\n/g, " \\n ");
-      return `[idx:${idx},qId:${m.qId}] Q: ${qText}
+      return `[idx:${idx}] Q: ${qText}
   A) ${cbtSanitizePromptField(o.A)}
   B) ${cbtSanitizePromptField(o.B)}
   C) ${cbtSanitizePromptField(o.C)}
@@ -1149,8 +1031,7 @@ Choose ONE exact "verdict" for every [idx:N]:
 NEVER use LaTeX ($...$, \\frac, \\text{}). Use clean plain Unicode only.
 
 Return ONLY a valid JSON array for ALL ${flaggedItems.length} items:
-Copy qId exactly and include integer confidence from 0 to 100.
-[{"idx":0,"qId":"...","confidence":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
+[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\n• High-yield related exam fact 1\n• High-yield related exam fact 2"}]
 
 FLAGGED QUESTIONS FOR 2ND-PASS FINAL CHECK:
 
@@ -1176,17 +1057,16 @@ function cbtDownloadTextFile(filename, textContent) {
 
 function cbtSaveProAuditSession(payload) {
   try {
-    if (!currentUser) return;
-    localStorage.setItem(cbtOwnerKey(CBT_AI_PRO_SESSION_KEY), JSON.stringify({ ...payload, uid: currentUser.id, savedAt: Date.now() }));
+    localStorage.setItem(CBT_AI_PRO_SESSION_KEY, JSON.stringify({ ...payload, savedAt: Date.now() }));
   } catch (_) {}
 }
 
 function cbtLoadProAuditSession() {
   try {
-    const raw = localStorage.getItem(cbtOwnerKey(CBT_AI_PRO_SESSION_KEY));
+    const raw = localStorage.getItem(CBT_AI_PRO_SESSION_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
-    if (!obj || !currentUser || obj.uid !== currentUser.id || Date.now() - (obj.savedAt || 0) > 6 * 60 * 60 * 1000) return null;
+    if (!obj || Date.now() - (obj.savedAt || 0) > 6 * 60 * 60 * 1000) return null;
     return obj;
   } catch (_) {
     return null;
@@ -1196,8 +1076,7 @@ function cbtLoadProAuditSession() {
 /* =========================================================
    8. BACKWARD-COMPATIBLE WRAPPERS FOR premium.js & pyq.js
 ========================================================= */
-async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0) {
-  const isStrict = modelPref === "strict";
+async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch) {
   const res = await cbtCallGeminiUnified({
     apiKeys,
     mediaParts,
@@ -1206,12 +1085,11 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     modelPref: modelPref || "smart",
     useJudgeTier: false,
     responseSchema: CBT_AI_SCHEMAS.mcqArray,
-    thinkingLevel: isStrict ? "HIGH" : "MEDIUM",
-    thinkingBudget: isStrict ? 4096 : 2048,
-    temperature: 0.35,
+    thinkingLevel: "HIGH",
+    thinkingBudget: 4096,
+    temperature: 0.45,
     maxOutputTokens: 65536,
-    timeoutMs: isStrict ? 110000 : 85000,
-    keyStartOffset,
+    timeoutMs: 120000,
     onModelSwitch
   });
 
@@ -1374,403 +1252,11 @@ function cbtRandomizeGeneratedQuiz(questions, opts = {}) {
   });
 }
 
-// DEV-B10 • offline maths and read-only inspection. These pure functions are
-// also used inside the dedicated worker. Imported text is always data.
-function cbtEduGenerate(topic, count, random=Math.random) {
-  const labels={sum:"Addition",product:"Multiplication",percent:"Percentage",mean:"Average",linear:"Linear equations"};
-  if (!Object.hasOwn(labels,topic) || !Number.isInteger(count) || count<1 || count>50)
-    throw Error("Choose a topic and 1–50 questions.");
-  const out=[], seen=new Set(), pick=n=>Math.floor(random()*n);
-  // Unique operand pairs, even if the random source repeats.
-  const start=pick(600);
-  for(let i=0;i<count;i++){
-    const n=(start+137*i)%600, a=2+n%20,b=2+Math.floor(n/20);
-    let text,v,explanation,revisionLine;
-    if(topic==="sum"){
-      v=a*10+b;text=`${a*10} + ${b} = ?`;
-      explanation=`${a*10} + ${b-b%10} + ${b%10} = ${v}.`;
-      revisionLine="Add tens first, then units.";
-    } else if(topic==="product"){
-      text=`${a} × ${b} = ?`;v=a*b;
-      explanation=`${a} × (${b-1} + 1) = ${a*(b-1)} + ${a} = ${v}.`;
-      revisionLine="Distribute multiplication over addition.";
-    } else if(topic==="percent"){
-      text=`${5*a}% of ${20*b} = ?`;v=a*b;
-      explanation=`(${5*a} × ${20*b}) ÷ 100 = ${v}.`;
-      revisionLine="p% of N = p × N ÷ 100.";
-    } else if(topic==="mean"){
-      text=`Mean of ${a}, ${b} and ${2*a+2*b} = ?`;v=a+b;
-      explanation=`(${a} + ${b} + ${2*a+2*b}) ÷ 3 = ${v}.`;
-      revisionLine="Mean = sum ÷ number of values.";
-    } else {
-      text=`Solve for x: ${a}x + ${b} = ${a*b+b}`;v=b;
-      explanation=`Subtract ${b} from both sides. ${a}x = ${a*b}, so x = ${v}.`;
-      revisionLine="Undo addition, then divide by the coefficient.";
-    }
-    if(seen.has(text))throw Error("Duplicate template.");
-    seen.add(text);
-    const opts=[v,v+1,v-1,v+a];
-    for(let j=3;j>0;j--){const k=pick(j+1);[opts[k],opts[j]]=[opts[j],opts[k]];}
-    out.push({text,options:Object.fromEntries(opts.map((x,k)=>["ABCD"[k],String(x)])),
-      correct:"ABCD"[opts.indexOf(v)],explanation,revisionLine,topic:labels[topic]});
+// Required by js/app.js live exam paper integrity check
+function cbtReviewToken(q) {
+  let hash = 2166136261;
+  for (const ch of JSON.stringify([q.id, q.text, ...["A", "B", "C", "D"].map((k) => q.options?.[k]), q.correct])) {
+    hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
   }
-  return out;
-}
-
-// Exact rationals prevent rounding errors. Only complete, bounded expressions
-// match. Units, approximations, mixed prose and ambiguous syntax stay manual.
-function cbtEduNumber(value){
-  const s=cbtScalar(value).replace(/[०-९]/g,k=>String(k.charCodeAt(0)-2406)).replace(/−/g,"-");
-  const m=s.match(/^([+-]?\d{1,12})(?:\.(\d{1,9})|\/(\d{1,12}))?$/);
-  if(!m)return null;
-  const den=m[3]?BigInt(m[3]):10n**BigInt((m[2]||"").length);
-  return den?[BigInt(m[1]+(m[2]||"")),den]:null;
-}
-function cbtEduMath(text){
-  const s=text.replace(/[०-९]/g,k=>String(k.charCodeAt(0)-2406)).replace(/−/g,"-")
-    .replace(/^(?:what is|calculate|evaluate|find|solve for x|हल करें)\s*:?\s+/i,"")
-    .replace(/\s*=?\s*\?\s*$/,"").trim();
-  if(s.length>140)return null;
-  let m=s.match(/^([+-]?\d{1,12}(?:\.\d{1,9})?)\s*([+\-×*/÷x])\s*([+-]?\d{1,12}(?:\.\d{1,9})?)$/i);
-  if(m){
-    const [a,b]=cbtEduNumber(m[1]), [c,d]=cbtEduNumber(m[3]);
-    switch(m[2]){
-      case "+":return [a*d+c*b,b*d];
-      case "-":return [a*d-c*b,b*d];
-      case "/":case "÷":return c?[a*d,b*c]:null;
-      default:return [a*c,b*d];
-    }
-  }
-  m=s.match(/^(\d+)\s*%\s*of\s*(\d+)$/i);
-  if(m)return [BigInt(m[1])*BigInt(m[2]),100n];
-  m=s.match(/^(\d+)\s*का\s*(\d+)\s*%$/);
-  if(m)return [BigInt(m[1])*BigInt(m[2]),100n];
-  m=s.match(/^(?:mean|average) of (\d+),\s*(\d+)(?:,|\s+and)\s*(\d+)$/i);
-  if(m)return [BigInt(m[1])+BigInt(m[2])+BigInt(m[3]),3n];
-  m=s.match(/^(\d+)x\s*([+-])\s*(\d+)\s*=\s*(-?\d+)$/i);
-  if(m && BigInt(m[1]))return [BigInt(m[4])+(m[2]==="+"?-1n:1n)*BigInt(m[3]),BigInt(m[1])];
-  return null;
-}
-function cbtEduGroups(input) {
-  if(input.generate)return [{rows:cbtEduGenerate(input.generate,input.count),title:"Maths"}];
-  const groups=[];
-  for(const src of input.sources){
-    const push=(rows,title,examTag,multi,partial)=>groups.push({
-      rows:Array.isArray(rows)&&rows.length?rows:[null], title:cbtScalar(title)||src.title||"",
-      examTag:cbtScalar(examTag),multi,partial,problem:src.problem});
-    if(src.rows || src.problem){push(src.rows);continue;}
-    const raw=(src.raw||"").trim().replace(/^```(?:json|text)?\s*/i,"").replace(/\s*```$/,"").trim();
-    if(!raw)throw Error("Paste questions first.");
-    let parsed,partial=false;
-    try{parsed=JSON.parse(raw);}
-    catch(_){
-      const first=raw.indexOf("["),last=raw.lastIndexOf("]");
-      if(!/^[\[{]/.test(raw) && first>=0 && last>first)try{parsed=JSON.parse(raw.slice(first,last+1));partial=true;}catch(_){}
-      if(!parsed && (/^[\[{]/.test(raw)||raw.includes('{"'))){
-        parsed=recoverPartialJsonObjects(raw);partial=true;
-      }
-      if(!parsed){push(parseBulkText(raw,"",true).inspection);continue;}
-    }
-    partial ||= !!parsed?.finishReason && parsed.finishReason!=="STOP";
-    const chapters=parsed?.chapters || (Array.isArray(parsed)&&parsed.some(c=>Array.isArray(c?.questions))?parsed:null);
-    if(Array.isArray(chapters)&&chapters.length){
-      chapters.forEach((c,i)=>push(c?.questions??(c?.text?[c]:null),c?.title||c?.chapter||c?.name||("Chapter "+(i+1)),c?.examTag||parsed.examTag,true,partial));
-    }else push(Array.isArray(parsed)?parsed:parsed?.items??parsed?.questions??[parsed],parsed?.title||parsed?.chapter||parsed?.name,parsed?.examTag,false,partial);
-  }
-  return groups;
-}
-async function cbtEduInspect(input,progress=()=>{},yieldUI=async()=>{}){
-  const groups=cbtEduGroups(input), total=groups.reduce((n,g)=>n+g.rows.length,0);
-  const queue=input.queue && (groups.length>1||groups.some(g=>g.multi));
-  const names=new Map(),ids=new Set(), rows=[];
-  const same=(a,b)=>a[0]*b[1]===b[0]*a[1];
-  if(!queue)for(const prev of input.existing||[]){
-    ids.add(prev.id);names.set(cbtComparable(prev.text),"existing bank");
-  }
-  let blocked=0,manual=0,verified=0,partial=false;
-  progress(0,total);
-  for(const [g,group] of groups.entries()){
-    if(queue || input.audit) ids.clear();
-    partial ||= !!group.partial;
-    for(const entry of group.rows){
-      const i=rows.length+1,raw=entry&&typeof entry==="object"?entry:{};
-      const bad=[],notes=[];
-      const text=cbtScalar(raw.text??raw.q??raw.question);
-      if(group.problem)bad.push(group.problem);
-      if(!text)bad.push("Missing question");
-      const key=cbtComparable(text);
-      if(text && names.has(key))notes.push("Duplicate question · "+names.get(key));
-      else if(text)names.set(key,"#"+i);
-      const keys=[raw.correct,raw.answer,raw.ans].filter(k=>k!=null).map(cbtAnswer);
-      if(!keys.length || !keys[0])bad.push("Missing or invalid answer");
-      else if(new Set(keys).size!==1)bad.push("Conflicting answers");
-      const opts=raw.options??raw.opts??raw;
-      const values=Array.from("ABCD",(k,j)=>cbtScalar(Array.isArray(opts)?opts[j]:opts[k]));
-      if(values.includes("") || (Array.isArray(opts)?opts.length!==4:
-        (opts!==raw && Object.keys(opts).length!==4)||Object.hasOwn(opts,"E")))bad.push("Need exactly four options A–D");
-      const nums=values.map(cbtEduNumber);
-      if(new Set(values.map(cbtComparable)).size<4 || nums.some((v,j)=>v&&nums.slice(0,j).some(w=>w&&same(v,w))))bad.push("Duplicate options");
-      const id=raw.id==null?uid("edu")+"_"+i:cbtScalar(raw.id);
-      if(ids.has(id))bad.push("Duplicate question ID");
-      ids.add(id);
-      if(!cbtScalar(raw.revisionLine??raw.shortLine??raw.revision))notes.push("Missing revision line");
-      if(!cbtScalar(raw.explanation??raw.trick??raw.exp??raw.solution??raw.sol??raw.description??raw.desc??raw.definition??raw.detail??raw.details??raw.note))notes.push("Missing explanation");
-      let q=null,checked=false;
-      if(!bad.length){
-        try{q=cbtQuestion({...raw,id,options:Object.fromEntries(values.map((v,j)=>["ABCD"[j],v]))});}
-        catch(_){bad.push("Invalid question ID or format");}
-      }
-      if(q){
-        if(input.topic)q.topic=input.topic;
-        const expected=cbtEduMath(text);
-        if(expected && nums.every(Boolean)){
-          if(same(expected,nums["ABCD".indexOf(q.correct)])){checked=true;verified++;}
-          else bad.push("Maths answer mismatch · recheck the key and options");
-        }else notes.push("Answer needs manual verification");
-      }
-      if(bad.length)blocked++;else if(notes.length)manual++;
-      rows.push({g,text,q,notes,bad,checked,rejected:bad.length?entry:null});
-      if(i%100===0 || i===total){progress(i,total);if(i!==total)await yieldUI();}
-    }
-    delete group.rows;
-  }
-  return {rows,groups,partial,blocked,verified,manual,queue};
-}
-function cbtEduWorkerSource(){
-  return ["const CBT_BULK_OPT_MAP="+JSON.stringify(CBT_BULK_OPT_MAP)+";",
-    uid,cbtMapBulkOptKey,cbtFindOrderedOptionMarkers,cbtScalar,cbtAnswer,cbtComparable,cbtQuestion,
-    "const parseBulkText="+window.parseBulkText.toString()+";",recoverPartialJsonObjects,
-    cbtEduGenerate,cbtEduNumber,cbtEduMath,cbtEduGroups,cbtEduInspect,
-    `self.onmessage=async e=>{
-      try{const result=await cbtEduInspect(e.data,(done,total)=>self.postMessage({done,total}));
-        // Limit each UI-side structured clone, including for very large banks.
-        const rows=result.rows;
-        for(let i=0;i<rows.length;i+=200)self.postMessage({batch:rows.slice(i,i+200)});
-        result.rows=[];
-        self.postMessage({result});}
-      catch(err){self.postMessage({error:err.message});}
-    };`].join("\n");
-}
-
-
-// One short-lived, owner- and view-bound review. The worker cannot save.
-let cbtEduJob=null;
-const cbtEduEl=id=>document.getElementById(id);
-function cbtEduPanel(target,generate=false){
-  const id="edu-"+target;
-  return `<div class="edu-panel">
-    ${generate?`<details><summary>Maths practice · offline</summary>
-      <div class="edu-controls"><label>Topic<select id="${id}-topic">
-      <option value="sum">Addition</option><option value="product">Multiplication</option>
-      <option value="percent">Percentage</option><option value="mean">Average</option>
-      <option value="linear">Linear equations</option></select></label>
-      <label>Questions<input type="number" min="1" max="50" value="10" id="${id}-count"></label></div>
-      <button type="button" class="btn btn-primary btn-full" onclick="cbtEduStart('${target}','generate')">Generate for review</button></details>`:""}
-    ${target==="group"?'<button type="button" class="btn btn-purple btn-full" onclick="previewBulkQuestions()">Check pasted questions</button>':""}
-    ${["audit","studio","group"].includes(target)?`<button type="button" class="btn btn-outline btn-full" onclick="cbtEduStart('${target}','check')">${target==="audit"?"Check selected chapters":target==="studio"?"Check current bank":"Check my current set"} · offline audit</button>`:""}
-    <div id="${id}-review"></div>
-  </div>`;
-}
-function cbtEduCurrent(j){
-  return !!j && j===cbtEduJob && cbtViewValid(j.token) && cbtEduEl(j.id+"-review")===j.host &&
-    (!j.subject || j.subject===builderSubjectId) && (!j.studio || j.studio===pyqStudio) &&
-    (!j.audit || j.audit===pyqAuditState);
-}
-function cbtEduCancel(message="",target=null){
-  const j=cbtEduJob;
-  if(!j || (target && j.target!==target) || (message && j.saving))return;
-  cbtEduJob=null;
-  j.worker?.terminate();
-  j.interrupt?.();
-  j.host.textContent=message;
-}
-async function cbtEduRun(j,input,progress){
-  if(typeof Worker!=="undefined"){
-    let url;
-    try{
-      url=URL.createObjectURL(new Blob([cbtEduWorkerSource()],{type:"text/javascript"}));
-      j.worker=new Worker(url);
-    }catch(_){j.worker=null;}
-    finally{if(url)URL.revokeObjectURL(url);}
-  }
-  if(j.worker){
-    try{
-      return await new Promise((resolve,reject)=>{
-        const received=[];
-        j.interrupt=()=>reject(Error("Cancelled"));
-        j.worker.onerror=e=>{e.preventDefault();reject(Error("Local worker unavailable. Try a smaller file in Chrome."));};
-        j.worker.onmessage=({data})=>{
-          if(!cbtEduCurrent(j)){j.interrupt();return;}
-          if(data.error)reject(Error(data.error));
-          else if(data.batch)received.push(...data.batch);
-          else if(data.result)resolve({...data.result,rows:received});
-          else progress(data.done,data.total);
-        };
-        j.worker.postMessage(input);
-      });
-    }finally{j.worker.terminate();j.worker=j.interrupt=null;}
-  }
-  // No worker support. Avoid an unbounded synchronous JSON parse.
-  if(input.sources.reduce((n,s)=>n+(s.raw?.length||0),0)>262144)
-    throw Error("Large imports require a browser with Web Workers. Split the file or use Chrome.");
-  return cbtEduInspect(input,progress,()=>new Promise((resolve,reject)=>
-    setTimeout(()=>cbtEduCurrent(j)?resolve():reject(Error("Cancelled")),0)));
-}
-async function cbtEduStart(target,mode,files=[]){
-  if(cbtEduJob?.saving || !cbtValid(cbtSession()))return;
-  const id="edu-"+target,host=cbtEduEl(id+"-review");
-  if(!host)return;
-  cbtEduCancel();
-  const j=cbtEduJob={target,id,host,mode,token:cbtViewToken(),readOnly:mode==="check",page:0,
-    subject:["group","pro"].includes(target)?builderSubjectId:null,
-    studio:target==="studio"?pyqStudio:null,audit:target==="audit"?pyqAuditState:null};
-  host.innerHTML=`<p role="status" id="${id}-progress">Preparing local check…</p>
-     <progress id="${id}-bar" aria-label="Questions checked"></progress>
-     <button type="button" class="btn btn-outline" onclick="cbtEduCancel('Cancelled. No changes saved.')">Cancel</button>`;
-  host.scrollIntoView?.({block:"nearest"});
-  const note=cbtEduEl(id+"-progress"),bar=cbtEduEl(id+"-bar");
-  const progress=(n,t,label="questions")=>{
-    if(!cbtEduCurrent(j))return;
-    bar.max=t;bar.value=n;note.textContent=n+" / "+t+" "+label;
-  };
-  const input={sources:[]};
-  try{
-    if(j.studio){syncPyqStudioFormFields();j.section=j.studio.activeSection;}
-    const existing=j.studio?.questions || (j.subject?getSet(j.subject,currentUser.id).questions:[]);
-    if(j.readOnly){
-      input.audit=true;
-      if(j.audit){
-        const picked=j.audit.chapters.filter(m=>j.audit.selectedIds[m.id]);
-        j.selection=picked.map(m=>m.id).join("|");
-        if(!picked.length)throw Error("Select a chapter first.");
-        for(const meta of picked){
-          if(!cbtEduCurrent(j))return;
-          progress(input.sources.length,picked.length,"chapters loaded");
-          const title=meta.title||meta.name||"Chapter";
-          try{
-            const rows=j.audit.loadedBanks?.[meta.id] || await fetchPyqQuestions(meta.id,false);
-            if(!cbtEduCurrent(j))return;
-            if(!rows?.length)throw Error();
-            input.sources.push({title,rows});
-          }catch(_){input.sources.push({title,problem:"Bank unavailable · retry this chapter"});}
-        }
-      }else{
-        if(!existing.length)throw Error("No questions to inspect.");
-        input.sources.push({rows:existing});
-      }
-    }else{
-      j.bank=existing;j.size=existing.length;
-      input.existing=existing.map(({id,text})=>({id,text}));
-      input.queue=!!j.studio && j.studio.type!=="full" && !j.studio.isEdit;
-      if(mode==="generate"){
-        input.generate=cbtEduEl(id+"-topic").value;input.count=Number(cbtEduEl(id+"-count").value);
-      }else if(mode==="files"){
-        for(const file of files){
-          if(!cbtEduCurrent(j))return;
-          progress(input.sources.length,files.length,"files read");
-          const raw=await readFileAsTextPromise(file);
-          input.sources.push({raw,title:cleanFileNameToTitle(file.name)});
-        }
-      }else{
-        j.field=cbtEduEl(mode);j.source=j.field.value;
-        input.sources.push({raw:j.source});
-        const tag={pro:"ai-q-topic",group:"bulk-topic-in"}[target];
-        if(tag)input.topic=cbtEduEl(tag).value.trim();
-      }
-    }
-    if(!cbtEduCurrent(j))return;
-    const result=await cbtEduRun(j,input,progress);
-    if(!cbtEduCurrent(j))return;
-    if(j.audit && j.audit.chapters.filter(m=>j.audit.selectedIds[m.id]).map(m=>m.id).join("|")!==j.selection)
-      throw Error("Selection changed. Check the selected chapters again.");
-    j.result=result;
-    if(!j.readOnly && (result.blocked||result.partial)){
-      const rejects=result.rows.filter(r=>r.bad.length||result.groups[r.g].partial).map(r=>r.bad.length?r.rejected:r.q);
-      j.held=rejects.length<=500 && cbtHoldRows(rejects);
-    }
-    cbtEduPage(0);
-  }catch(e){
-    if(cbtEduCurrent(j))host.textContent=e.message||"Check failed. Keep the source and retry.";
-  }finally{
-    if(cbtEduJob===j && (!j.result||!cbtEduCurrent(j)))cbtEduJob=null;
-  }
-}
-function cbtEduPage(delta){
-  const j=cbtEduJob;
-  if(!cbtEduCurrent(j)||!j.result||j.saving)return;
-  const {rows,groups,partial,blocked,verified,manual,queue}=j.result;
-  const pages=Math.ceil(rows.length/10);
-  j.page=Math.max(0,Math.min(pages-1,j.page+delta));
-  const start=j.page*10, can=rows.length-blocked;
-  const action={group:"Save to my draft",personal:"Save private quiz",studio:queue?"Add to queue":"Add to Studio",pro:"Add to preview"}[j.target];
-  j.host.innerHTML=`<p role="status"><b>${partial||groups.some(g=>g.problem)?"Incomplete input · ":""}${rows.length} rows inspected</b>
-     · ${verified} maths keys verified · ${manual} need review · ${blocked} blocked</p>
-    ${partial?"<p>Only recovered rows are shown. Check the original for missing items.</p>":""}
-    ${(blocked||partial)&&!j.readOnly?`<p>${j.held?"Blocked or partial rows held in Incomplete imports.":"Keep your source. Some rows could not be held locally."}</p>`:""}
-    <div class="edu-rows">${rows.slice(start,start+10).map((r,k)=>{
-      const q=r.q, title=groups[r.g].title;
-      return `<article><b>#${start+k+1} ${esc(title)} · ${esc(r.text||"Missing question")}</b>
-       <p>${esc([...r.bad,...r.notes].join(" · ")||(r.checked?"Maths answer verified":"Check manually"))}</p>
-       ${q?`<div>${Object.entries(q.options).map(([key,v])=>key+") "+esc(v)).join(" · ")}</div>
-       <details ${j.target==="personal"&&j.mode!=="generate"?"":"open"}><summary>Answer &amp; notes</summary>
-       <b>${q.correct}</b> · ${esc(q.explanation||"—")}<br>Revision · ${esc(q.revisionLine||"—")}</details>`:""}</article>`;
-    }).join("")}</div>
-    ${pages>1?`<div class="edu-controls"><button type="button" class="btn btn-outline" ${start?"":"disabled"} onclick="cbtEduPage(-1)">Previous</button>
-    ${j.page+1} / ${pages}<button type="button" class="btn btn-outline" ${j.page+1===pages?"disabled":""} onclick="cbtEduPage(1)">Next</button></div>`:""}
-    ${!j.readOnly&&can?`<label><input type="checkbox" id="${j.id}-accept"> I reviewed the questions and any warnings. Use only the ${can} eligible rows.</label>
-    <button type="button" class="btn btn-success btn-full" onclick="cbtEduAccept()">${action} (${can})</button>`:""}
-    <button type="button" class="btn btn-outline btn-full" onclick="cbtEduCancel()">Close review</button>`;
-}
-async function cbtEduAccept(){
-  const j=cbtEduJob;
-  if(!cbtEduCurrent(j)||j.saving||!j.result||j.readOnly)return;
-  if(!cbtEduEl(j.id+"-accept")?.checked)return showToast("Review the questions and confirm first.","warn");
-  const entries=j.result.rows.filter(r=>r.q&&!r.bad.length);
-  if(!entries.length)return;
-  const list=entries.map(r=>r.q), st=j.studio;
-  const set=j.subject?getSet(j.subject,currentUser.id):null;
-  const bank=st?.questions||set?.questions;
-  if((st && j.section!==st.activeSection) || (j.field && j.field.value!==j.source) || (bank && (j.bank!==bank || j.size!==bank.length)))
-    return showToast("Source or draft changed. Run the check again.","warn");
-  if(set && (set.status!=="draft" || !db.subjects.some(s=>s.id===j.subject && s.status==="draft"&&!s.archived)))
-    return showToast("This draft is closed.","warn");
-  j.saving=true;
-  try{
-    if(j.target==="group"){
-      const candidate={...set,questions:set.questions.concat(list)};
-      await saveMySetToCloud(j.subject,candidate);
-      if(!cbtValid(j.token))return;
-      if(set.questions===j.bank && set.questions.length===j.size)set.questions=candidate.questions;
-      else return showToast("Draft changed while saving. Reopen to verify.","warn");
-      if(cbtEduCurrent(j)){closeModal();renderBuilderView();showToast("Questions saved to draft.","success");}
-    }else if(j.target==="personal"){
-      await saveGeneratedPersonalQuiz(list,j.mode==="generate"?"Offline maths":"Bulk Paste",()=>cbtEduCurrent(j));
-      if(cbtEduCurrent(j))cbtEduEl("pq-ready-box").scrollIntoView?.({block:"nearest"});
-    }else if(j.target==="pro"){
-      aiGeneratedPool=list.map(q=>({...q,_checked:false}));
-      renderAiPreviewList();
-    }else if(st){
-      syncPyqStudioFormFields();
-      const parts=j.result.groups.map(({title,examTag})=>({title,examTag,questions:[]}));
-      for(const r of entries)parts[r.g].questions.push(r.q);
-      if(j.result.queue){
-        for(const part of parts)if(part.questions.length)pyqBulkQueue.push(part);
-      }else{
-        if(!st.title&&parts.length===1)st.title=parts[0].title;
-        if(parts.length===1&&parts[0].examTag&&(!st.examTag||st.examTag==="NTPC / SSC PYQ"))st.examTag=parts[0].examTag;
-        if(st.type==="full"&&st.fullPattern!=="mixed")for(const q of list){
-          q.section ||= st.activeSection||st.sections[0];
-          if(!st.sections.includes(q.section))st.sections.push(q.section);
-        }
-        st.questions=st.questions.concat(list);
-      }
-      if(j.field)j.field.value="";
-      if(j.mode==="ps-json-paste")st.jsonPasteDraft="";
-      if(j.mode==="ps-bulk-paste")st.bulkPasteDraft="";
-      renderPyqUploadStudio();savePyqStudioDraft(true);
-    }
-    if(cbtEduJob===j)cbtEduCancel();
-  }catch(_){
-    if(cbtEduCurrent(j))showToast("Could not save. Keep this review and retry.","warn");
-  }finally{j.saving=false;}
+  return (hash >>> 0).toString(36);
 }

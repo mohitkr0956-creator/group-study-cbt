@@ -598,7 +598,6 @@ async function saveMySetToCloud(subId,candidate=null) {
   if (!cbtValid(owner)) return;
   const key = `${subId}_${currentUser.id}`;
   const setObj = candidate || getSet(subId, currentUser.id);
-  cbtQuestions(setObj.questions);
   const statusObj = {
     subjectId: subId,
     authorId: currentUser.id,
