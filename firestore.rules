@@ -1,0 +1,152 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() { return request.auth != null; }
+    function isMember() {
+      return isSignedIn() && exists(/databases/$(database)/documents/members/$(request.auth.uid));
+    }
+    function isAdmin() {
+      return isMember() && get(/databases/$(database)/documents/members/$(request.auth.uid)).data.role == 'admin';
+    }
+    function owner(uid) { return isMember() && request.auth.uid == uid; }
+    function subjectDoc(subId) { return get(/databases/$(database)/documents/subjects/$(subId)).data; }
+    function isSubjectUnlocked(subId) {
+      let sub = subjectDoc(subId);
+      return sub.status == 'completed' || (sub.status == 'live'
+        && (!('startTimeMs' in sub) || sub.startTimeMs == 0 || request.time.toMillis() >= sub.startTimeMs));
+    }
+    function draftWrite(id) {
+      let d = request.resource.data;
+      return isMember() && id == d.subjectId + '_' + request.auth.uid && d.authorId == request.auth.uid
+        && subjectDoc(d.subjectId).status == 'draft' && subjectDoc(d.subjectId).get('archived', false) == false;
+    }
+    function ownAttempt(id) {
+      return isMember() && id == request.resource.data.subjectId + '_' + request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+    }
+    function missingOwn(id) {
+      return resource == null && id.matches('^.+_' + request.auth.uid + '$');
+    }
+    function submitted(sid) {
+      let p = /databases/$(database)/documents/attemptStatus/$(sid + '_' + request.auth.uid);
+      return exists(p) && get(p).data.submitted == true;
+    }
+    match /meta/config {
+      allow get: if true;
+      allow create: if isSignedIn() && !exists(/databases/$(database)/documents/meta/config)
+        && request.resource.data.adminUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['adminUid','createdAt'])
+        && getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.role == 'admin';
+      allow update: if isAdmin() && request.resource.data.adminUid == resource.data.adminUid;
+    }
+    match /meta/ai {
+      allow read: if isMember();
+      allow write: if isAdmin();
+    }
+    match /members/{memberId} {
+      allow get: if isMember() || (isSignedIn() && request.auth.uid == memberId);
+      allow list: if isMember();
+      allow create: if isAdmin() || (isSignedIn() && request.auth.uid == memberId
+        && request.resource.data.role == 'admin'
+        && getAfter(/databases/$(database)/documents/meta/config).data.adminUid == request.auth.uid
+        && !exists(/databases/$(database)/documents/members/$(memberId)));
+      allow update, delete: if isAdmin();
+    }
+    match /subjects/{subjectId} {
+      allow read: if isMember();
+      allow create, update: if isAdmin();
+    }
+    match /setStatus/{docId} {
+      allow read: if isMember();
+      allow create, update: if isAdmin() || draftWrite(docId);
+      allow delete: if isAdmin();
+    }
+    match /sets/{docId} {
+      allow read: if isAdmin() || (isMember() && (missingOwn(docId) || (resource != null
+        && (resource.data.authorId == request.auth.uid || isSubjectUnlocked(resource.data.subjectId)))));
+      allow create, update: if isAdmin() || draftWrite(docId);
+      allow delete: if isAdmin();
+    }
+    function liveStart(d) {
+      let s = subjectDoc(d.subjectId);
+      return s.status == 'live' && s.timeMin is number && s.timeMin > 0 && d.answers is map && s.get('archived', false) == false && isSubjectUnlocked(d.subjectId)
+        && d.startedAt is int && d.startedAt >= s.get('startTimeMs',0)
+        && d.startedAt <= request.time.toMillis() + 60000
+        && d.startedAt >= request.time.toMillis() - 60000
+        && d.revision == 0 && d.submittedAt == null && d.result == null;
+    }
+    function startingStatus(id) {
+      let d = request.resource.data;
+      let a = getAfter(/databases/$(database)/documents/attempts/$(id)).data;
+      return ownAttempt(id) && d.keys().hasOnly(['subjectId','userId','submitted','submittedAt'])
+        && d.submitted == false && d.submittedAt == null && a.submittedAt == null
+        && a.userId == d.userId && a.subjectId == d.subjectId && a.revision == 0;
+    }
+    function validStatus(id) {
+      let d = request.resource.data;
+      let a = getAfter(/databases/$(database)/documents/attempts/$(id)).data;
+      return ownAttempt(id) && d.keys().hasOnly(['userId','subjectId','submitted','submittedAt'])
+        && d.submitted == true && d.submittedAt is int && a.userId == d.userId
+        && a.subjectId == d.subjectId && a.submittedAt == d.submittedAt && a.result is map;
+    }
+    function validAttemptChange(id) {
+      let d = request.resource.data;
+      let old = resource.data;
+      let s = subjectDoc(old.subjectId);
+      let status = /databases/$(database)/documents/attemptStatus/$(id);
+      return ownAttempt(id) && old.userId == d.userId && old.subjectId == d.subjectId
+        && old.startedAt == d.startedAt && old.submittedAt == null && isSubjectUnlocked(d.subjectId)
+        && d.answers is map && d.revision is int && d.revision == old.get('revision',0) + 1
+        && ((d.submittedAt == null && d.result == null && s.status == 'live'
+              && request.time.toMillis() <= old.startedAt + s.timeMin * 60000)
+          || (d.submittedAt is int && d.submittedAt >= old.startedAt
+              && d.submittedAt <= request.time.toMillis() + 60000 && d.result is map
+              && d.result.totalQ is int && d.result.totalQ > 0
+              && d.result.correct is int && d.result.correct >= 0
+              && d.result.wrong is int && d.result.wrong >= 0
+              && d.result.skipped is int && d.result.skipped >= 0
+              && d.result.attempted == d.result.correct + d.result.wrong
+              && d.result.totalQ == d.result.attempted + d.result.skipped
+              && d.result.marks is number && d.result.maxMarks is number && d.result.marks <= d.result.maxMarks
+              && getAfter(status).data.submitted == true
+              && getAfter(status).data.submittedAt == d.submittedAt));
+    }
+    match /attemptStatus/{docId} {
+      allow read: if isMember();
+      allow create: if startingStatus(docId) || validStatus(docId);
+      allow update: if resource.data.submitted != true && resource.data.userId == request.auth.uid && validStatus(docId);
+      allow delete: if isAdmin();
+    }
+    match /attempts/{docId} {
+      allow read: if isMember() && (missingOwn(docId) || (resource != null
+        && (resource.data.userId == request.auth.uid || (resource.data.submittedAt != null
+          && (isAdmin() || subjectDoc(resource.data.subjectId).status == 'completed'
+             || submitted(resource.data.subjectId))))));
+      allow create: if ownAttempt(docId) && liveStart(request.resource.data)
+        && getAfter(/databases/$(database)/documents/attemptStatus/$(docId)).data.submitted == false;
+      allow update: if (isAdmin() && resource.data.submittedAt != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['result']))
+        || validAttemptChange(docId);
+      allow delete: if isAdmin();
+    }
+    match /pyqMeta/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /pyqBank/{id} {
+      allow read: if isMember();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.previousRevision == resource.data.get('revision',resource.data.get('updatedAt',0))
+        && request.resource.data.revision is string
+        && request.resource.data.revision != request.resource.data.previousRevision
+        && getAfter(/databases/$(database)/documents/pyqMeta/$(id)).data.revision == request.resource.data.revision;
+    }
+    match /personal/{uid}/quizzes/{id} { allow read, write: if owner(uid); }
+    match /personal/{uid}/pyqAttempts/{id} { allow read, write: if owner(uid); }
+    match /personal/{uid}/sync/state {
+      allow get: if owner(uid);
+      allow create, update: if owner(uid) && request.resource.data.keys()
+        .hasOnly(['leitner','stars','daily','blitz','theme','paidAiMode','personalAiKey','updatedAt']);
+      allow delete: if owner(uid);
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

@@ -2520,7 +2520,7 @@ function cbtUvGetActiveItems() {
 }
 
 function cbtOpenUniversalViewer(opts = {}) {
-  if(!cbtCanStart())return;
+  if(!cbtCanStart(true))return;
   if (!opts || !Array.isArray(opts.items) || !opts.items.length) {
     if (typeof showToast === "function") showToast("No questions found for this filter.", "warn");
     return false;

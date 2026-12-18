@@ -613,7 +613,7 @@ async function cbtRunLiveModelDiagnostic(outBoxId) {
   const rawKey = typeof getSharedAiKeyRaw === "function" ? await getSharedAiKeyRaw() : "";
   const apiKeys = typeof parseAiKeysList === "function" ? parseAiKeysList(rawKey) : [];
   if (!apiKeys.length) {
-    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Direct AI is paused.</div>`;
+    outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Please paste and save your Gemini API Key first.</div>`;
     return;
   }
 

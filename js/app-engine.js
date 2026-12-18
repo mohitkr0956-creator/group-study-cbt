@@ -1195,7 +1195,9 @@ function cbtRestoreRouteFast(route, opts = {}) {
         if (t === "live") {
           renderLiveTab();
         } else if (t === "history") {
-          asyncPromise=Promise.all([loadPyqIndex(forceFresh&&!cbtEntering,true),loadPersonalQuizzes(forceFresh&&!cbtEntering,true)])
+          if (typeof cbtHydratePyqIndexFromSession === "function") cbtHydratePyqIndexFromSession();
+          renderHistoryTab();
+          asyncPromise=Promise.all([loadPyqIndex(forceFresh&&!cbtEntering,false),loadPersonalQuizzes(forceFresh&&!cbtEntering,false)])
             .then(()=>{if(active())renderHistoryTab();});
         } else if (t === "stats" && typeof renderStatsTab === "function") {
           if (route.statsScopeFilter && typeof statsScopeFilter !== "undefined") statsScopeFilter = route.statsScopeFilter;
@@ -2435,7 +2437,8 @@ function startRealtimeCoreSync(bootstrap=false) {
     ready.push(gate);
     const timeout=setTimeout(()=>reject(Error("Initial snapshot unavailable")),15000);
     const off=query.onSnapshot({includeMetadataChanges:true},snap=>{
-      if(!cbtValid(listenerOwner)||snap.metadata?.fromCache)return;
+      if(!cbtValid(listenerOwner))return;
+      if(snap.metadata?.fromCache && navigator.onLine!==false)return;
       if(!first && snap.docChanges && !snap.docChanges().length)return;
       try{
         apply(snap,first);
@@ -3493,7 +3496,8 @@ let cbtCloudSync = {
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
-    paidAiMode: false
+    paidAiMode: false,
+    personalAiKey: ""
   }
 };
 
@@ -3504,7 +3508,8 @@ function cbtCloudSyncDefaultData() {
     daily: {},
     blitz: { sessionNo: 0, history: {}, chapCounts: {} },
     theme: "light",
-    paidAiMode: false
+    paidAiMode: false,
+    personalAiKey: ""
   };
 }
 
@@ -3570,6 +3575,7 @@ function cbtCloudSyncTrimData(d) {
 
   d.theme = d.theme === "dark" ? "dark" : "light";
   d.paidAiMode = Boolean(d.paidAiMode);
+  d.personalAiKey = typeof d.personalAiKey === "string" ? d.personalAiKey : "";
   return d;
 }
 
@@ -3690,7 +3696,7 @@ function cbtCloudSyncApplyAfterLoad() {
 
 // Only these study preferences can enter the outbox. Acknowledgements are
 // serialized, with a distinct version for edits made during an outstanding set.
-const cbtSyncFields = ["leitner", "stars", "daily", "blitz", "theme", "paidAiMode"];
+const cbtSyncFields = ["leitner", "stars", "daily", "blitz", "theme", "paidAiMode", "personalAiKey"];
 function cbtSafePatch(p) {
   const out = {};
   for (const key of cbtSyncFields) {
@@ -3723,7 +3729,10 @@ async function cbtCloudSyncLoad(force = false) {
   if (state.loaded && !force) return state.data;
   const job = (async () => {
     try {
-      const snap = await fs.collection("personal").doc(owner.uid).collection("sync").doc("state").get({ source: "server" });
+      const syncRef = fs.collection("personal").doc(owner.uid).collection("sync").doc("state");
+      const snap = navigator.onLine === false
+        ? await syncRef.get()
+        : await syncRef.get({ source: "server" }).catch(() => syncRef.get());
       if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
       const raw = snap.exists ? cbtSafePatch(snap.data()) : {};
       const base = Object.assign(cbtCloudSyncDefaultData(), raw);
@@ -3878,11 +3887,7 @@ function cbtAttachEngineAuthListeners() {
 window.addEventListener("offline", cbtOnDisconnect);
 window.addEventListener("online",()=>cbtReconnect());
 window.addEventListener("pagehide",()=>{if(!cbtEntering&&!cbtOffline())cbtRememberOverview();});
-window.addEventListener("storage",e=>{
-  if(cbtNet.preview && cbtNet.owner && e.key===cbtViewKey({uid:cbtNet.owner}) && !e.newValue){
-    cbtHidePreview();cbtShowPreview("offline");
-  }
-});
+/* Offline preview storage watcher removed — slim non-blocking banner used instead */
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => {
@@ -3891,3 +3896,112 @@ if (document.readyState === "loading") {
 } else {
   if (typeof bootApp === "function") bootApp();
 }
+// V27: keep gestures separate from navigation and from the submission queue.
+if(document.currentScript) window.addEventListener("DOMContentLoaded",()=>{
+  const app=document.getElementById("app-screen");
+  const badge=document.createElement("div");
+  badge.id="pull-status";
+  badge.setAttribute("role","status");
+  badge.hidden=true;
+  document.body.append(badge);
+  let drag=null,busy=false,hideTimer,probeJob,watch,misses=0,epoch=0;
+  function canPull(){
+    return app.classList.contains("active") && !app.inert && cbtValid(cbtSession()) &&
+      !cbtEntering && !cbtStartupActive && !cbtIsRestoring && !cbtBlockedRoute &&
+      !cbtNet.preview && !cbtNet.pending && !cbtOffline() && !cbtGuardMode() &&
+      cbtIsSafeToRefreshPyqViews() && !cbtDialogs.length &&
+      ["create","live","history","stats"].includes(activeTab);
+  }
+  function display(label,loading=false){
+    clearTimeout(hideTimer);
+    badge.hidden=!label;
+    badge.textContent=label;
+    badge.classList.toggle("loading",loading);
+  }
+  function reset(){
+    drag=null;
+    if(!busy)display("");
+  }
+  function probe(){
+    if(!probeJob){
+      // HEAD bypasses the GET-only shell worker. Never query Firestore on a timer.
+      probeJob=fetch("./manifest.json",{method:"HEAD",cache:"no-store",credentials:"omit",
+        signal:AbortSignal.timeout(4800)}).then(()=>true,()=>false).finally(()=>{probeJob=null});
+    }
+    return probeJob;
+  }
+  function schedule(ms){
+    clearTimeout(watch);
+    if(!document.hidden && navigator.onLine!==false)watch=setTimeout(check,ms);
+  }
+  async function check(){
+    const generation=epoch;
+    if(document.hidden||navigator.onLine===false)return;
+    const reachable=await probe();
+    if(generation!==epoch||document.hidden||navigator.onLine===false)return;
+    if(reachable){
+      misses=0;
+      if(cbtNet.interrupted&&!cbtNet.onlineJob&&!cbtNet.fault)cbtReconnect();
+    }else if(++misses>=2&&!cbtNet.interrupted){
+      reset();
+      cbtOnDisconnect();
+    }
+    schedule(misses||cbtNet.interrupted?5000:20000);
+  }
+  window.addEventListener("offline",()=>{epoch++;probeJob=null;clearTimeout(watch);reset();});
+  window.addEventListener("online",()=>{epoch++;misses=0;schedule(1500);});
+  document.addEventListener("visibilitychange",()=>{epoch++;reset();schedule(250);});
+  schedule(12000);
+  function same(d){
+    return cbtViewValid(d.token)&&activeTab===d.tab&&cbtNavStack[cbtNavIdx]===d.route&&canPull();
+  }
+  async function refresh(d){
+    busy=true;
+    display("Refreshing…",true);
+    try{
+      if(!await probe()){
+        misses=1;schedule(300);
+        throw Error("Connection unavailable");
+      }
+      if(!same(d))return;
+      const jobs=[];
+      if(!pyqViewActive)jobs.push(loadCoreData());
+      if(d.tab==="history"||pyqViewActive)jobs.push(loadPyqIndex(true,true));
+      await cbtReadWithLimit(Promise.all(jobs),12000);
+      if(!same(d))return;
+      if(d.tab==="stats")await cbtReadWithLimit(renderStatsTab(true),15000);
+      else if(pyqViewActive)cbtApplyRealtimePyqRefreshNow();
+      else cbtApplyRealtimeCoreRefreshNow();
+      display("");
+    }catch(err){
+      display(same(d)?"Couldn’t refresh. Try again.":"");
+      hideTimer=setTimeout(()=>display(""),2300);
+    }finally{
+      busy=false;
+      if(badge.classList.contains("loading"))display("");
+    }
+  }
+  app.addEventListener("touchstart",e=>{
+    if(busy)return;
+    reset();
+    if(e.touches.length!==1||scrollY>0||!canPull()||
+       e.target.closest("input,textarea,select,[contenteditable=true],.bottom-nav"))return;
+    for(let n=e.target;n&&n!==document.body;n=n.parentElement)if(n.scrollTop>0)return;
+    const p=e.touches[0];
+    drag={x:p.clientX,y:p.clientY,tab:activeTab,route:cbtNavStack[cbtNavIdx],token:cbtViewToken()};
+  },{passive:true});
+  app.addEventListener("touchmove",e=>{
+    if(!drag)return;
+    const p=e.touches[0],dy=p.clientY-drag.y;
+    if(e.touches.length!==1||scrollY>0||dy<0||Math.abs(p.clientX-drag.x)>Math.max(8,dy)||!e.cancelable)return reset();
+    e.preventDefault();
+    drag.ready=dy>=82;
+    display(drag.ready?"↑ Release to refresh":dy>8?"↓ Pull to refresh":"");
+  },{passive:false});
+  app.addEventListener("touchcancel",reset,{passive:true});
+  app.addEventListener("touchend",()=>{
+    const d=drag;
+    reset();
+    if(d?.ready&&!busy&&same(d))refresh(d);
+  },{passive:true});
+});

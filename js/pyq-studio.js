@@ -520,7 +520,28 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
       <button type="button" class="btn btn-purple btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromBulkText()">+ Add from Bulk Paste</button>`;
   } else if (pyqStudio.inputTab === "ai") {
     const isExt = pyqStudio.aiMode !== "generate";
-    uploaderBody = `<div class="chip">Direct AI paused for credential safety. Manual upload remains available.</div>
+    const cachedRawKey = (typeof aiCachedKeyRaw !== "undefined" && aiCachedKeyRaw) || "";
+    const cachedKeyCnt = typeof parseAiKeysList === "function" ? parseAiKeysList(cachedRawKey).length : 0;
+
+    uploaderBody = `
+      <div class="ai-header-bar">
+        <span id="ps-ai-key-pill" class="ai-status-pill ${cachedKeyCnt ? "ai-ready" : "ai-missing"}">
+          ${cachedKeyCnt ? `⚡ 4 Hydrogen Ready (${cachedKeyCnt} ${cachedKeyCnt > 1 ? "Keys" : "Key"})` : "⏳ AI Keys checking..."}
+        </span>
+        <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('ps-ai-key-box').classList.toggle('hidden')">⚙️ API Key</button>
+      </div>
+
+      <div id="ps-ai-key-box" class="ai-key-box hidden">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Keys (Multi-Key Supported)</div>
+        <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
+          Separate multiple free keys with <b>commas (,)</b> — automatic key rotation avoids rate-limit delays.
+        </p>
+        <div style="display:flex;gap:6px;">
+          <input type="password" id="ps-ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${esc(cachedRawKey)}" />
+          <button type="button" class="btn btn-sm btn-outline" style="padding:6px 9px;" title="Show/Hide" onclick="cbtToggleKeyInputEye('ps-ai-key-input', this)">👁️</button>
+          <button type="button" class="btn btn-sm btn-success" onclick="handlePyqStudioSaveAiKey()">Save</button>
+        </div>
+      </div>
 
       <div class="ai-mode-grid">
         <button type="button" id="ps-mode-ext" class="ai-mode-btn ${isExt ? "active" : ""}" onclick="setPyqStudioAiMode('extract')">
@@ -888,7 +909,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             return `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
              <div class="ai-header-bar" style="margin-bottom:8px;">
                <strong style="font-size:13.5px;color:#312e81;">🛡️ 2-Stage Deep AI Audit & Short Lines</strong>
-               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">Direct AI paused</span>
+               <span id="ps-exp-key-pill" class="ai-status-pill ai-ready" style="font-size:10.5px;padding:3px 8px;">⚡ 4 Hydrogen Ready</span>
              </div>
              <div class="muted" style="font-size:11.5px;margin-bottom:9px;">
                <b>Pass 1 + Pass 2 Strict Judge:</b> Flags suspect questions/options/answers, then runs a <b>2nd-pass deep check only on flagged items</b>${missingExpCount > 0 ? ` + <b>${missingExpCount} missing exam notes</b>.` : "."}
@@ -1264,10 +1285,37 @@ async function renderPyqStudioAiThumbs() {
 }
 
 function hydratePyqStudioAiKeyBadges() {
-  const pill = document.getElementById("ps-exp-key-pill");
-  if (pill) { pill.className = "ai-status-pill ai-missing"; pill.textContent = "Direct AI paused"; }
+  if (typeof getSharedAiKeyRaw !== "function") return;
+  getSharedAiKeyRaw().then((rawKey) => {
+    const keys = parseAiKeysList(rawKey);
+    const cnt = keys.length;
+    const pill = document.getElementById("ps-ai-key-pill");
+    if (pill) {
+      pill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
+      pill.textContent = cnt
+        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        : "⚠️ AI Key Not Set";
+    }
+    const keyBox = document.getElementById("ps-ai-key-box");
+    const keyInp = document.getElementById("ps-ai-key-input");
+    if (keyInp && !keyInp.value && rawKey) keyInp.value = rawKey;
+    if (keyBox && !cnt) keyBox.classList.remove("hidden");
+
+    const expPill = document.getElementById("ps-exp-key-pill");
+    if (expPill) {
+      expPill.className = `ai-status-pill ${cnt ? "ai-ready" : "ai-missing"}`;
+      expPill.textContent = cnt
+        ? `⚡ 4 Hydrogen Ready (${cnt} ${cnt > 1 ? "Keys" : "Key"})`
+        : "⚠️ Key Missing";
+    }
+  });
 }
-async function handlePyqStudioSaveAiKey() { return saveSharedAiKey(); }
+
+async function handlePyqStudioSaveAiKey() {
+  const val = ((document.getElementById("ps-ai-key-input") && document.getElementById("ps-ai-key-input").value) || "").trim();
+  const ok = await saveSharedAiKey(val);
+  if (ok) renderPyqUploadStudio();
+}
 
 function setPyqStudioAiMode(mode) {
   haptic(8);

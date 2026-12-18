@@ -125,14 +125,27 @@ let cbtStartupActive=false;
 function cbtPerf(step){
   try{performance.clearMarks("gapshap-"+step);performance.mark("gapshap-"+step);}catch(_){}
 }
+let cbtStartupDelayTimer = null;
 function cbtBeginStartup(label) {
   if (cbtStartupActive) return;
-  setLoading(true,label);
-  cbtStartupActive=true;
+  cbtStartupActive = true;
+  if (cbtStartupDelayTimer) { clearTimeout(cbtStartupDelayTimer); cbtStartupDelayTimer = null; }
+  if (label) {
+    const ov = document.getElementById("loader-overlay");
+    const txt = document.getElementById("loader-text");
+    if (txt) txt.textContent = label;
+    if (ov) ov.classList.remove("hidden");
+  } else {
+    cbtStartupDelayTimer = setTimeout(() => {
+      if (!cbtStartupActive) return;
+      const ov = document.getElementById("loader-overlay");
+      if (ov) ov.classList.remove("hidden");
+    }, 260);
+  }
 }
 function cbtFinishStartup() {
-  document.getElementById("loader-overlay").removeAttribute("data-boot");
-  cbtStartupActive=false;
+  if (cbtStartupDelayTimer) { clearTimeout(cbtStartupDelayTimer); cbtStartupDelayTimer = null; }
+  cbtStartupActive = false;
   setLoading(false);
 }
 function setLoading(show, text = "") {
@@ -400,9 +413,10 @@ function stopAllTimers() {
 }
 
 function setExamChrome(isExamActive) {
-  if(!isExamActive){
+  if (cbtOffline() && !cbtNet.pending && currentUser && !cbtLeaving) {
+    cbtExamSignal(isExamActive && cbtOpenTimedExam() ? "Offline · Timer running" : "Offline · Showing cached data");
+  } else if (!cbtOffline()) {
     cbtExamSignal("");
-    if(cbtOffline() && currentUser && !cbtLeaving && !cbtEntering)cbtShowPreview("offline");
   }
   document.getElementById("app-topbar").classList.toggle("hidden", isExamActive);
   document.getElementById("bottom-nav").classList.toggle("hidden", isExamActive);
@@ -854,9 +868,68 @@ function getCoreSig() {
   return `${uSig}#${sSig}#${stSig}#${attSig}`;
 }
 
-// Member data must never bootstrap a signed-out screen.
-function saveCoreCache() {}
-function loadCoreCache() { return false; }
+// Per-user local metadata cache (strictly scoped to authenticated fbUser.uid)
+function cbtCoreCacheKey(uidVal) { return "cbt_core_cache_v28:" + (uidVal || ""); }
+function cbtMemberCacheKey(uidVal) { return "cbt_member_cache_v28:" + (uidVal || ""); }
+
+function cbtSaveMemberCache(memberObj) {
+  if (!memberObj || !memberObj.id) return;
+  try {
+    localStorage.setItem(cbtMemberCacheKey(memberObj.id), JSON.stringify({ ...memberObj, _cachedAt: Date.now() }));
+  } catch (_) {}
+}
+
+function cbtReadMemberCache(uidVal) {
+  if (!uidVal) return null;
+  try {
+    const raw = localStorage.getItem(cbtMemberCacheKey(uidVal));
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.id !== uidVal) return null;
+    return obj;
+  } catch (_) { return null; }
+}
+
+function saveCoreCache() {
+  if (!currentUser || !currentUser.id) return;
+  cbtSaveMemberCache(currentUser);
+  if (cbtCoreCacheTimer) clearTimeout(cbtCoreCacheTimer);
+  const uidSnap = currentUser.id;
+  cbtCoreCacheTimer = setTimeout(() => {
+    cbtCoreCacheTimer = null;
+    if (!currentUser || currentUser.id !== uidSnap) return;
+    try {
+      localStorage.setItem(
+        cbtCoreCacheKey(uidSnap),
+        JSON.stringify({
+          uid: uidSnap,
+          savedAt: Date.now(),
+          users: db.users,
+          subjects: db.subjects,
+          setStatuses: db.setStatuses,
+          attemptStatuses: db.attemptStatuses
+        })
+      );
+    } catch (_) {}
+  }, 180);
+}
+
+function loadCoreCache(uidVal) {
+  const targetUid = uidVal || (currentUser && currentUser.id) || "";
+  if (!targetUid) return false;
+  try {
+    const raw = localStorage.getItem(cbtCoreCacheKey(targetUid));
+    if (!raw) return false;
+    const c = JSON.parse(raw);
+    if (!c || c.uid !== targetUid || !Array.isArray(c.users) || !Array.isArray(c.subjects)) return false;
+    if (c.savedAt && Date.now() - c.savedAt > 7 * 24 * 60 * 60 * 1000) return false;
+    db.users = c.users;
+    db.subjects = c.subjects;
+    db.setStatuses = c.setStatuses || {};
+    db.attemptStatuses = c.attemptStatuses || {};
+    return true;
+  } catch (_) { return false; }
+}
 
 let cbtEpoch = 0, cbtLeaving = false, cbtFlushBuilder = null;
 function cbtSession() {
@@ -867,7 +940,8 @@ function cbtValid(s) {
     (!auth || !("currentUser" in auth) || auth.currentUser?.uid === s.uid);
 }
 function cbtNewPassword(value) {
-  return value.length >= 12 && value.length <= 256 && !/^CBT_PIN_\d{4}$/.test(value);
+  const v = String(value || "").trim();
+  return /^\d{4}$/.test(v) || (v.length >= 6 && v.length <= 256 && !/^CBT_PIN_\d{4}$/.test(v));
 }
 function cbtOwnerKey(base) {
   return base + ":" + (currentUser?.id || "signed-out");
@@ -901,8 +975,12 @@ function cbtEndSession() {
       try { save?.(); } catch (_) {}
     }
   }
-  if(currentUser)for(const key of ["cbt_route_v2","cbt_nav_stack_v2","cbt_work_v20"]){
-    try{localStorage.removeItem(cbtOwnerKey(key));}catch(_){}
+  if(currentUser){
+    for(const key of ["cbt_route_v2","cbt_nav_stack_v2","cbt_work_v20"]){
+      try{localStorage.removeItem(cbtOwnerKey(key));}catch(_){}
+    }
+    try{localStorage.removeItem(cbtCoreCacheKey(currentUser.id));}catch(_){}
+    try{localStorage.removeItem(cbtMemberCacheKey(currentUser.id));}catch(_){}
   }
   cbtExitPrompt=null;cbtExamBackConfirmOpen=false;cbtDeferredCore=null;
   cbtDialogs.length = 0;
@@ -1018,13 +1096,57 @@ async function cbtAuthChanged(fbUser,login=false) {
   const same = () => gen === cbtEpoch && !cbtLeaving && auth.currentUser?.uid === fbUser?.uid;
   let bootError=false;
   cbtPerf("auth");
-  cbtBeginStartup("");
   cbtNet.fault=false;
+
+  // Instant Cache-First Boot for returning authenticated members (0ms white splash!)
+  const cachedMember = fbUser && !login ? cbtReadMemberCache(fbUser.uid) : null;
+  const hasWarmCore = cachedMember ? loadCoreCache(fbUser.uid) : false;
+
+  if (cachedMember && hasWarmCore) {
+    currentUser = cachedMember;
+    cbtNet.verified = cbtSession();
+    cbtNet.interrupted = navigator.onLine === false;
+    cbtFinishStartup();
+    try {
+      await enterAppScreen(true, false);
+      if (!same()) return;
+      cbtEntered();
+      // Background server membership check when online
+      if (navigator.onLine !== false) {
+        fs.collection("members").doc(fbUser.uid).get({ source: "server" }).then((doc) => {
+          if (!same()) return;
+          if (!doc.exists) { cbtLogout(); return; }
+          const fresh = { ...doc.data(), id: fbUser.uid };
+          const roleChanged = currentUser && currentUser.role && fresh.role && currentUser.role !== fresh.role;
+          currentUser = fresh;
+          cbtSaveMemberCache(fresh);
+          const ub = document.getElementById("user-badge");
+          if (ub) ub.textContent = `${currentUser.name} • ${currentUser.role === "admin" ? "Admin" : "Student"}`;
+          document.getElementById("btn-manage-users").classList.toggle("hidden", currentUser.role !== "admin");
+          if (roleChanged) location.reload();
+        }).catch((err) => {
+          if (same() && err && err.code === "permission-denied") cbtLogout();
+        });
+      }
+    } catch (err) {
+      if (!same()) return;
+      if (err && err.code === "permission-denied") return cbtLogout();
+      cbtFinishStartup();
+    }
+    return;
+  }
+
+  cbtBeginStartup("");
   cbtStartupWatch(gen);
   try {
-    if(navigator.onLine===false){bootError=true;cbtNetworkFailure();return;}
     if (!fbUser) {
-      const cfg = await cbtReadWithLimit(fs.collection("meta").doc("config").get({source:"server"}));
+      let cfgExists = true;
+      try {
+        const cfg = await cbtReadWithLimit(fs.collection("meta").doc("config").get());
+        cfgExists = cfg.exists;
+      } catch (_) {
+        cfgExists = true; // Offline default: show normal login card
+      }
       if (!same()) return;
       const pin = document.getElementById("setup-pin");
       document.getElementById("setup-username").disabled = false;
@@ -1033,15 +1155,18 @@ async function cbtAuthChanged(fbUser,login=false) {
       pin.disabled = false;
       pin.value = "";
       document.getElementById("setup-error").textContent = "";
-      const pending = !cfg.exists && cbtSetupMarker()?.email;
+      const pending = !cfgExists && cbtSetupMarker()?.email;
       document.getElementById("resume-admin").classList.toggle("hidden",!pending);
-      document.getElementById("login-card").classList.toggle("hidden", !cfg.exists);
-      document.getElementById("setup-card").classList.toggle("hidden", cfg.exists);
+      document.getElementById("login-card").classList.toggle("hidden", !cfgExists);
+      document.getElementById("setup-card").classList.toggle("hidden", cfgExists);
       document.getElementById("login-screen").classList.add("active");
       return;
     }
-    const member = await cbtReadWithLimit(fs.collection("members").doc(fbUser.uid).get({ source: "server" }));
-    if(member.metadata?.fromCache)throw Error("Server check required");
+    const member = await cbtReadWithLimit(
+      navigator.onLine === false
+        ? fs.collection("members").doc(fbUser.uid).get()
+        : fs.collection("members").doc(fbUser.uid).get({ source: "server" }).catch(() => fs.collection("members").doc(fbUser.uid).get())
+    );
     if (!same()) return;
     if (!member.exists) {
       if (await cbtOfferSetupRecovery(fbUser,same)) return;
@@ -1051,8 +1176,9 @@ async function cbtAuthChanged(fbUser,login=false) {
     if (cbtSetupMarker()?.email === fbUser.email) cbtSetupMarker(null);
     cbtPerf("member");
     currentUser = { ...member.data(), id: fbUser.uid };
+    cbtSaveMemberCache(currentUser);
     cbtNet.verified=cbtSession();
-    cbtNet.interrupted=false;
+    cbtNet.interrupted=navigator.onLine===false;
     await enterAppScreen(false,login);
   } catch (err) {
     if (!same()) return;
@@ -1094,20 +1220,12 @@ async function bootApp() {
   if(cbtBootStarted)return;
   cbtBootStarted=true;
   clearTimeout(window.cbtAssetWait);
-  cbtNet.slow=setTimeout(()=>{
-    if(!currentUser&&!cbtLeaving&&!cbtBootBlocked&&!cbtStartupActive){
-      cbtNet.fault=true;
-      cbtShowPreview(navigator.onLine===false?"offline":"failed");
-    }
-  },8500);
   cbtPerf("boot");
   document.getElementById("boot-retry").onclick=()=>location.reload();
   try {
     cbtForgetOldKey();
-    try {localStorage.removeItem("cbt_core_cache");} catch (_) {}
     if (!cbtInitSdkOnce()){
-      clearTimeout(cbtNet.slow);
-      if(typeof firebase==="undefined"){cbtNet.fault=true;cbtNetworkFailure();return;}
+      if(typeof firebase==="undefined"){cbtNet.fault=true;return cbtStartupFailure("You're offline or Firebase SDK failed to load. Reconnect and tap Retry.");}
       return cbtStartupFailure("Firebase configuration unavailable.");
     }
     cbtAttachEngineAuthListeners();
@@ -1124,7 +1242,7 @@ document.getElementById("setup-admin-form").addEventListener("submit", async (e)
   if (isAuthBusy || currentUser || cbtLeaving) return;
   const resume = auth.currentUser;
   if (!resume && !cbtNewPassword(pin)) {
-    errEl.textContent = "Use a password of at least 12 characters.";
+    errEl.textContent = "Use a 4-digit PIN (e.g., 1234) or a password of at least 6 characters.";
     return;
   }
 
@@ -1503,6 +1621,8 @@ function cbtDialogHide(id) {
   target?.focus?.({preventScroll:true});
 }
 function cbtDialogKeys(ev) {
+  // Prevent document shortcuts from reaching hidden dialogs and practice controls.
+  if(cbtNet.preview||cbtNet.pending){ev.stopPropagation();return;}
   const node = cbtDialogs.at(-1)?.node;
   if (!node || ev.isComposing || node.classList.contains("hidden")) return;
   if (ev.key === "Escape") {
@@ -1536,17 +1656,18 @@ document.getElementById("modal-close").addEventListener("click", closeModal);
 
 document.getElementById("btn-change-pin").addEventListener("click", () => {
   openModal(
-    "Account security",
-    `<p class="muted" style="margin-bottom:12px;">${currentUser.username ? "Username" : "Login ID"} <b>${esc(currentUser.username || currentUser.email)}</b><br>New password must have at least 12 characters.</p>
+    "Change PIN / Password",
+    `<p class="muted" style="margin-bottom:12px;">${currentUser.username ? "Username" : "Login ID"}: <b>${esc(currentUser.username || currentUser.email)}</b><br>Set any 4-digit PIN or a 6+ character password.</p>
      <div class="form-group">
-       <label>Current password or PIN</label>
-       <input type="password" id="old-pin-in" autocomplete="current-password" />
+       <label>Current PIN / Password</label>
+       <input type="password" id="old-pin-in" autocomplete="current-password" placeholder="Enter current PIN or password" />
      </div>
      <div class="form-group">
-       <label>New password</label>
-       <input type="password" id="new-pin-in" autocomplete="new-password" />
+       <label>New PIN / Password</label>
+       <input type="password" id="new-pin-in" autocomplete="new-password" placeholder="4-digit PIN or 6+ char password" />
      </div>
-     <button class="btn btn-primary btn-full" onclick="updateMyPin()">Update password</button><button class="btn btn-outline btn-full" onclick="cbtReviewHeld()">Incomplete imports</button>`
+     <button class="btn btn-primary btn-full" onclick="updateMyPin()">Update PIN / Password</button>
+     <button class="btn btn-outline btn-full" style="margin-top:8px;" onclick="cbtReviewHeld()">Incomplete imports</button>`
   );
 });
 
@@ -1556,7 +1677,7 @@ async function updateMyPin() {
   const oldPin = document.getElementById("old-pin-in").value.trim();
   const newPin = document.getElementById("new-pin-in").value.trim();
   if (!oldPin || !cbtNewPassword(newPin)) {
-    showToast("Enter your current credential and a new password of at least 12 characters.", "warn");
+    showToast("Enter your current PIN/password and a new 4-digit PIN or 6+ char password.", "warn");
     return;
   }
 
@@ -1602,7 +1723,7 @@ async function openFriendsModal() {
 
   openModal(
     `Friends Setup (${db.users.length} Members)`,
-    `<p class="muted" style="margin-bottom:10px;">Add new members or update names. Every member can change their own password from the <b>Account</b> button in the top bar.</p>
+    `<p class="muted" style="margin-bottom:10px;">Add new members or update names. Every member can change their own PIN/password from the <b>PIN</b> button in the top bar.</p>
      ${rows}
      <button class="btn btn-primary btn-full" style="margin-top:6px;" onclick="saveFriendNames()">Save Names</button>
 
@@ -1611,7 +1732,7 @@ async function openFriendsModal() {
        <div class="grid-2" style="margin-bottom:8px;">
          <input type="text" id="new-friend-name" placeholder="Member name" />
          <input type="text" id="new-friend-username" aria-label="Username" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Username (defaults to name)" />
-         <input type="password" id="new-friend-pin" autocomplete="new-password" placeholder="12+ character password" />
+         <input type="password" id="new-friend-pin" autocomplete="new-password" placeholder="4-digit PIN or 6+ char password" />
        </div>
        <p class="muted">Username uses 2–24 English letters or digits, starting with a letter. Editing the display name keeps the username unchanged.</p>
        <button type="button" class="btn btn-success btn-sm btn-full" onclick="addNewFriend()">+ Add to Group</button>
@@ -1656,7 +1777,7 @@ async function addNewFriend() {
   const name = document.getElementById("new-friend-name").value.trim();
   const pin = document.getElementById("new-friend-pin").value.trim();
   if (!name) { showToast("Enter the new member's name.", "warn"); return; }
-  if (!cbtNewPassword(pin)) { showToast("Use a password of at least 12 characters.", "warn"); return; }
+  if (!cbtNewPassword(pin)) { showToast("Use a 4-digit PIN (e.g., 1234) or a 6+ character password.", "warn"); return; }
 
   const username = cbtUsername(document.getElementById("new-friend-username").value.trim() || name);
   if (!username) return showToast("Choose 2–24 English letters or digits, starting with a letter.", "warn");
@@ -4266,8 +4387,7 @@ if(document.currentScript && typeof firebase!=="undefined" && typeof firebaseCon
   cbtInitSdkOnce();
 }
 
-// V25. This read-only surface never creates currentUser, runs a saved route,
-// evaluates cached HTML or supplies application permissions.
+// V28 Clean Non-Blocking Offline & Exam Delivery Guard (Zero ugly white overlay!)
 const cbtNet = {
   preview:false, owner:null, choice:null, tab:"create", state:"",
   slow:0, retry:0, retries:0, interrupted:false, onlineJob:null, pending:null,
@@ -4275,48 +4395,18 @@ const cbtNet = {
 };
 const cbtTabs={create:"Create",live:"Live Test",history:"All Tests",stats:"My Stats"};
 function cbtOffline(){return navigator.onLine===false||cbtNet.interrupted;}
-function cbtViewKey(user){return "cbt_readonly_25:"+user.uid;}
+function cbtViewKey(user){return "cbt_readonly_25:"+(user?.uid||"");}
 function cbtViewer(user=auth?.currentUser){
   return user?.uid?{uid:user.uid,login:user.metadata?.lastSignInTime||""}:null;
 }
-function cbtReadOverview(user=auth?.currentUser){
-  const owner=cbtViewer(user);
-  if(!owner)return null;
-  try{
-    const v=JSON.parse(localStorage.getItem(cbtViewKey(owner)));
-    if(v?.uid===owner.uid && v.login===owner.login && v.pages && Number.isFinite(v.at))return v;
-  }catch(_){}
-  return null;
-}
-function cbtRememberOverview(stats){
-  const owner=cbtViewer();
-  if(!owner||!cbtValid(cbtNet.verified)||owner.uid!==currentUser?.id||cbtBootBlocked)return;
-  try{
-    const previous=cbtReadOverview(),pages={...previous?.pages};
-    const titles=state=>db.subjects.filter(s=>!s.archived&&state.includes(s.status))
-      .slice(0,24).map(s=>String(getTestDisplayTitle(s)||"").slice(0,120)).filter(Boolean);
-    if(!cbtDeferredCore){
-      pages.create=titles(["draft"]);
-      pages.live=titles(["live"]);
-      pages.history=titles(["completed"]);
-    }
-    if(stats)pages.stats=stats;
-    const json=JSON.stringify(pages);
-    if(previous && JSON.stringify(previous.pages)===json)return;
-    localStorage.setItem(cbtViewKey(owner),JSON.stringify({...owner,at:Date.now(),pages}));
-  }catch(_){/* A failed optional preview never blocks authentication. */}
-}
+function cbtReadOverview(){return null;}
+function cbtRememberOverview(){}
 function cbtHidePreview(){
-  if(cbtNet.preview){
-    const box=document.getElementById("connection-view");
-    box.classList.add("hidden");
-    box.innerHTML="";
-    for(const node of cbtNet.lock||[])node.inert=false;
-    cbtNet.lock=null;
-  }
   cbtNet.preview=false;
   cbtNet.owner=null;
   cbtNet.state="";
+  if(cbtNet.lock){for(const node of cbtNet.lock)node.inert=false;cbtNet.lock=null;}
+  if(!cbtOffline())cbtExamSignal("");
 }
 function cbtResetConnection(uid){
   ++cbtNet.serial;
@@ -4327,76 +4417,29 @@ function cbtResetConnection(uid){
     pending:null,verified:null,retries:0,fault:false});
   cbtExamSignal("");
 }
-function cbtPreviewTab(user){
-  if(cbtNet.choice && cbtNet.choice.uid===user?.uid)return cbtNet.choice.tab;
-  if(currentUser && !cbtEntering && !cbtBootBlocked)return activeTab;
-  if(cbtLaunchKind()!=="restore")return "create";
-  try{
-    for(const [store,key] of [[sessionStorage,"cbt_route_v2"],[localStorage,"cbt_route_v2:"+user?.uid]]){
-      const r=JSON.parse(store.getItem(key));
-      if(r?.uid===user?.uid && r?.type==="tab")return r.tab;
-    }
-  }catch(_){}
-  return "create";
+function cbtOpenTimedExam(){
+  return cbtTimedContext() || (cbtValid(cbtSession()) &&
+    typeof cbtBlitzActive!=="undefined" && cbtBlitzActive && cbtBlitzRun && !cbtBlitzRun.finished);
 }
-function cbtShowPreview(state,tab){
+function cbtShowPreview(state){
   if(cbtLeaving||cbtNet.pending)return;
-  const user=auth?.currentUser, snap=cbtReadOverview(user);
-  const wasOpen=cbtNet.preview,box=document.getElementById("connection-view");
-  if(!box)return;
-  if(!wasOpen){
-    cbtNet.lock=["app-screen","login-screen","modal-overlay","palette-overlay","loader-overlay"]
-      .map(id=>document.getElementById(id)).filter(n=>n&&!n.inert);
-    for(const node of cbtNet.lock)node.inert=true;
+  if(currentUser){
+    cbtExamSignal(cbtOpenTimedExam() ? "Offline · Timer running" : "Offline · Showing cached data");
+    return;
   }
-  cbtNet.preview=true;
-  cbtNet.owner=user?.uid||null;
-  cbtNet.state=state;
-  tab=tab||cbtPreviewTab(user);
-  if(!Object.hasOwn(cbtTabs,tab))tab="create";
-  cbtNet.tab=tab;
-  const saved=snap?.pages?.[tab], lines=Array.isArray(saved)?saved.slice(0,24).filter(x=>typeof x==="string"):[];
-  const message=state==="offline"?"You're offline. Check your connection.":
-    state==="slow"?"":"Couldn’t connect. Check your connection.";
-  const busy=state==="slow";
-  box.innerHTML=`<div class="read-top"><strong>GapShap</strong>
-    <span role="status">${message}</span>
-    ${busy?'<span class="spinner" aria-label="Connecting"></span>':'<button type="button" class="btn btn-sm btn-outline" id="rejoin">Retry</button>'}</div>
-    ${snap?`<div class="container"><h2 class="section-title">${cbtTabs[tab]}</h2>
-    <p class="muted">Saved on this device · Read only</p>
-    ${lines.length?`<ul class="card">${lines.map(t=>`<li>${esc(t.slice(0,160))}</li>`).join("")}</ul>`:
-      '<p class="card muted">Connect to view this page.</p>'}</div>
-    <nav class="bottom-nav" aria-label="Saved pages">${Object.entries(cbtTabs).map(([k,label])=>
-      `<button type="button" class="read-tab" data-read="${k}" aria-pressed="${k===tab}">${label}</button>`).join("")}</nav>`:""}`;
-  box.classList.remove("hidden");
-  box.scrollTop=0;
-  box.querySelector("#rejoin")?.addEventListener("click",()=>cbtReconnect(true));
-  if(snap)box.querySelectorAll("[data-read]").forEach(button=>button.addEventListener("click",()=>{
-    if(!cbtNet.preview||auth?.currentUser?.uid!==snap.uid)return;
-    cbtNet.choice={uid:snap.uid,tab:button.dataset.read};
-    cbtShowPreview(cbtNet.state,button.dataset.read);
-    box.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-  }));
-  if(!wasOpen)box.focus?.({preventScroll:true});
+  if(state==="offline"||state==="failed"||state==="stalled"){
+    cbtStartupFailure(navigator.onLine===false ? "You're offline. Connect to sign in." : "Couldn’t connect. Check your internet and tap Retry.");
+  }
 }
 function cbtStartupWatch(gen){
   clearTimeout(cbtNet.slow);
-  const owner=auth?.currentUser?.uid;
   cbtNet.slow=setTimeout(()=>{
-    if(gen!==cbtEpoch||!cbtStartupActive||cbtLeaving||auth?.currentUser?.uid!==owner)return;
-    let tabOnly=false;
-    try{
-      const r=JSON.parse(sessionStorage.getItem("cbt_route_v2")||localStorage.getItem("cbt_route_v2:"+owner));
-      tabOnly=r?.uid===owner && r?.type==="tab" && !r.draft?.personal;
-    }catch(_){}
-    if(tabOnly&&cbtReadOverview()&&!cbtIsAnyExamRunning())cbtShowPreview("slow");
-    cbtNet.slow=setTimeout(()=>{
-      if(gen===cbtEpoch&&cbtStartupActive&&!cbtLeaving&&auth?.currentUser?.uid===owner&&!cbtTimedContext())
-        cbtShowPreview("stalled");
-    },7400);
-  },1100);
+    if(gen===cbtEpoch&&cbtStartupActive&&!cbtLeaving&&!currentUser){
+      cbtStartupFailure(navigator.onLine===false?"You're offline. Connect and retry.":"Slow connection. Tap Retry.");
+    }
+  },12000);
 }
-function cbtReadWithLimit(read,ms=8500){
+function cbtReadWithLimit(read,ms=9000){
   let handle;
   const limit=new Promise((_,reject)=>{handle=setTimeout(()=>reject(Object.assign(Error("Connection timeout"),{code:"unavailable"})),ms);});
   return Promise.race([read,limit]).finally(()=>clearTimeout(handle));
@@ -4411,11 +4454,16 @@ function cbtRetryLater(){
 }
 function cbtNetworkFailure(){
   cbtStartupActive=false;
+  clearTimeout(cbtNet.slow);
+  if(currentUser){
+    cbtNet.interrupted=true;
+    cbtExamSignal(cbtOpenTimedExam() ? "Offline · Timer running" : "Offline · Showing cached data");
+    cbtRetryLater();
+    return;
+  }
   cbtBootBlocked=true;
   cbtNet.interrupted=true;
-  clearTimeout(cbtNet.slow);
-  document.getElementById("login-screen").classList.remove("active");
-  cbtShowPreview(navigator.onLine===false?"offline":"failed");
+  cbtStartupFailure(navigator.onLine===false ? "You're offline. Connect to sign in." : "Connection failed. Tap Retry.");
   cbtRetryLater();
 }
 function cbtEntered(){
@@ -4430,15 +4478,7 @@ function cbtEntered(){
     });
     return;
   }
-  cbtRememberOverview();
-  const choice=cbtNet.choice;
-  cbtNet.choice=null;
   cbtHidePreview();
-  if(choice && cbtValid(cbtSession()) && choice.uid===currentUser.id &&
-    choice.tab!==activeTab && !builderSubjectId && !pyqStudio && !pyqAuditState && !cbtGuardMode()&&!cbtDialogs.length&&!cbtBlockedRoute){
-    const token=cbtViewToken();
-    Promise.resolve().then(()=>{if(cbtViewValid(token)&&!cbtOffline()&&!cbtGuardMode())switchTab(choice.tab);});
-  }
 }
 function cbtExamSignal(text){
   const note=document.getElementById("exam-offline");
@@ -4449,13 +4489,15 @@ function cbtExamSignal(text){
 function cbtOnDisconnect(){
   cbtNet.interrupted=true;
   if(cbtLeaving||cbtNet.pending)return;
-  if(cbtTimedContext()){
-    cbtSaveExamShieldNow(false);
-    if(!cbtNet.pending)cbtExamSignal("Offline · Timer running");
+  if(cbtOpenTimedExam()){
+    if(cbtTimedContext())cbtSaveExamShieldNow(false);
+    else cbtSaveBlitzReloadSnap();
+    cbtExamSignal("Offline · Timer running");
     return;
   }
-  if(!cbtEntering)cbtRememberOverview();
-  cbtShowPreview("offline");
+  if(currentUser){
+    cbtExamSignal("Offline · Showing cached data");
+  }
 }
 function cbtReconnect(manual=false){
   if(cbtLeaving)return;
@@ -4465,12 +4507,10 @@ function cbtReconnect(manual=false){
     if(manual||cbtNet.fault)location.reload();
     return;
   }
-  if(cbtStartupActive||cbtEntering){
-    if(manual && cbtNet.state==="stalled")location.reload();
-    return;
-  }
+  if(cbtStartupActive||cbtEntering)return;
   clearTimeout(cbtNet.retry);
   const serial=++cbtNet.serial;
+  const wasOffline = cbtNet.interrupted;
   const task=(async()=>{
     if(cbtBootBlocked || !currentUser){
       if(!cbtBootBlocked&&!cbtNet.interrupted)return;
@@ -4486,12 +4526,12 @@ function cbtReconnect(manual=false){
         if(doc.metadata?.fromCache)throw Error("Offline");
         if(!doc.exists)return cbtLogout();
         if(doc.data().role && currentUser.role!==doc.data().role){
-          // Do not re-enable admin controls from a previous role.
           if(cbtTimedContext())cbtSaveExamShieldNow(false);
           location.reload();
           return;
         }
         currentUser={...doc.data(),id:t.uid};
+        cbtSaveMemberCache(currentUser);
         cbtNet.verified=t;
         document.getElementById("btn-manage-users").classList.toggle("hidden",currentUser.role!=="admin");
         cbtLastFocusSyncMs=Date.now();
@@ -4499,13 +4539,14 @@ function cbtReconnect(manual=false){
         if(!cbtValid(t)||serial!==cbtNet.serial)return;
         if(e.code==="permission-denied")return cbtLogout();
         cbtNet.interrupted=true;
-        if(!cbtIsAnyExamRunning())cbtShowPreview(navigator.onLine===false?"offline":"failed");
+        cbtExamSignal(cbtOpenTimedExam() ? "Offline · Timer running" : "Offline · Showing cached data");
         cbtRetryLater();
         return;
       }
       cbtNet.interrupted=false;
       cbtExamSignal("");
       cbtEntered();
+      if(wasOffline && !cbtOpenTimedExam()) showToast("Back online — synced!", "success");
     }
     if(!cbtValid(t))return;
     if(cbtNet.pending)return cbtRetryExamFinish();
@@ -4514,11 +4555,12 @@ function cbtReconnect(manual=false){
     if(cbtCloudSync.dirty)cbtCloudSyncFlushNow().catch(()=>{});
     if(examSubjectId && !getAttempt(examSubjectId,t.uid)?._submitting)
       scheduleAttemptCloudSave(examSubjectId);
-  })().finally(()=>{if(cbtNet.onlineJob===task)cbtNet.onlineJob=null;});
+  })().finally(()=>{
+    if(cbtNet.onlineJob===task) cbtNet.onlineJob=null;
+  });
   cbtNet.onlineJob=task;
   return task;
 }
-
 
 // Offline only suspends delivery. No timer pause and no provisional score.
 function cbtTimedContext(){
@@ -4528,9 +4570,11 @@ function cbtTimedContext(){
   const att=examSubjectId&&getAttempt(examSubjectId,currentUser.id);
   return att && !att.submittedAt?{kind:"live",id:examSubjectId,run:att}:null;
 }
-function cbtCanStart(){
-  if(!cbtOffline()&&(!cbtNet.preview||cbtEntering&&cbtValid(cbtNet.verified))&&!cbtNet.pending)return true;
-  if(!cbtTimedContext()&&!cbtNet.pending)cbtShowPreview(navigator.onLine===false?"offline":"failed");
+function cbtCanStart(allowLocalOffline=false){
+  if(cbtNet.pending)return false;
+  if(allowLocalOffline)return true;
+  if(!cbtOffline())return true;
+  showToast("You're offline. Connect to start a new exam.", "warn");
   return false;
 }
 function cbtPendingKey(kind){return cbtOwnerKey("cbt_finish_v25_"+kind);}
@@ -4550,7 +4594,7 @@ function cbtShowPending(p,failed=false){
 function cbtUnlockDelivery(){
   cbtNet.pending=null;
   document.getElementById("delivery-pending").classList.add("hidden");
-  if(!cbtNet.preview)document.getElementById("main-view").inert=false;
+  document.getElementById("main-view").inert=false;
 }
 function cbtParkExam(kind,run,auto){
   if(!cbtOffline() && (!cbtNet.pending || (cbtNet.pending.busy && cbtNet.pending.run===run)))return false;
@@ -4580,8 +4624,6 @@ function cbtCheckDelivery(){
   try{
     const m=JSON.parse(localStorage.getItem(cbtPendingKey(ctx.kind)));
     if(!m||m.uid!==currentUser.id||m.id!==ctx.id||m.startedAt!==ctx.run.startedAt)return;
-    // A later server revision belongs to a different set of answers.
-    // Do not replay a manual submit against it. Expiry still uses the original timer.
     if(!m.auto && ctx.kind==="live" && m.revision!==(ctx.run.revision||0)){
       showToast("Answers changed since your last submission request. Review them before submitting.","warn");
       return;

@@ -1211,7 +1211,38 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     onModelSwitch
   });
 
-  return cbtSavedOutput(res);
+  const questions = (res.items || [])
+    .map((item) => {
+      const text = String(item.text || item.question || item.q || "").trim();
+      const opts = item.options || item.opts || {};
+      const A = String(opts.A || item.A || "").trim();
+      const B = String(opts.B || item.B || "").trim();
+      const C = String(opts.C || item.C || "").trim();
+      const D = String(opts.D || item.D || "").trim();
+      const correct = String(item.correct || item.answer || item.ans || "")
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-D]/g, "")
+        .slice(0, 1);
+      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
+      const topic = String(item.topic || "").trim();
+      const examTag = String(item.examTag || "").trim();
+
+      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+      return {
+        id: uid("q"),
+        text,
+        options: { A, B, C, D },
+        correct,
+        ...(topic ? { topic } : {}),
+        ...(examTag ? { examTag } : {}),
+        ...(explanation ? { explanation } : {}),
+        _checked: true
+      };
+    })
+    .filter(Boolean);
+
+  return { questions, usedModel: res.usedModel };
 }
 
 async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = 0, opts = {}) {

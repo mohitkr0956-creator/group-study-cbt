@@ -17,15 +17,6 @@
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <script>
     try {
-      const nav=performance.getEntriesByType?.("navigation")?.[0]?.type;
-      if(document.wasDiscarded || nav==="reload" || nav==="back_forward" || (!nav && performance.navigation?.type===1)){
-        document.documentElement.dataset.reopen="page";
-        const r=JSON.parse(sessionStorage.getItem("cbt_route_v2"));
-        if(["exam","pyqExam","pqExam"].includes(r?.type))document.documentElement.dataset.reopen="exam";
-        else if(r?.type==="tab"&&r.tab==="stats")document.documentElement.dataset.reopen="stats";
-      }
-    }catch(_){}
-    try {
       if (localStorage.getItem("cbt_theme_fast") === "dark") {
         document.documentElement.setAttribute("data-theme", "dark");
         var m = document.querySelector('meta[name="theme-color"]');
@@ -33,114 +24,36 @@
       }
     } catch (_) {}
   </script>
-  <link rel="stylesheet" href="css/style.css" integrity="sha384-W2LGq24PvHk1STuBxjLLnwGReB7SOynyfs+R9QQBUxRzuswMD4/2Zm94hrss5MKB" />
+  <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
 
   <!-- LOADING OVERLAY -->
-  <div id="loader-overlay" class="loader-overlay">
-    <img class="launch-icon" alt="" width="72" height="72" src="icon.svg">
-    <div class="refresh-shape" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div id="loader-overlay" class="loader-overlay hidden">
     <div class="spinner" role="status" aria-label="Loading"></div>
     <div id="loader-text" role="status"></div>
     <button id="boot-retry" class="btn btn-primary hidden" type="button">Retry startup</button>
   </div>
 
-  <template id="offline-design">
-    <div class="lost-body">
-      <svg class="lost-art" aria-hidden="true" focusable="false" viewBox="0 0 320 244" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="gs-signal" x1="0" x2="0.93" y1="1" y2="0">
-      <stop stop-color="#5841df"/><stop offset="1" stop-color="#3c9cf7"/>
-    </linearGradient>
-    <linearGradient id="gs-cover" x2="0.95" y2=".35">
-      <stop stop-color="#3429bb"/><stop offset="1" stop-color="#7461f9"/>
-    </linearGradient>
-    <linearGradient id="gs-page" x1=".01" y1=".9" x2=".64" y2=".1">
-      <stop stop-color="#c1caff"/><stop offset=".94" stop-color="#fff"/>
-    </linearGradient>
-  </defs>
-  <circle cx="160" cy="116" r="105" fill="var(--sky,#eef1ff)"/>
-  <path fill="var(--cloud,#e1e8fc)" d="M27 111a10 10 0 0 1 6-19 16 16 0 0 1 31 1 9 9 0 1 1 5 18zM250 73a9 9 0 0 1 2-18 15 15 0 0 1 29-1 10 10 0 1 1 5 19z"/>
-  <path d="M61 35v14m-7-7h14m196 89v12m-6-6h12M94 124v8m-4-4h8" stroke="#a098fb" stroke-width="3.2" stroke-linecap="round"/>
-  <circle cx="46" cy="156" r="4" fill="#63cef2"/><circle cx="225" cy="25" r="3.6" fill="#9e98fa"/><circle cx="287" cy="106" r="2.7" fill="#9faffb"/>
-  <path d="M208 94q5 19 21 16t11-14q-6-7-12 2t16 20" stroke="#889df5" stroke-width="2" stroke-dasharray="3 6" stroke-linecap="round"/>
-  <g stroke="url(#gs-signal)" stroke-linecap="round" stroke-width="12">
-    <path d="M107 73Q113 67 122 63M150 52Q185 48 213 73"/>
-    <path d="M124 91Q132 83 141 81M174 78Q187 82 196 91"/>
-    <path d="M141 109Q150 101 160 101"/>
-  </g>
-  <circle cx="160" cy="126" r="7" fill="#5345df"/>
-  <path d="M112 40l91 90" stroke="var(--sky,#eef1ff)" stroke-width="22" stroke-linecap="round"/>
-  <path d="M112 40l91 90" stroke="var(--cut,#3730be)" stroke-width="11" stroke-linecap="round"/>
-  <ellipse cx="160" cy="221" rx="111" ry="9" fill="var(--shadowbook,#e7eafc)"/>
-  <path fill="url(#gs-cover)" d="M70 173l89 9 91-9v40q-47-8-84 10h-12q-37-18-84-10z"/>
-  <path fill="#7c83f9" d="M74 166q47-5 86 16 39-21 86-16v41q-45-6-86 11-41-17-86-11z"/>
-  <path fill="#bcc6ff" d="M79 160q51-4 81 17 30-21 81-17v42q-43-6-81 13-38-19-81-13z"/>
-  <path fill="url(#gs-page)" stroke="#a2b0f8" stroke-width="1.8" d="M85 148q36-6 75 19v44q-41-23-75-15z"/>
-  <path fill="url(#gs-page)" stroke="#a2b0f8" stroke-width="1.8" d="M235 148q-36-6-75 19v44q41-23 75-15z"/>
-  <g stroke="#abbafa" stroke-width="3" stroke-linecap="round">
-    <path d="M98 159q24-1 47 11m-47-1q24-1 47 11m-47-1q18-1 31 5m46-14q22-12 47-11m-47 21q22-12 47-11m-47 21q18-10 32-10"/>
-  </g>
-  <path d="M210 159l13-1v53l-6.5-6-6.5 8z" fill="#12badd"/>
-</svg>
-      <div role="status" aria-atomic="true">
-        <h1 id="lost-title">You're offline</h1>
-        <p id="lost-help">Check your Wi-Fi or mobile data<br>and try again.</p>
-      </div>
-      <button type="button" id="rejoin">
-        Try Again
-        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-1.6 6M20 5v6h-6"/></svg>
-      </button>
-    </div>
-  </template>
-  <section id="connection-view" class="hidden" aria-label="Connection" tabindex="-1"></section>
-  <script>
-    // Cached HTML can be ready before the Firebase scripts on a disconnected phone.
-    (() => {
-      const box = document.getElementById("connection-view");
-      function earlyOffline() {
-        if (box.dataset.early) return;
-        box.dataset.early = "1";
-        box.innerHTML = document.getElementById("offline-design").innerHTML;
-        box.classList.add("lost");
-        box.classList.remove("hidden");
-        document.getElementById("loader-overlay").inert = true;
-        box.querySelector("#rejoin").onclick = () => {
-          if (navigator.onLine !== false) location.reload();
-          else box.querySelector("#lost-help").textContent = "Still offline. Turn on Wi-Fi or mobile data.";
-        };
-      }
-      function earlyOnline() {
-        if (box.dataset.early) location.reload();
-      }
-      if (navigator.onLine === false) earlyOffline();
-      window.addEventListener("offline", earlyOffline);
-      window.addEventListener("online", earlyOnline);
-      window.cbtReleaseEarlyView = () => {
-        window.removeEventListener("offline", earlyOffline);
-        window.removeEventListener("online", earlyOnline);
-        if (!box.dataset.early) return false;
-        delete box.dataset.early;
-        box.classList.remove("lost");
-        document.getElementById("loader-overlay").inert = false;
-        return true;
-      };
-    })();
-  </script>
+  <!-- ACTIVE TIMED EXAM OFFLINE SUBMISSION GUARD -->
   <section id="delivery-pending" role="alertdialog" aria-modal="true" aria-labelledby="delivery-title" aria-describedby="delivery-text" class="hidden">
-    <div class="card"><h2 id="delivery-title"></h2><p id="delivery-text"></p>
-    <button class="btn btn-primary" id="delivery-retry" type="button">Retry</button></div>
+    <div class="card">
+      <h2 id="delivery-title"></h2>
+      <p id="delivery-text"></p>
+      <button class="btn btn-primary" id="delivery-retry" type="button">Retry</button>
+    </div>
   </section>
   <script>
-    // Covers slow CDN loads before the application scripts have executed.
-    document.getElementById("loader-overlay").setAttribute("data-boot","");
-    window.cbtAssetWait=setTimeout(()=>{
-      const retry=document.getElementById("boot-retry");
-      retry.classList.remove("hidden");
-      retry.onclick=()=>location.reload();
-      document.getElementById("loader-text").textContent=navigator.onLine===false?"You're offline. Check your connection.":"Slow connection";
-    },8500);
+    window.cbtAssetWait = setTimeout(function () {
+      var ov = document.getElementById("loader-overlay");
+      var retry = document.getElementById("boot-retry");
+      var txt = document.getElementById("loader-text");
+      if (ov && !document.getElementById("app-screen").classList.contains("active") && !document.getElementById("login-screen").classList.contains("active")) {
+        ov.classList.remove("hidden");
+        if (retry) { retry.classList.remove("hidden"); retry.onclick = function () { location.reload(); }; }
+        if (txt) txt.textContent = navigator.onLine === false ? "You're offline. Check your connection." : "Slow connection — tap Retry.";
+      }
+    }, 10000);
   </script>
 
   <!-- SMOOTH TOAST NOTIFICATION -->
@@ -168,11 +81,11 @@
         <form id="login-form">
           <div class="form-group">
             <label for="login-user">Username</label>
-            <input id="login-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+            <input id="login-user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Enter your username" required />
           </div>
           <div class="form-group">
-            <label for="login-pin">Password / PIN</label>
-            <input type="password" id="login-pin" autocomplete="current-password" required />
+            <label for="login-pin">PIN / Password</label>
+            <input type="password" id="login-pin" autocomplete="current-password" placeholder="4-digit PIN or password" required />
           </div>
           <p id="login-error" role="alert" class="error-text"></p>
           <button type="submit" class="btn btn-primary btn-lg btn-full">
@@ -181,7 +94,7 @@
           </button>
         </form>
         <div class="login-note">
-          🔒 Use a trusted device. Offline drafts may remain on it.
+          🔒 Private Group Portal — Enter your username &amp; PIN / password to sign in.
         </div>
       </div>
 
@@ -189,7 +102,7 @@
       <div id="setup-card" class="login-card hidden">
         <div class="brand-pill">First-Time Setup</div>
         <h1>Create Admin Account</h1>
-        <p class="muted" style="margin-bottom:14px;">First-time setup. Set your Admin name and password (12+ characters) — you can add group members anytime inside Friends.</p>
+        <p class="muted" style="margin-bottom:14px;">First-time setup. Set your Admin name and 4-digit PIN (or 6+ char password) — you can add group members anytime inside Friends.</p>
 
         <button type="button" id="resume-admin" class="btn btn-outline hidden">Sign in to resume interrupted setup</button>
         <form id="setup-admin-form">
@@ -202,8 +115,8 @@
             <input type="text" id="setup-username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="2–24 letters or digits, start with A–Z" />
           </div>
           <div class="form-group">
-            <label for="setup-pin">New password</label>
-            <input type="password" id="setup-pin" minlength="12" autocomplete="new-password" required />
+            <label for="setup-pin">4-Digit PIN or Password</label>
+            <input type="password" id="setup-pin" minlength="4" autocomplete="new-password" placeholder="e.g., 1234 or 6+ char password" required />
           </div>
           <p id="setup-error" role="alert" class="error-text"></p>
           <button type="submit" class="btn btn-success btn-lg btn-full">Create Admin Account</button>
@@ -227,7 +140,7 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="btn-change-pin" class="btn btn-sm btn-glass">Account</button>
+        <button id="btn-change-pin" class="btn btn-sm btn-glass">PIN</button>
         <button id="btn-manage-users" class="btn btn-sm btn-glass hidden">Friends</button>
         <button id="btn-logout" class="btn btn-sm btn-danger-soft">Logout</button>
       </div>
@@ -290,16 +203,16 @@
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
   <script src="js/firebase-config.js"></script>
-  <script src="js/app.js" integrity="sha384-O499HQNDE2wK0C8EFGzbrXCeYbm2PxCXQRWsEQART8KkR4Jpndd/lf4aMR7nImYb"></script>
-  <script src="js/app-engine.js" integrity="sha384-pL6zaaoF03j32z7EeGxzvpqgo5HkwBW/u1yrC/G1iw+sxZ8qN9mpkXOAoQ3YMA6h"></script>
-  <script src="js/ai-engine.js" integrity="sha384-lEwPCSX1AJgWY7si39JfEwQFfz8MCMqoyzJsHDliWoh5OlIgW94R4Gh5wuCbk5FQ"></script>
-  <script src="js/premium.js" integrity="sha384-9TYCTwGU83yBbnfA/Tiyk9CLVvTd7RATqmqoTVqRzktE+5RlmX7blEk28pgzphPy"></script>
-  <script src="js/pyq.js" integrity="sha384-/jPfxSf9pbL3g+FWV8DSY+EiqU9HoL/5GRerjuQ8kPKsEkigissFKkrUtbX29Njf"></script>
-  <script src="js/pyq-studio.js" integrity="sha384-t54Mr9q1vjk0PQ3326iFcfliKRPLSD9SXrnGGwxaLeJxkBxTa9N23qFi5yLIz8kf"></script>
-  <script src="js/pyq-audit.js" integrity="sha384-ctlLBozvjr6Em+kU1OxG6dBhQNWZmc6fWm5ZiGvI9U6UHbZog+1IOJ6Jh9LRSkPO"></script>
-  <script src="js/core-patch.js" integrity="sha384-wqhFvjgmH2pP/V+syz1PLNabnYojFknJSTGWUFM8ZPMMK98+L2BB72+57HWJ7UKq"></script>
-  <script src="js/phase2-patch.js" integrity="sha384-8kjvFTBc5GiVd9z6e/W6cM7l0VDIesUD4e0xRBGcZ2y7bfPjDW8krtNsFHzjs9Zm"></script>
-  <script src="js/extras.js" integrity="sha384-XZjm5DfA/e80dSf7fiKb5fRkBtlWj19FPz055J9mw9BbPkpsS3Iz/bT/PKLxvJJ4"></script>
+  <script src="js/app.js"></script>
+  <script src="js/app-engine.js"></script>
+  <script src="js/ai-engine.js"></script>
+  <script src="js/premium.js"></script>
+  <script src="js/pyq.js"></script>
+  <script src="js/pyq-studio.js"></script>
+  <script src="js/pyq-audit.js"></script>
+  <script src="js/core-patch.js"></script>
+  <script src="js/phase2-patch.js"></script>
+  <script src="js/extras.js"></script>
   <script>
     if ("serviceWorker" in navigator && /^https?:$/i.test(location.protocol)) {
       window.addEventListener("load", function () {

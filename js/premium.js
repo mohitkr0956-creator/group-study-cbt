@@ -1462,7 +1462,7 @@ function renderStatsDashboard() {
    3. MINI REVISION & HISTORY RE-ATTEMPT PRACTICE QUIZ
 ========================================================= */
 async function startRevisionQuiz() {
-  if(!cbtCanStart())return;
+  if(!cbtCanStart(true))return;
   const vaultOwner=cbtViewToken();
   await cbtWaitForPendingVaultBanks();
   if(!cbtViewValid(vaultOwner))return;
@@ -1563,7 +1563,7 @@ async function startRevisionQuiz() {
 }
 
 function startTestReattemptPractice(subId) {
-  if(!cbtCanStart())return;
+  if(!cbtCanStart(true))return;
   const sub = db.subjects.find((s) => s.id === subId);
   if (!sub) return;
 
@@ -1919,7 +1919,7 @@ function pickRevisionOpt(uidKey, opt) {
    - Locked cards par safe practice-only mode (no early unlock)
 ========================================================= */
 async function startVaultFlashcards(retryItems = null) {
-  if(!cbtCanStart())return;
+  if(!cbtCanStart(true))return;
   const token=cbtViewToken();
   if (!Array.isArray(retryItems)) await cbtWaitForPendingVaultBanks();
   if(!cbtViewValid(token))return;
@@ -2509,19 +2509,80 @@ let aiGeneratedPool = [];
 let aiMode = "generate"; // 'generate' (Book/Notes) | 'extract' (PYQ Book)
 // Model cache & per-(model,key) cooldowns managed by js/ai-engine.js
 
-const CBT_AI_PAUSED = "Direct AI is paused for credential safety. Use manual review or import.";
-async function getSharedAiKeyRaw() { return ""; }
+let aiCachedKeyRaw = null;
+const CBT_AI_PAUSED = "Please set your Gemini API Key first (tap ⚙️ API Key).";
+
+async function getSharedAiKeyRaw() {
+  if (aiCachedKeyRaw) return aiCachedKeyRaw;
+  try {
+    const doc = await fs.collection("meta").doc("ai").get();
+    if (doc.exists && doc.data().geminiKey) {
+      aiCachedKeyRaw = String(doc.data().geminiKey).trim();
+      return aiCachedKeyRaw;
+    }
+  } catch (_) {}
+  if (typeof cbtCloudSyncGet === "function") {
+    const cloudKey = String((cbtCloudSyncGet() || {}).personalAiKey || "").trim();
+    if (cloudKey) {
+      aiCachedKeyRaw = cloudKey;
+      return aiCachedKeyRaw;
+    }
+  }
+  return "";
+}
 
 function parseAiKeysList(rawStr) {
   return String(rawStr || "")
-    .split(/[\n,]+/)
+    .split(/[\n,;]+/)
     .map((k) => k.trim())
     .filter((k) => k.length >= 20);
 }
 
-async function saveSharedAiKey() {
-  showToast(CBT_AI_PAUSED, "warn");
-  return false;
+function cbtToggleKeyInputEye(inputId, btnEl) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  if (btnEl) btnEl.textContent = show ? "🙈" : "👁️";
+}
+
+async function saveSharedAiKey(rawKey) {
+  const keys = parseAiKeysList(rawKey);
+  if (!keys.length) {
+    showToast("Please paste at least 1 valid Gemini API key!", "warn");
+    return false;
+  }
+  const cleanValue = keys.join(", ");
+  setLoading(true, "Saving AI Key...");
+  try {
+    try {
+      await fs.collection("meta").doc("ai").set({
+        geminiKey: cleanValue,
+        updatedAt: Date.now(),
+        updatedBy: currentUser.id
+      });
+      aiCachedKeyRaw = cleanValue;
+      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+      aiLastGoodMainModel = "";
+      aiModelCooldown = {};
+      if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+      if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
+      if (typeof aiNoSearchModels !== "undefined") aiNoSearchModels = {};
+      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved! All members can now use Photo → AI.`, "success");
+      return true;
+    } catch (cloudErr) {
+      if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
+      aiCachedKeyRaw = cleanValue;
+      aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+      aiLastGoodMainModel = "";
+      if (typeof aiModelKeyCooldown !== "undefined") aiModelKeyCooldown = {};
+      if (typeof aiModelKeyDailyDead !== "undefined") aiModelKeyDailyDead = {};
+      showToast(`${keys.length} AI ${keys.length === 1 ? "key" : "keys"} saved to your private cloud!`, "success");
+      return true;
+    }
+  } finally {
+    setLoading(false);
+  }
 }
 
 async function openAiPhotoQuizModal() {
@@ -2533,11 +2594,32 @@ async function openAiPhotoQuizModal() {
   aiSelectedFiles = [];
   aiGeneratedPool = [];
   aiMode = "generate";
-
+  const rawKey = await getSharedAiKeyRaw();
+  const keyCount = parseAiKeysList(rawKey).length;
+  const isAdmin = currentUser && currentUser.role === "admin";
 
   openModal(
     "📸 Photo → Auto Quiz AI",
-    `<div class="chip">Direct AI paused for credential safety. Manual import remains available.</div>
+    `<div class="ai-header-bar">
+       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
+         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ API Key Not Set"}
+       </span>
+       <button type="button" class="btn btn-sm btn-outline" onclick="toggleAiKeyBox()">⚙️ API Key</button>
+     </div>
+
+     <div id="ai-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">
+         ${isAdmin ? "Group Gemini API Keys (Multi-Key Supported)" : "Personal Gemini API Key (Private Fallback)"}
+       </div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
+         Separate multiple free keys with <b>commas (,)</b> — automatic rotation avoids 429 rate limits.
+       </p>
+       <div style="display:flex;gap:6px;">
+         <input type="password" id="ai-key-input" placeholder="AIzaSy..., AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
+         <button type="button" class="btn btn-sm btn-outline" style="padding:6px 9px;" title="Show/Hide" onclick="cbtToggleKeyInputEye('ai-key-input', this)">👁️</button>
+         <button type="button" class="btn btn-sm btn-success" onclick="handleSaveAiKeyClick()">Save</button>
+       </div>
+     </div>
 
      <div class="ai-mode-grid">
        <button type="button" id="ai-mode-gen" class="ai-mode-btn active" onclick="setAiMode('generate')">
@@ -2645,7 +2727,12 @@ function toggleProAppFallback() {
   if (el) el.classList.toggle("hidden");
 }
 
-async function handleSaveAiKeyClick() { return saveSharedAiKey(); }
+async function handleSaveAiKeyClick() {
+  const inp = document.getElementById("ai-key-input");
+  const val = (inp ? inp.value : "").trim();
+  const ok = await saveSharedAiKey(val);
+  if (ok) openAiPhotoQuizModal();
+}
 
 function setAiMode(mode) {
   haptic(8);
@@ -3308,7 +3395,7 @@ function renderPersonalLauncherCardHtml() {
           <span class="private-pill">🔒 100% Private • Only For You</span>
           <h3 style="color:#fff;font-size:16.5px;margin-top:7px;">Create Your Own AI Quiz</h3>
           <p style="color:#cbd5e1;font-size:12.5px;margin-top:3px;line-height:1.45;">
-            Use bulk import for your private timed revision exam. Direct AI is paused. No one else (not even Admin) can view your record.
+            Upload book/note photos or paste MCQs to create your own private timed revision exam. No one else (not even Admin) can view your record.
           </p>
         </div>
       </div>
@@ -3373,7 +3460,9 @@ async function openPersonalQuizCreator() {
   pqDraftQuiz = null;
   pqCreatorTab = "ai";
   pqCreatorMode = "generate";
-
+  const rawKey = await getSharedAiKeyRaw();
+  const keyCount = parseAiKeysList(rawKey).length;
+  const isAdmin = currentUser && currentUser.role === "admin";
 
   const subjectOpts = `
     <optgroup label="Core GK Subjects">
@@ -3385,7 +3474,26 @@ async function openPersonalQuizCreator() {
 
   openModal(
     "🔒 Create Your Own Quiz (Private)",
-    `<div class="chip">Direct AI paused for credential safety. Manual import remains available.</div>
+    `<div class="ai-header-bar">
+       <span class="ai-status-pill ${keyCount ? "ai-ready" : "ai-missing"}">
+         ${keyCount ? `⚡ 4 Hydrogen Ready (${keyCount} ${keyCount > 1 ? "Keys" : "Key"})` : "⚠️ AI Key Not Set"}
+       </span>
+       <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('pq-key-box').classList.toggle('hidden')">⚙️ API Key</button>
+     </div>
+
+     <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
+       <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">
+         ${isAdmin ? "Group Gemini API Keys (Multi-Key Supported)" : "Your Private Gemini API Key"}
+       </div>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
+         Separate multiple free keys with <b>commas (,)</b> for automatic rotation.
+       </p>
+       <div style="display:flex;gap:6px;">
+         <input type="password" id="pq-key-in" placeholder="AIzaSy..., AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
+         <button type="button" class="btn btn-sm btn-outline" style="padding:6px 9px;" title="Show/Hide" onclick="cbtToggleKeyInputEye('pq-key-in', this)">👁️</button>
+         <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
+       </div>
+     </div>
 
      <div class="grid-2">
        <div class="form-group">
@@ -3511,7 +3619,22 @@ async function openPersonalQuizCreator() {
   });
 }
 
-async function savePqLocalKey() { return saveSharedAiKey(); }
+async function savePqLocalKey() {
+  const val = ((document.getElementById("pq-key-in") && document.getElementById("pq-key-in").value) || "").trim();
+  const keys = parseAiKeysList(val);
+  if (!keys.length) {
+    showToast("Paste at least 1 valid Gemini API key!", "warn");
+    return;
+  }
+  if (currentUser && currentUser.role === "admin") {
+    await saveSharedAiKey(val);
+  } else {
+    if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
+    aiCachedKeyRaw = keys.join(", ");
+    showToast(`${keys.length} personal API ${keys.length === 1 ? "key" : "keys"} saved!`, "success");
+  }
+  openPersonalQuizCreator();
+}
 
 function switchPqCreatorTab(tab) {
   haptic(8);

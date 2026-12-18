@@ -1581,7 +1581,7 @@ function renderPyqBulkAuditScreen() {
   document.getElementById("main-view").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
       <button class="btn btn-sm btn-outline" onclick="exitPyqBulkAudit()">&larr; Back</button>
-      <span class="ai-status-pill ai-ready">⚖️ Direct AI paused</span>
+      <span class="ai-status-pill ai-ready">⚖️ 2-Stage Judge Ready</span>
     </div>
 
     <div class="card hero-result-card anim-in" style="padding:15px;">
