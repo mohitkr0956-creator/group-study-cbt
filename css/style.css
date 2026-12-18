@@ -3488,3 +3488,27 @@ html[data-reopen="stats"] .refresh-shape i:nth-child(2) {height:220px}
 #delivery-pending {display:grid;place-items:center;padding:20px}
 #delivery-pending .card {max-width:420px}
 #delivery-pending p {margin-block:12px}
+
+/* Offline artwork and controls must render without fonts, images or SDK requests. */
+#connection-view.lost {padding:0;background:var(--surface);outline-offset:-3px;overscroll-behavior:none}
+.lost-body {min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:calc(24px + env(safe-area-inset-top)) clamp(18px,6vw,32px) calc(46px + env(safe-area-inset-bottom))}
+.lost-art {display:block;flex:none;width:min(100%,320px,45vh);height:auto;margin-bottom:clamp(18px,3vh,32px)}
+.lost-body h1 {font-size:clamp(26px,7.5vw,32px);line-height:1.25;font-weight:800;letter-spacing:-.8px}
+.lost-body p {width:min(100%,265px);margin-inline:auto;text-wrap:balance;color:var(--muted);font-weight:500;font-size:15px;line-height:1.55;margin-top:10px}
+.lost #rejoin {display:flex;align-items:center;justify-content:center;gap:10px;width:min(100%,330px);min-height:52px;padding:13px 16px;margin-top:clamp(24px,4vh,34px);background:linear-gradient(115deg,#5349ed,#4338ca);color:white;border:0;border-radius:16px;font-size:16px;font-weight:700;cursor:pointer;box-shadow:0 7px 16px rgba(67,56,202,.16);touch-action:manipulation}
+.lost #rejoin:active {background:#3730a3}
+.lost #rejoin:focus-visible {outline:3px solid var(--primary);outline-offset:4px}
+.lost #rejoin[aria-busy=true] svg {animation:spin .85s linear infinite}
+html[data-theme="dark"] #connection-view.lost {background:var(--bg);--sky:#1c2443;--cloud:#2a345a;--cut:#a6aeff;--shadowbook:#161e38}
+@media(max-height:510px){
+  .lost-art {width:110px;margin-bottom:8px}
+  .lost-body {padding-block:12px}
+  .lost #rejoin {margin-top:12px}
+}
+@media(prefers-reduced-motion:reduce){.lost #rejoin[aria-busy=true] svg {animation:none}}
+
+html:has(#connection-view.lost:not(.hidden)) {overflow:hidden}
+#connection-view.lost:focus {outline:none}
+#exam-offline:not(.hidden) {position:sticky;top:0;z-index:36;line-height:18px}
+#exam-offline:not(.hidden) ~ #main-view .exam-header {top:24px}
+#exam-offline:not(.hidden) ~ #main-view .exam-progress-track {top:80px}

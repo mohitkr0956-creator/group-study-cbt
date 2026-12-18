@@ -1,8 +1,8 @@
-const CACHE_NAME = "gapshap-cbt-v25";
+const CACHE_NAME = "gapshap-cbt-v26";
 const DIGESTS = {
-  "./index.html": "ab8e4ff9afa4f3f4f9b082b9f1a6dac1edecb47b7ed5c1c05e0ec4e3c2e68e2f",
-  "./css/style.css": "3b7c7cabc4c3d0504ad67c164917b6a385cb9fd9d1a6d201e242c19f4c4e494e",
-  "./js/app.js": "0c825d53ec4fd6df746376f5278f9a10954d8b03ccff3eb9c41fb921537a1685",
+  "./index.html": "903e80cd06eb3b320beb78d1805fd4002d0ffd4044e028e8bf60c06331bb93b7",
+  "./css/style.css": "8b91e9783290889563f76b012c35e1373fc58b06fe463f9abafe081136993028",
+  "./js/app.js": "b3bead58cff64d7d3e65cac68b4975df4844a22e7809ba677bf0cedba9971db3",
   "./js/app-engine.js": "e669172b44938f419cb45493ef839085c4f38dcf5f774af8d6cb432a9b46ed04",
   "./js/ai-engine.js": "7bcaa5b4c74c44aa2b1f364087fe77c22af5362d3c97ad2aa658a7f2b84c4c9e",
   "./js/premium.js": "075e5e4678c93140b05cfec22b0c339fa9f57a22e4954a5179e03f6033e66349",
