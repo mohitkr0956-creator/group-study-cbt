@@ -1,16 +1,17 @@
-
 /* =========================================================
-   PHASE 2 AI TURBO & HIGH-YIELD SHORT-LINE PATCH v4.3 (js/phase2-patch.js)
+   PHASE 2 AI TURBO & TESTBOOK-STYLE SHORT-LINE PATCH v4.4 (js/phase2-patch.js)
    Loaded right after js/core-patch.js
-   - 100% Full Tier-1 Models Only (4-Hydrogen -> 3.8-Flash -> 3.6-Flash — Zero Lite!)
-   - Exact Page-Slicing across 3 Free Keys (100% middle-page coverage!)
-   - High-Yield SSC / NTPC / Group D / BPSC Exam Short Lines
-   - 3-Key Parallel True Blind Pass-1 + Pass-2 Chief-Examiner Audit
+   - Strictly Top-3 Elite Models ONLY: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
+     (Zero Lite Models, Zero gemini-3-flash-preview!)
+   - 5-Key Parallel Scaling (4 Parallel Page-Sliced Workers + 5th Key Instant Spare!)
+   - MEDIUM Thinking on SSC/Railway Mix & Hard Tier-2 (LOW on Fast Revision)
+   - Testbook-Style High-Yield Exam Notes (Same-Topic PYQ Key Points, Zero "पाठ्यपुस्तक के अनुसार")
+   - Zero-Broken-Negative-Question Self-Check (stops "all 4 pairs correct" errors)
    - 900 KB Firestore Pre-Save Guard + Upgraded Indian Bulk Parser
 ========================================================= */
 
 /* =========================================================
-   0. CORE HELPERS + HIGH-YIELD EXAM SHORT-LINE ENGINE
+   0. CORE HELPERS + TESTBOOK-STYLE EXAM SHORT-LINE ENGINE
 ========================================================= */
 function cbtP2IsWebGrounded(resObj) {
   if (!resObj) return false;
@@ -24,6 +25,7 @@ function cbtP2IsWebGrounded(resObj) {
 
 function cbtP2GetPaceMs(apiKeys, isFastTask = false) {
   const kLen = Array.isArray(apiKeys) ? apiKeys.length : 1;
+  if (kLen >= 5) return isFastTask ? 250 : 450;
   if (kLen >= 3) return isFastTask ? 400 : 700;
   if (kLen === 2) return isFastTask ? 750 : 1200;
   return isFastTask ? 1200 : 2200;
@@ -39,12 +41,51 @@ function cbtP2NormalizeQSignature(str = "") {
 }
 
 window.cbtBuildExamNotesPromptRule = function () {
-  return `EXAM NOTES / SHORT-LINE ("explanation") RULES (ULTRA HIGH-YIELD SSC / RRB NTPC / GROUP D / BPSC):
-- Format as 2–3 tight newline-separated bullets starting with "• " (STRICTLY 32–45 words total — crisp, punchy, zero filler).
-- Bullet 1 (Direct Proof): Confirm WHY the answer is right using the exact concept/date/rule/name (NEVER write "Option A/B/C/D" or repeat the question).
-- Bullet 2 & 3 (Exam-Repeated Bonus Facts): Give 1–2 MOST-ASKED SSC/NTPC/Group D/BPSC PYQ facts directly linked to this exact topic — prioritize exact Year, Constitutional Article/Amendment, Founder/Author, SI Unit/Chemical Formula, River/Pass/State, Headquarter, or a commonly confused Exam-Trap contrast.
-- For Maths / Reasoning numericals: Give ONLY the exact formula + crisp 2-step exam shortcut.
-- ZERO LaTeX ($...$, \\frac, \\times). Use clean plain Unicode only (×, ², °, θ, √, H₂O, →). Include ONLY 100% verified textbook/NCERT static facts.`;
+  return `EXAM NOTES / SHORT-LINE ("explanation") RULES — TESTBOOK KEY-POINTS STYLE (SSC / RRB NTPC / GROUP D / BPSC):
+- Format strictly as 3 crisp newline-separated bullets starting with "• " (42–62 words total — ultra high-yield exam revision notes).
+- STRICTLY FORBIDDEN PHRASES: NEVER write "पाठ्यपुस्तक के अनुसार", "किताब के अनुसार", "दिए गए पृष्ठ के अनुसार", "प्रश्न के अनुसार", or "Option A/B/C/D" / "विकल्प A/B/C/D". Write like official Testbook / SSC / Railway exam solutions!
+- Bullet 1 (सटीक कारण / Exact Answer Proof): Directly confirm WHY the correct answer is right using the exact term/concept. If the question asks "कौन-सा गलत है / NOT / असत्य / गलत युग्म", explicitly state WHY that answer is wrong AND give its TRUE factual pair!
+- Bullet 2 & Bullet 3 (उसी टॉपिक के Exam-Repeated Key Points): Give 2 DIRECTLY RELATED sibling facts from the EXACT SAME sub-topic that SSC/NTPC/Group D/BPSC repeatedly asks (e.g., if the Q is on Himalayan Faults, list the exact remaining faults MCT/MBF/HFF/ITSZ; if on an Article/Amendment, give the 2 key linked Articles/Years; if on a Battle/Dynasty/Science law, give the exact Year, Founder/Scientist, SI Unit, Formula, or Exam-Trap contrast). NEVER write random unrelated trivia!
+- For Maths / Reasoning numericals: Write ONLY the direct formula + crisp 2-step exam shortcut.
+- ZERO LaTeX ($...$, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →). Include ONLY 100% verified NCERT/Standard GK facts.`;
+};
+
+window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines, forProCopy = false) {
+  const langRule = buildLanguageDirective(lang);
+  const patternRule = buildPatternBlueprint(levelKey);
+
+  const systemPrompt = `You are a senior Indian competitive exam (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) paper setter.
+${langRule}
+You strictly follow the requested exam pattern, verify every answer key mathematically and factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार" or "पेज के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
+
+  const userPrompt = `Carefully read EVERY paragraph, line, table, date, article, name, and box from top to bottom of the attached study page image(s).
+Generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
+
+${patternRule}
+
+ZERO-BROKEN-QUESTION SELF-CHECK (MANDATORY — NEVER VIOLATE):
+- For EVERY "NOT / नहीं है / गलत / असत्य / गलत युग्म / सुमेलित नहीं है" question: You MUST verify that 3 options are 100% factually TRUE and deliberately alter 1 specific fact in the 1 remaining option so it is 100% undeniably FALSE! NEVER make all 4 options true. In Bullet 1 of "explanation", explicitly state the true correction for that false option.
+- Every question must have ONE and ONLY ONE 100% undeniably correct option among A, B, C, D.
+
+REAL CBT EXAM LAYOUT & LINE-BREAK RULES (MANDATORY):
+- Statement / Assertion-Reason Questions: ALWAYS put "\\n" before EVERY statement and before the final question line.
+- Match-the-Pairs Questions: NEVER squash pairs into a single paragraph! ALWAYS use clean List-I / List-II (या सूची-I / सूची-II) with "\\n" before every item.
+- Chronological / Numbered Lists: ALWAYS put "\\n" before 1., 2., 3., 4. and before the closing question line.
+
+ANTI-REPETITION & QUALITY RULES:
+1. Scan the attached page(s) evenly from top to bottom so EVERY question tests a DIFFERENT fact/line — NEVER ask two questions on the same fact.
+2. Vary your sentence openings (Who / When / What / Under which / Identify the incorrect pair / Consider the following statements / Arrange in chronological order).
+3. Make the 3 wrong options realistic, close exam-trap distractors.
+4. Distribute correct answers evenly across A, B, C, and D.
+5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines || ""}
+
+${window.cbtBuildExamNotesPromptRule()}${forProCopy ? `
+
+Return ONLY a valid JSON array with exact keys:
+[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short specific topic","explanation":"• Direct verified concept proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]` : ""}
+Use \\n inside "text" for statements/lists and "• " separated by \\n inside "explanation".`;
+
+  return { systemPrompt, userPrompt };
 };
 
 window.buildPyqShortLineOnlyPrompts = function (lang, items) {
@@ -55,14 +96,14 @@ window.buildPyqShortLineOnlyPrompts = function (lang, items) {
       ? "Write ALL explanations in pure, clear, easy-to-remember Hindi (Devanagari script) only."
       : "Match the exact language of each question.";
 
-  const sysPrompt = `You are a top Indian competitive exam faculty (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) writing ultra-high-yield Exam Revision Short Lines.
+  const sysPrompt = `You are a top Indian competitive exam faculty (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) writing Testbook-style Exam Revision Key Points.
 ${langRule}
 ${window.cbtBuildExamNotesPromptRule()}
 RULES:
-1. Do NOT alter SavedAns — prove WHY SavedAns is right in Bullet 1, then add 1–2 high-frequency exam-asked related static facts in Bullets 2–3.
-2. Make every single word revision-worthy for Indian government exams (no generic filler sentences).
+1. Do NOT alter SavedAns — prove WHY SavedAns is right in Bullet 1, then add 2 closely linked exam-asked facts from the EXACT SAME sub-topic in Bullets 2–3.
+2. Make every single bullet high-value for SSC / NTPC / Group D / BPSC revision (zero filler, zero "पाठ्यपुस्तक के अनुसार").
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"explanation":"• Direct answer fact\\n• Exam-asked static fact 1 (Article/Year/Unit/Founder)\\n• Exam-asked static fact 2 / Exam-trap contrast"}]`;
+[{"idx":0,"explanation":"• Direct answer proof\\n• Same-topic exam-repeated key point 1 (Article/Year/Unit/Fault/Founder)\\n• Same-topic exam-repeated key point 2 / Exam-trap contrast"}]`;
 
   const payloadText = items
     .map(({ idx, q }) => {
@@ -71,7 +112,7 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
     })
     .join("\n");
 
-  const usrPrompt = `Write crisp, high-yield 2–3 bullet SSC/NTPC Exam Short Lines ("• " separated by \\n, 32–45 words total) in "explanation" for each question below:\n${payloadText}`;
+  const usrPrompt = `Write crisp Testbook-style 3-bullet Exam Notes ("• " separated by \\n, 42–62 words total) in "explanation" strictly on each question's exact topic:\n${payloadText}`;
   return { sysPrompt, usrPrompt };
 };
 
@@ -144,7 +185,7 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
 };
 
 /* =========================================================
-   2. TURBO 3-KEY PARALLEL QUESTION GENERATOR (EXACT PAGE-SLICING)
+   2. TURBO MULTI-KEY PARALLEL QUESTION GENERATOR (UP TO 4 PARALLEL + 5th SPARE)
 ========================================================= */
 function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
   const k = Math.max(1, keyCount || 1);
@@ -152,9 +193,10 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
   const allImagePages = pages.length >= 2 && pages.every((p) => p && p.mimeType !== "application/pdf");
 
   // CASE A: Multiple photo pages OR rendered PDF pages (2–12 pages) -> EXACT PAGE-SLICE!
+  // With 4–5 keys & 4 photos: 4 parallel workers (1 page per key!) + 5th key stays ready as instant 429 spare!
   if (allImagePages && k >= 2 && targetCount >= 15) {
-    const maxWorkers = targetCount >= 25 ? 3 : 2;
-    const workerCount = Math.min(k, pages.length, maxWorkers, 3);
+    const maxWorkers = targetCount >= 25 ? (k >= 4 ? 4 : 3) : 2;
+    const workerCount = Math.min(k, pages.length, maxWorkers, 4);
 
     const basePages = Math.floor(pages.length / workerCount);
     const remPages = pages.length % workerCount;
@@ -282,16 +324,16 @@ async function cbtRunTurboVisionGeneration({
 
   await getLiveGeminiModels(apiKeys);
 
-  /* --- A. PYQ EXTRACTOR MODE (SUPPORTS 4 PHOTOS & 10-PAGE RENDERED PDF IN PARALLEL!) --- */
+  /* --- A. PYQ EXTRACTOR MODE (SUPPORTS 4 PHOTOS & 10-PAGE PDF UP TO 4 KEYS PARALLEL) --- */
   if (isExtract) {
     const langRule = buildLanguageDirective(lang);
     const notesRule = typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "";
-    const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer. ${langRule} NEVER use LaTeX ($...$, \\frac, \\times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →). Return ONLY a valid JSON array.`;
+    const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer (Testbook / SSC / RRB standard). ${langRule} NEVER use LaTeX ($...$, \\frac, \\times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →). Return ONLY a valid JSON array.`;
     const usrPrompt = `Extract EVERY printed objective MCQ from the attached book/test page image(s) in exact top-to-bottom order.
-Keep exact 4 options (A, B, C, D), provide the 100% factually verified correct option in "correct", ${includeExamTag ? 'include exam year tag if printed in "examTag", ' : ""}and write crisp 2–3 bullet Exam Notes in "explanation".
+Keep exact 4 options (A, B, C, D), provide the 100% factually verified correct option in "correct", ${includeExamTag ? 'include exam year tag if printed in "examTag", ' : ""}and write Testbook-style 3-bullet Exam Notes in "explanation".
 ${notesRule}
 ${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
-Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A",${includeExamTag ? '"examTag":"NTPC 2022",' : '"topic":"short topic",'},"explanation":"• Direct concept confirming answer\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
+Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A",${includeExamTag ? '"examTag":"NTPC 2022",' : '"topic":"short topic",'},"explanation":"• Direct concept confirming answer\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]`;
 
     if (!hasPdf && mediaParts.length >= 2 && (apiKeys.length >= 2 || mediaParts.length >= 5)) {
       const pagesPerBatch = mediaParts.length >= 5 ? 2 : 1;
@@ -302,14 +344,14 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 
       const batchCounts = new Array(pageJobs.length).fill(0);
       const batchResults = new Array(pageJobs.length).fill(null);
-      const workerCnt = Math.min(apiKeys.length, pageJobs.length, 3);
+      const workerCnt = Math.min(apiKeys.length, pageJobs.length, 4);
       let nextPtr = 0;
       let firstErr = null;
 
       const reportExtractProgress = (model, tag, phase) => {
         const sum = batchCounts.reduce((a, b) => a + b, 0);
         if (sum > 0) {
-          onStatus(`🎯 ${model} (${mediaParts.length} Pages • ${workerCnt} Keys) • ${sum} MCQs extracted...`);
+          onStatus(`🎯 ${model} (${mediaParts.length}p • ${workerCnt} Keys) • ${sum} MCQs extracted...`);
         } else {
           const t = tag ? ` (${tag})` : "";
           onStatus(`🎯 ${model}${t} • ${phase === "thinking" ? "Pages padh raha hai..." : "Extracting..."}`);
@@ -402,8 +444,8 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     return { questions: out, usedModel: resObj.usedModel || lastUsedModel };
   }
 
-  /* --- B. BOOK / NOTES QUESTION GENERATOR (EXACT PAGE-SLICING + PARALLEL) --- */
-  const genThinkLevel = levelKey === "hard" ? "MEDIUM" : "LOW";
+  /* --- B. BOOK / NOTES QUESTION GENERATOR (MEDIUM THINKING FOR SSC & HARD + EXACT PAGE-SLICING) --- */
+  const genThinkLevel = levelKey === "fast" ? "LOW" : "MEDIUM";
   const genThinkBudget = genThinkLevel === "MEDIUM" ? 2048 : 1024;
   const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts);
   const canParallel = jobs.length > 1 && apiKeys.length >= 2;
@@ -412,7 +454,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
   if (canParallel) {
     const chunkProgress = new Array(jobs.length).fill(0);
     const chunkResults = new Array(jobs.length).fill(null);
-    const workerCnt = Math.min(apiKeys.length, jobs.length, 3);
+    const workerCnt = Math.min(apiKeys.length, jobs.length, 4);
     let nextJobPtr = 0;
     let firstErr = null;
 
@@ -500,7 +542,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           userPrompt,
           modelPref,
           (model, tag) => onStatus(`⚡ ${model} (${tag}) • +${shortfall} Qs top-up...`),
-          jobs.length % Math.max(1, apiKeys.length),
+          workerCnt % Math.max(1, apiKeys.length), // Uses 5th spare key first if 5 keys exist!
           {
             thinkingLevel: genThinkLevel,
             thinkingBudget: genThinkBudget,
@@ -836,7 +878,7 @@ window.buildPyqBlindVerifyPrompts = function (lang, mode = "audit_and_exp") {
   const expRule =
     mode === "audit_only"
       ? `6. FAST AUDIT MODE: Always set "explanation" to "" (empty string) to maximize speed.`
-      : `6. SMART EXAM NOTES: Write crisp 2–3 bullet Exam Notes ("• " separated by \\n, 32–45 words total: direct concept proof + 1–2 high-yield SSC/NTPC/Group D static facts, NEVER citing option letters A/B/C/D) ONLY for questions marked [needExp:1]. If marked [needExp:0], set "explanation" to "".`;
+      : `6. SMART EXAM NOTES: Write Testbook-style 3-bullet Exam Notes ("• " separated by \\n, 42–62 words total: direct concept proof + 2 same-topic SSC/NTPC/Group D exam-repeated facts, NEVER writing "पाठ्यपुस्तक के अनुसार" or citing Option A/B/C/D) ONLY for questions marked [needExp:1]. If marked [needExp:0], set "explanation" to "".`;
 
   const sysPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert solving MCQs BLIND from scratch (no answer key is given).
 ${langRule}
@@ -847,7 +889,7 @@ TRUE BLIND AUDIT RULES:
 4. CHOOSE STATUS ACCURATELY:
    - "ok": Question is valid and one option in A/B/C/D is clearly correct. Set "correct" to your verified answer and give an honest "confidence" (0–100). If unsure, set confidence < 78 so Pass 2 double-checks it.
    - "bad_question": Question text itself is incomplete, garbled/printing-error, or factually broken. Explain in "whyWrong".
-   - "bad_options": NONE of the 4 options has the real answer, OR 2+ options are equally right/duplicate. Explain in "whyWrong".
+   - "bad_options": NONE of the 4 options has the real answer, OR 2+ options are equally right/duplicate (e.g., an "incorrect pair" question where all 4 pairs are actually correct!). Explain in "whyWrong".
    - "outdated": Time-sensitive current-affairs question without a specific year whose answer has definitely changed. Explain in "whyWrong".
    - "verify_web": Recent Current Affairs (2023–2026 appointments, awards, sports, indices, schemes, budgets) or a tricky fact needing deeper verification.
 5. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
@@ -874,7 +916,7 @@ window.buildPyqBlindVerifyUserPrompt = function (items, mode = "audit_and_exp") 
   const expHint =
     mode === "audit_only"
       ? `Set "explanation":"" for all items.`
-      : `Write 2–3 bullet high-yield SSC/NTPC Exam Notes ("• " separated by \\n, 32–45 words) in "explanation" ONLY when [needExp:1], else set "".`;
+      : `Write Testbook-style 3-bullet same-topic Exam Notes ("• " separated by \\n, 42–62 words) in "explanation" ONLY when [needExp:1], else set "".`;
 
   return `Solve each MCQ independently from scratch (watch carefully for NOT / नहीं / गलत / असत्य).
 Write concise verified "analysis" first, then "status", "correct" ("A"|"B"|"C"|"D" or ""), "confidence" (0–100), and "whyWrong" (empty if ok). ${expHint}
@@ -905,15 +947,15 @@ STRICT ZERO-FALSE-ALARM JUDGING RULES:
 2. Verify against NCERT, Standard GK, and official SSC/RRB/BPSC answer-key conventions inside "reasoning" BEFORE picking "verdict".
 3. INNOCENT UNTIL 100% PROVEN WRONG: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set honest "confidence" (0–100). If NCERT/Standard GK/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, ALWAYS choose "old_correct".
 4. Choose ONE exact "verdict":
-   - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write crisp 2–3 bullet Exam Notes in "explanation" proving Saved Key.
-   - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write crisp 2–3 bullet Exam Notes in "explanation".
+   - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write Testbook-style 3-bullet Exam Notes in "explanation" proving Saved Key.
+   - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write Testbook-style 3-bullet Exam Notes in "explanation".
    - "bad_question": Question text itself is incomplete, has a printing error, or is factually wrong/unanswerable. Clearly explain WHY and how to fix it in "issueNote".
-   - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY and state the actual real answer in "issueNote".
+   - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate (e.g., a "which pair is wrong?" question where all 4 pairs are actually correct). Clearly explain WHY and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
 5. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).
-6. ${typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "Write crisp 2–3 bullet Exam Notes (32–45 words) in explanation."}
+6. ${window.cbtBuildExamNotesPromptRule()}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]`;
+[{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]`;
 
   const payloadText = suspects
     .map((s, i) => {
@@ -934,7 +976,7 @@ ${payloadText}`;
 };
 
 /* =========================================================
-   4. STUDIO AUDIT + EXAM NOTES WRITER (3-KEY PARALLEL + LIVE PROGRESS)
+   4. STUDIO AUDIT + EXAM NOTES WRITER (UP TO 4 PARALLEL + 5th SPARE)
 ========================================================= */
 window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") {
   if (!pyqStudio || !pyqStudio.questions.length) return;
@@ -974,7 +1016,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   const startedMs = Date.now();
   let statusText =
     mode === "exp_only"
-      ? "✨ Exam notes generate ho rahe hain..."
+      ? "✨ Testbook-style Exam Notes ban rahe hain..."
       : "🛡️ Pass 1/2: Blind Audit shuru ho raha hai...";
   let lastUsedModel = "";
 
@@ -1000,7 +1042,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   try {
     await getLiveGeminiModels(apiKeys);
     const allItems = targetIndices.map((qIdx) => ({ idx: qIdx, q: pyqStudio.questions[qIdx] }));
-    const concurrency = Math.min(apiKeys.length, 3);
+    const concurrency = Math.min(apiKeys.length, 4);
 
     if (mode === "exp_only") {
       const expBatches = cbtBuildAdaptiveBatches(
@@ -1075,7 +1117,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, 3-Key Parallel, Live Stream Counter)
+    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, up to 4 Parallel Workers, Live Stream Counter)
     const p1Batches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
@@ -1182,7 +1224,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
 
       await cbtRunParallelBatches({
         batches: judgeBatches,
-        concurrency: Math.min(apiKeys.length, judgeBatches.length, 3),
+        concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
         paceMs: cbtP2GetPaceMs(apiKeys, false),
         shouldAbort: () => !pyqStudio,
         bisectBatchFn: true,
@@ -1302,7 +1344,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
 };
 
 /* =========================================================
-   5. BULK AI AUDIT SCANNER + RESUME + RE-VERIFY (LIVE STREAM COUNTER)
+   5. BULK AI AUDIT SCANNER + RESUME + RE-VERIFY (UP TO 4 PARALLEL + 5th SPARE)
 ========================================================= */
 window.runPyqBulkAuditScan = async function () {
   const st = pyqAuditState;
@@ -1353,7 +1395,7 @@ window.runPyqBulkAuditScan = async function () {
   updateBanner();
   const liveClock = setInterval(updateBanner, 1000);
 
-  const concurrency = Math.min(apiKeys.length, 3);
+  const concurrency = Math.min(apiKeys.length, 4);
   const pass1Suspects = [];
 
   try {
@@ -1469,7 +1511,7 @@ window.runPyqBulkAuditScan = async function () {
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, 3-Key Parallel, Live Stream Counter)
+    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, up to 4 Parallel Workers, Live Stream Counter)
     const p1Batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
@@ -1589,7 +1631,7 @@ window.runPyqBulkAuditScan = async function () {
 
       await cbtRunParallelBatches({
         batches: judgeBatches,
-        concurrency: Math.min(apiKeys.length, judgeBatches.length, 3),
+        concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
         paceMs: cbtP2GetPaceMs(apiKeys, false),
         shouldAbort: () => !pyqAuditState || st.abortRequested,
         bisectBatchFn: true,
@@ -1742,7 +1784,7 @@ window.resumePendingBulkPass1 = async function () {
   st.pendingPass1Work = [];
   st.lastError = "";
   const mode = st.auditMode || "audit_and_exp";
-  const concurrency = Math.min(apiKeys.length, 3);
+  const concurrency = Math.min(apiKeys.length, 4);
 
   setLoading(true, `🔄 Resuming ${workQueue.length} remaining questions...`);
   const pass1Suspects = [];
@@ -1918,7 +1960,7 @@ window.retryPendingBulkPass2 = async function () {
 
     await cbtRunParallelBatches({
       batches: judgeBatches,
-      concurrency: Math.min(apiKeys.length, judgeBatches.length, 3),
+      concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
       paceMs: cbtP2GetPaceMs(apiKeys, false),
       bisectBatchFn: true,
       processBatch: async (jChunk, jbIdx, wIdx) => {
@@ -2183,7 +2225,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
 };
 
 /* =========================================================
-   7. UPGRADED LIVE MULTI-MODEL DIAGNOSTIC (FULL TIER-1 ONLY)
+   7. UPGRADED LIVE DIAGNOSTIC (TOP-3 MODELS + ALL KEYS CHECK)
 ========================================================= */
 window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
   const outEl = document.getElementById(outBoxId);
@@ -2196,19 +2238,19 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
   }
 
   if (typeof cbtClearAiHealthCache === "function") cbtClearAiHealthCache();
-  outEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;margin-top:6px;">🧪 Testing Full Tier-1 models across ${apiKeys.length} key(s)...</div>`;
+  outEl.innerHTML = `<div class="chip" style="width:100%;text-align:center;margin-top:6px;">🧪 Testing Top-3 Elite models across ${apiKeys.length} key(s)...</div>`;
 
   try {
     const info = await getLiveGeminiModels(apiKeys, { force: true });
-    const probeList = Array.from(new Set((info.tier1 || []).slice(0, 4)));
+    const probeList = Array.from(new Set((info.tier1 || []).slice(0, 3)));
 
-    const probeOne = async (model) => {
+    const probeOne = async (model, keyStr) => {
       const t0 = Date.now();
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 14000);
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKeys[0])}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(keyStr)}`,
           {
             method: "POST",
             signal: ctrl.signal,
@@ -2224,7 +2266,7 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
         if (res.ok) return { model, ok: true, msg: `✅ Live (${sec}s)` };
         const ed = await res.json().catch(() => ({}));
         const shortErr = String((ed.error && ed.error.message) || "").slice(0, 50);
-        if (res.status === 503) return { model, ok: false, msg: `🔴 503 Server Overloaded (${sec}s)` };
+        if (res.status === 503) return { model, ok: false, msg: `🔴 503 Server Busy (${sec}s)` };
         if (res.status === 429) return { model, ok: false, msg: `🟡 429 Quota Limit (${sec}s)` };
         return { model, ok: false, msg: `⚠️ HTTP ${res.status} ${shortErr}` };
       } catch (e) {
@@ -2234,19 +2276,33 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
       }
     };
 
-    const results = await Promise.all(probeList.map(probeOne));
-    const rowsHtml = results
+    const [modelResults, keyValidList] = await Promise.all([
+      Promise.all(probeList.map((m) => probeOne(m, apiKeys[0]))),
+      Promise.all(
+        apiKeys.map(async (k, idx) => {
+          const list = await cbtFetchModelsForSingleKey(k).catch(() => []);
+          return { idx: idx + 1, ok: list.length > 0 };
+        })
+      )
+    ]);
+
+    const rowsHtml = modelResults
       .map(
         (r) =>
           `<div><b>${escRaw(r.model)}:</b> <span style="color:${r.ok ? "var(--success)" : "var(--danger)"};font-weight:700;">${escRaw(r.msg)}</span></div>`
       )
       .join("");
 
+    const keysBadgeHtml = keyValidList
+      .map((kv) => `<span style="margin-right:6px;font-weight:700;color:${kv.ok ? "var(--success)" : "var(--danger)"};">K${kv.idx}${kv.ok ? "✅" : "❌"}</span>`)
+      .join("");
+
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.55;">
-        <div><b>⚡ Engine v4.3:</b> 100% Full Tier-1 Only • No Lite (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>⚡ Engine v4.4:</b> Top-3 Elite Only (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>🔑 Keys:</b> ${keysBadgeHtml}</div>
         ${rowsHtml}
-        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (Lite models removed).</div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (3-Flash-Preview & Lite removed).</div>
       </div>`;
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
@@ -2450,7 +2506,7 @@ window.reverifyStudioFlaggedOnly = async function () {
 
     await cbtRunParallelBatches({
       batches: judgeBatches,
-      concurrency: Math.min(apiKeys.length, judgeBatches.length, 3),
+      concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
       paceMs: cbtP2GetPaceMs(apiKeys, false),
       bisectBatchFn: true,
       processBatch: async (jChunk, jbIdx, wIdx) => {
@@ -2539,7 +2595,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
     await cbtRunParallelBatches({
       batches: judgeBatches,
-      concurrency: Math.min(apiKeys.length, judgeBatches.length, 3),
+      concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
       paceMs: cbtP2GetPaceMs(apiKeys, false),
       bisectBatchFn: true,
       processBatch: async (jChunk, jbIdx, wIdx) => {
