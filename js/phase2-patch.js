@@ -1,15 +1,16 @@
 
 /* =========================================================
-   PHASE 2 AI TURBO PATCH v4.5 (js/phase2-patch.js)
-   Loaded right after js/core-patch.js
+   PHASE 2 AI TURBO + BULLETPROOF DIAGRAM ENGINE v4.6.1 (js/phase2-patch.js)
+   Loaded right after js/core-patch.js — zero edits to other files!
    - Strictly Top-3 Real Models: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
-     (Zero 3.7-Flash alias, Zero 3-Flash-Preview, Zero Lite!)
-   - Smart Micro-Batch Parallelism: Even on 2 photos, uses 3–4 Keys (6–9 Qs per Key!)
-     -> Cuts Hindi Devanagari generation time from ~110s down to ~25–45s!
-   - Optimal Thinking: LOW on SSC/Fast (super fast on Top-3), MEDIUM on Hard Tier-2,
-     LOW on Audit Pass-1, HIGH on Audit Pass-2 Judge
-   - Crisp Testbook-Style Exam Notes (2–3 bullets, 30–45 words, same-topic PYQ facts)
-   - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard + Bulk Parser
+   - Smart Micro-Batch Parallelism (up to 5 Free API Keys)
+   - Crisp Testbook-Style Exam Notes (30–45 words, same-topic PYQ facts)
+   - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard
+   - Bulletproof ₹0 Free Diagram / Figure Image Support (`q.img`):
+     * Never crops (object-fit: contain + white canvas bg for Dark Mode)
+     * Zero swipe flash (instant decode, no lazy delay in exams)
+     * Android Back button + ESC + Swipe-Isolated Lightbox + 2× Zoom Toggle
+     * 1-Tap Quick Diagram Queue + Sharp 820px WebP/JPEG Compression
 ========================================================= */
 
 /* =========================================================
@@ -40,6 +41,15 @@ function cbtP2NormalizeQSignature(str = "") {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 110);
+}
+
+function cbtSafeImgSrc(src) {
+  const s = String(src == null ? "" : src).trim();
+  if (!s || s.length > 350000) return "";
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) return s;
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(s)) return s;
+  if (/^(?:\.?\.?\/)?[a-zA-Z0-9_\-./]+\.(?:png|jpe?g|webp|gif|svg)(?:\?[^\s"'<>]*)?$/i.test(s)) return s;
+  return "";
 }
 
 window.cbtBuildExamNotesPromptRule = function () {
@@ -108,7 +118,8 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
   const payloadText = items
     .map(({ idx, q }) => {
       const o = q.options || {};
-      return `idx:${idx} | Q: ${String(q.text || "").replace(/\n/g, " \\n ")} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""} | SavedAns: ${q.correct} (${o[q.correct] || ""})`;
+      const imgTag = q.img ? " [Diagram/Figure attached]" : "";
+      return `idx:${idx} | Q: ${String(q.text || "").replace(/\n/g, " \\n ")}${imgTag} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""} | SavedAns: ${q.correct} (${o[q.correct] || ""})`;
     })
     .join("\n");
 
@@ -117,7 +128,7 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
 };
 
 /* =========================================================
-   1. FIRESTORE 900 KB PRE-SAVE GUARD (savePyqToCloud)
+   1. FIRESTORE 900 KB PRE-SAVE GUARD + q.img PRESERVATION
 ========================================================= */
 function cbtEstimateFirestoreBytes(obj) {
   const jsonStr = JSON.stringify(obj || {});
@@ -130,8 +141,41 @@ function cbtEstimateFirestoreBytes(obj) {
   return Math.ceil(utf8Bytes * 1.1);
 }
 
+window.sanitizePyqQuestionForSave = function (q) {
+  const clean = {
+    id: q.id || uid("pq"),
+    text: String(q.text || "").trim(),
+    options: {
+      A: String((q.options && q.options.A) || "").trim(),
+      B: String((q.options && q.options.B) || "").trim(),
+      C: String((q.options && q.options.C) || "").trim(),
+      D: String((q.options && q.options.D) || "").trim()
+    },
+    correct: String(q.correct || "A").trim().toUpperCase().slice(0, 1)
+  };
+  if (q.explanation && String(q.explanation).trim()) clean.explanation = String(q.explanation).trim();
+  if (q.examTag && String(q.examTag).trim()) clean.examTag = String(q.examTag).trim();
+  if (q.section && String(q.section).trim()) clean.section = String(q.section).trim();
+  const safeImg = cbtSafeImgSrc(q.img);
+  if (safeImg) clean.img = safeImg;
+  return clean;
+};
+
+if (typeof window.cbtQuestion === "function" && !window.cbtQuestion.__cbtImgWrapped) {
+  const origCbtQuestion = window.cbtQuestion;
+  window.cbtQuestion = function (item) {
+    const q = origCbtQuestion.call(this, item);
+    if (item && typeof item === "object") {
+      const safeImg = cbtSafeImgSrc(item.img || item.image || item.figure || item.diagram);
+      if (safeImg) q.img = safeImg;
+    }
+    return q;
+  };
+  window.cbtQuestion.__cbtImgWrapped = true;
+}
+
 window.savePyqToCloud = async function (metaObj, questionsArr) {
-  const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(sanitizePyqQuestionForSave);
+  const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(window.sanitizePyqQuestionForSave);
   const bankDoc = {
     id: metaObj.id,
     updatedAt: Date.now(),
@@ -142,7 +186,7 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
   const maxSafeBytes = 900 * 1024;
   if (estBytes > maxSafeBytes) {
     const estKb = Math.round(estBytes / 1024);
-    const msg = `⚠️ "${metaObj.title || "PYQ"}" is ~${estKb} KB (above the 900 KB safe limit!). Turn ON Auto-Split (50-Q parts) or split this set into 2 smaller uploads.`;
+    const msg = `⚠️ "${metaObj.title || "PYQ"}" ~${estKb} KB ho gaya hai (900 KB free limit se zyada!). Auto-Split ON karo ya is chapter ko 2 parts me baant kar upload karo.`;
     showToast(msg, "warn");
     throw new Error(msg);
   }
@@ -185,7 +229,7 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
 };
 
 /* =========================================================
-   2. MICRO-BATCH PARALLEL QUESTION GENERATOR (USES ALL KEYS EVEN ON 2 PHOTOS!)
+   2. MICRO-BATCH PARALLEL QUESTION GENERATOR (UP TO 5 KEYS)
 ========================================================= */
 function cbtDistributeCounts(total, slots) {
   const base = Math.floor(total / slots);
@@ -198,7 +242,6 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
   const pages = Array.isArray(mediaParts) ? mediaParts : [];
   const allImagePages = pages.length >= 2 && pages.every((p) => p && p.mimeType !== "application/pdf");
 
-  // Single small batch (<= 10 Qs)
   if (targetCount <= 10 || k === 1) {
     if (targetCount <= 15) return [{ size: targetCount, media: pages, focus: "" }];
     const slots = targetCount <= 25 ? 2 : 3;
@@ -215,8 +258,6 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
     }));
   }
 
-  // CASE A: 2 Photos + 3 or 4+ Keys + 20–50 Qs -> SPLIT EACH PHOTO INTO TOP & BOTTOM HALF!
-  // Keeps every single worker tiny (~6–9 Hindi Qs -> 2.5x faster stream!)
   if (allImagePages && pages.length === 2 && k >= 3 && targetCount >= 20) {
     const workerCount = k >= 4 ? 4 : 3;
     const sizes = cbtDistributeCounts(targetCount, workerCount);
@@ -235,7 +276,6 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
     ];
   }
 
-  // CASE B: 3–12 Image/PDF Pages + 2–5 Keys -> EXACT PAGE-SLICE!
   if (allImagePages && pages.length >= 2 && targetCount >= 15) {
     const maxWorkers = targetCount >= 20 ? Math.min(k, 4) : 2;
     const workerCount = Math.min(k, pages.length, maxWorkers, 4);
@@ -275,7 +315,6 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
     }));
   }
 
-  // CASE C: 1 Photo OR native PDF fallback -> Prompt-level split across available keys
   const slots = targetCount >= 30 ? Math.min(k, 4) : targetCount >= 20 ? Math.min(k, 3) : 2;
   const sizes = cbtDistributeCounts(targetCount, slots);
   return sizes.map((sz, i) => ({
@@ -317,7 +356,6 @@ async function cbtRunTurboVisionGeneration({
 
   await getLiveGeminiModels(apiKeys);
 
-  /* --- A. PYQ EXTRACTOR MODE --- */
   if (isExtract) {
     const langRule = buildLanguageDirective(lang);
     const notesRule = typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "";
@@ -433,7 +471,6 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     return { questions: out, usedModel: resObj.usedModel || lastUsedModel };
   }
 
-  /* --- B. BOOK / NOTES QUESTION GENERATOR (LOW FOR SSC/FAST, MEDIUM FOR HARD TIER-2) --- */
   const genThinkLevel = levelKey === "hard" ? "MEDIUM" : "LOW";
   const genThinkBudget = genThinkLevel === "MEDIUM" ? 2048 : 1024;
   const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts);
@@ -855,6 +892,7 @@ window.runPyqStudioAiImport = async function () {
 
 /* =========================================================
    3. TRUE BLIND PASS 1 + ZERO-FALSE-ALARM PASS 2 PROMPTS
+      (Includes Diagram-Attached False-Alarm Protection!)
 ========================================================= */
 window.buildPyqBlindVerifyPrompts = function (lang, mode = "audit_and_exp") {
   const langRule =
@@ -874,14 +912,15 @@ ${langRule}
 TRUE BLIND AUDIT RULES:
 1. Solve EVERY question independently using verified NCERT, Standard GK, and official Indian exam facts.
 2. READ EVERY WORD carefully — especially negative words ("नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "सिवाय"), exact years, units, and qualifiers.
-3. Write a concise factual proof in "analysis" (10–18 words) BEFORE picking "status", "correct", and "confidence" (0–100).
-4. CHOOSE STATUS ACCURATELY:
+3. DIAGRAM RULE: If a question has "[Diagram/Figure attached in app]", the student CAN see the diagram image inside the app (it is simply omitted from this text-only audit). NEVER flag such a question as "bad_question" just for referencing a figure/diagram! If you cannot solve it without seeing the image, set status:"ok", confidence:90, and leave correct:"" so it is not falsely flagged.
+4. Write a concise factual proof in "analysis" (10–18 words) BEFORE picking "status", "correct", and "confidence" (0–100).
+5. CHOOSE STATUS ACCURATELY:
    - "ok": Question is valid and one option in A/B/C/D is clearly correct. Set "correct" to your verified answer and give an honest "confidence" (0–100). If unsure, set confidence < 78 so Pass 2 double-checks it.
    - "bad_question": Question text itself is incomplete, garbled/printing-error, or factually broken. Explain in "whyWrong".
-   - "bad_options": NONE of the 4 options has the real answer, OR 2+ options are equally right/duplicate (e.g., an "incorrect pair" question where all 4 pairs are actually correct!). Explain in "whyWrong".
+   - "bad_options": NONE of the 4 options has the real answer, OR 2+ options are equally right/duplicate. Explain in "whyWrong".
    - "outdated": Time-sensitive current-affairs question without a specific year whose answer has definitely changed. Explain in "whyWrong".
    - "verify_web": Recent Current Affairs (2023–2026 appointments, awards, sports, indices, schemes, budgets) or a tricky fact needing deeper verification.
-5. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
+6. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
 ${expRule}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
 [{"idx":0,"analysis":"10-18 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":94,"whyWrong":"","explanation":""}]`;
@@ -894,11 +933,12 @@ window.buildPyqBlindVerifyUserPrompt = function (items, mode = "audit_and_exp") 
     .map(({ idx, q }) => {
       const o = q.options || {};
       const qTxt = String(q.text || "").replace(/\n/g, " \\n ");
+      const imgNote = q.img ? " [Diagram/Figure attached in app]" : "";
       const needExpTag =
         mode === "audit_only"
           ? ""
           : ` | [needExp:${!q.explanation || !String(q.explanation).trim() ? 1 : 0}]`;
-      return `idx:${idx}${needExpTag} | Q: ${qTxt} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}`;
+      return `idx:${idx}${needExpTag} | Q: ${qTxt}${imgNote} | A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}`;
     })
     .join("\n");
 
@@ -933,24 +973,26 @@ ${searchDirective}
 
 STRICT ZERO-FALSE-ALARM JUDGING RULES:
 1. Re-read the question word-by-word from scratch — check carefully for "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय", exact years, units, and qualifiers.
-2. Verify against NCERT, Standard GK, and official SSC/RRB/BPSC answer-key conventions inside "reasoning" BEFORE picking "verdict".
-3. INNOCENT UNTIL 100% PROVEN WRONG: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set honest "confidence" (0–100). If NCERT/Standard GK/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, ALWAYS choose "old_correct".
-4. Choose ONE exact "verdict":
+2. DIAGRAM RULE: If marked "[Diagram/Figure attached in app]", the figure IS visible to students in the app. NEVER mark it "bad_question" for missing diagram; if unsolvable without seeing the figure, choose "old_correct".
+3. Verify against NCERT, Standard GK, and official SSC/RRB/BPSC answer-key conventions inside "reasoning" BEFORE picking "verdict".
+4. INNOCENT UNTIL 100% PROVEN WRONG: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set honest "confidence" (0–100). If NCERT/Standard GK/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, ALWAYS choose "old_correct".
+5. Choose ONE exact "verdict":
    - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write crisp Testbook-style 2–3 bullet Exam Notes in "explanation" proving Saved Key.
    - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write crisp Testbook-style 2–3 bullet Exam Notes in "explanation".
    - "bad_question": Question text itself is incomplete, has a printing error, or is factually wrong/unanswerable. Clearly explain WHY and how to fix it in "issueNote".
-   - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate (e.g., a "which pair is wrong?" question where all 4 pairs are actually correct). Clearly explain WHY and state the actual real answer in "issueNote".
+   - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate. Clearly explain WHY and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
-5. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).
-6. ${window.cbtBuildExamNotesPromptRule()}
+6. NEVER use LaTeX ($...$, \\text{}, \\frac). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).
+7. ${window.cbtBuildExamNotesPromptRule()}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
 [{"idx":0,"reasoning":"verified factual proof","verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "confidence":95,"issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]`;
 
   const payloadText = suspects
     .map((s, i) => {
       const o = s.options || {};
+      const imgNote = s.hasImg ? " [Diagram/Figure attached in app]" : "";
       return `idx:${i}
-Q: ${s.text}
+Q: ${s.text}${imgNote}
 A) ${o.A || ""} | B) ${o.B || ""} | C) ${o.C || ""} | D) ${o.D || ""}
 Saved Key: ${s.oldCorrect} (${o[s.oldCorrect] || ""})
 Blind Pass-1 Result: status=${s.firstStatus}, aiAns=${s.firstAiAns || "none"}, note=${s.firstAnalysis || ""}`;
@@ -965,7 +1007,7 @@ ${payloadText}`;
 };
 
 /* =========================================================
-   4. STUDIO AUDIT + EXAM NOTES WRITER (FAST LOW PASS-1 + HIGH PASS-2 JUDGE)
+   4. STUDIO AUDIT + EXAM NOTES WRITER
 ========================================================= */
 window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") {
   if (!pyqStudio || !pyqStudio.questions.length) return;
@@ -1106,7 +1148,6 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (12 Qs / batch, LOW thinking on Top-3 -> ultra fast + reliable!)
     const p1Batches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
@@ -1168,10 +1209,11 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           checkedTotal++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
+          const isImgSkip = Boolean(q.img && stFlag === "ok" && !aiAns);
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70 && !(q.img && stFlag === "bad_question");
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = !aiAns || aiAns !== q.correct;
-          const isLowConf = confNum < 78;
+          const isMismatch = !isImgSkip && (!aiAns || aiAns !== q.correct);
+          const isLowConf = !isImgSkip && confNum < 78;
 
           if (isFault || needsWeb || isMismatch || isLowConf) {
             suspects.push({
@@ -1179,6 +1221,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
+              hasImg: Boolean(q.img),
               firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConf && !isMismatch ? "low_confidence" : "mismatch",
               firstAiAns: aiAns,
               firstAnalysis: whyWrongText || expText,
@@ -1197,7 +1240,6 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       }
     });
 
-    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs (HIGH THINKING!)
     let confirmedIssues = 0;
     let clearedFalseAlarms = 0;
     let studioPass2Skipped = 0;
@@ -1499,7 +1541,6 @@ window.runPyqBulkAuditScan = async function () {
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (12 Qs / batch, LOW thinking on Top-3 -> fast & accurate)
     const p1Batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
@@ -1564,10 +1605,11 @@ window.runPyqBulkAuditScan = async function () {
           const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           st.scannedQsCount++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
+          const isImgSkip = Boolean(q.img && stFlag === "ok" && !aiAns);
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70 && !(q.img && stFlag === "bad_question");
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = !aiAns || aiAns !== q.correct;
-          const isLowConf = confNum < 78;
+          const isMismatch = !isImgSkip && (!aiAns || aiAns !== q.correct);
+          const isLowConf = !isImgSkip && confNum < 78;
 
           if (isFault || needsWeb || isMismatch || isLowConf) {
             pass1Suspects.push({
@@ -1579,6 +1621,7 @@ window.runPyqBulkAuditScan = async function () {
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
+              hasImg: Boolean(q.img),
               firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConf && !isMismatch ? "low_confidence" : "mismatch",
               firstAiAns: aiAns,
               firstAnalysis: whyWrongText || expText,
@@ -1607,7 +1650,6 @@ window.runPyqBulkAuditScan = async function () {
       st.lastError = `Pass 1 checked ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining). Tap 'Resume Remaining' below.`;
     }
 
-    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs (HIGH THINKING!)
     let sawWebGrounded = false;
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
       statusText = `⚖️ Pass 1 done (${pass1Suspects.length} flagged) • Pass 2 Judge shuru...`;
@@ -1670,37 +1712,19 @@ window.runPyqBulkAuditScan = async function () {
                 }
               } else if (["bad_question", "bad_options", "outdated"].includes(verdict)) {
                 st.mismatches.push({
-                  uid: sup.uid,
-                  pyqId: sup.pyqId,
-                  chapterTitle: sup.chapterTitle,
-                  qIndex: sup.qIndex,
-                  qId: sup.qId,
-                  text: sup.text,
-                  options: sup.options,
-                  oldCorrect: sup.oldCorrect,
-                  issueType: verdict,
-                  issueNote: jNote || jExp,
-                  aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "",
-                  aiExp: jExp,
-                  sources: jRes.groundingSources || [],
-                  chosenAction: "keep"
+                  uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+                  text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+                  issueType: verdict, issueNote: jNote || jExp,
+                  aiCorrect: ["A", "B", "C", "D"].includes(jAns) ? jAns : "", aiExp: jExp,
+                  sources: jRes.groundingSources || [], chosenAction: "keep"
                 });
               } else if (["A", "B", "C", "D"].includes(jAns) && jAns !== sup.oldCorrect) {
                 st.mismatches.push({
-                  uid: sup.uid,
-                  pyqId: sup.pyqId,
-                  chapterTitle: sup.chapterTitle,
-                  qIndex: sup.qIndex,
-                  qId: sup.qId,
-                  text: sup.text,
-                  options: sup.options,
-                  oldCorrect: sup.oldCorrect,
-                  issueType: "wrong_answer",
-                  issueNote: jNote,
-                  aiCorrect: jAns,
-                  aiExp: jExp || sup.firstExp,
-                  sources: jRes.groundingSources || [],
-                  chosenAction: "ai"
+                  uid: sup.uid, pyqId: sup.pyqId, chapterTitle: sup.chapterTitle, qIndex: sup.qIndex, qId: sup.qId,
+                  text: sup.text, options: sup.options, oldCorrect: sup.oldCorrect,
+                  issueType: "wrong_answer", issueNote: jNote,
+                  aiCorrect: jAns, aiExp: jExp || sup.firstExp,
+                  sources: jRes.groundingSources || [], chosenAction: "ai"
                 });
               }
             });
@@ -1754,7 +1778,6 @@ window.runPyqBulkAuditScan = async function () {
   }
 };
 
-/* --- RESUME PASS 1 --- */
 window.resumePendingBulkPass1 = async function () {
   const st = pyqAuditState;
   if (!st || st.running || !Array.isArray(st.pendingPass1Work) || !st.pendingPass1Work.length) return;
@@ -1871,10 +1894,11 @@ window.resumePendingBulkPass1 = async function () {
           const confNum = item.confidence !== undefined && item.confidence !== null ? parseInt(item.confidence, 10) : 90;
 
           st.scannedQsCount++;
-          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70;
+          const isImgSkip = Boolean(q.img && stFlag === "ok" && !aiAns);
+          const isFault = ["bad_question", "bad_options", "outdated"].includes(stFlag) && confNum >= 70 && !(q.img && stFlag === "bad_question");
           const needsWeb = stFlag === "verify_web";
-          const isMismatch = !aiAns || aiAns !== q.correct;
-          const isLowConf = confNum < 78;
+          const isMismatch = !isImgSkip && (!aiAns || aiAns !== q.correct);
+          const isLowConf = !isImgSkip && confNum < 78;
 
           if (isFault || needsWeb || isMismatch || isLowConf) {
             pass1Suspects.push({
@@ -1886,6 +1910,7 @@ window.resumePendingBulkPass1 = async function () {
               text: q.text,
               options: q.options,
               oldCorrect: q.correct,
+              hasImg: Boolean(q.img),
               firstStatus: needsWeb ? "verify_web" : isFault ? stFlag : isLowConf && !isMismatch ? "low_confidence" : "mismatch",
               firstAiAns: aiAns,
               firstAnalysis: whyWrongText || expText,
@@ -1920,7 +1945,6 @@ window.resumePendingBulkPass1 = async function () {
   }
 };
 
-/* --- RETRY PASS 2 --- */
 window.retryPendingBulkPass2 = async function () {
   const st = pyqAuditState;
   if (!st || st.running || !Array.isArray(st.pendingPass2Suspects) || !st.pendingPass2Suspects.length) return;
@@ -2050,6 +2074,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       text: q.text,
       options: q.options,
       oldCorrect: q.correct,
+      hasImg: Boolean(q.img),
       firstStatus: (q._aiMismatch && q._aiMismatch.issueType) || "verify_web",
       firstAiAns: (q._aiMismatch && q._aiMismatch.aiCorrect) || "",
       firstAnalysis: "Admin requested single-question fact-check"
@@ -2123,6 +2148,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
   const mmIdx = st.mismatches.findIndex((x) => x.uid === uidVal);
   if (mmIdx === -1) return;
   const mm = st.mismatches[mmIdx];
+  const bankQ = st.loadedBanks && st.loadedBanks[mm.pyqId] && st.loadedBanks[mm.pyqId][mm.qIndex];
 
   const rawKey = await getSharedAiKeyRaw();
   const apiKeys = parseAiKeysList(rawKey);
@@ -2137,6 +2163,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       text: mm.text,
       options: mm.options,
       oldCorrect: mm.oldCorrect,
+      hasImg: Boolean(bankQ && bankQ.img),
       firstStatus: mm.issueType || "verify_web",
       firstAiAns: mm.aiCorrect || "",
       firstAnalysis: mm.issueNote || mm.aiExp || "Admin requested single-question fact-check"
@@ -2285,10 +2312,10 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.55;">
-        <div><b>⚡ Engine v4.5:</b> Top-3 Elite Only (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>⚡ Engine v4.6.1:</b> Top-3 Elite + Diagram Engine (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
         <div><b>🔑 Keys:</b> ${keysBadgeHtml}</div>
         ${rowsHtml}
-        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (3.7 alias, 3-Flash-Preview & Lite removed).</div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (Lite & 3.7 alias removed).</div>
       </div>`;
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
@@ -2296,7 +2323,7 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
 };
 
 /* =========================================================
-   8. UPGRADED INDIAN BULK QUESTION PARSER (parseBulkText)
+   8. UPGRADED INDIAN BULK QUESTION PARSER (WITH Img: SUPPORT)
 ========================================================= */
 const CBT_BULK_OPT_MAP = {
   A: "A", B: "B", C: "C", D: "D",
@@ -2364,6 +2391,7 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
 
   const ansLineRegex = /^(?:[✅✓✔👉*•\-]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*(?:Option|Ans(?:wer)?))?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(?:\s|$|[\.\,\-\:])/i;
   const expLineRegex = /^(?:[💡📝*•\-]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|Note|व्याख्या|हल|विवरण)\s*[:\-\.]\s*(.+)/i;
+  const imgLineRegex = /^(?:[🖼️📷*•\-]*\s*)?(?:Img|Image|Photo|Fig(?:ure)?|Diagram|चित्र|आकृति)\s*[:\-\.]\s*(.+)/i;
   const inlineAnsRegex = /(?:\s+)(?:[✅✓✔👉]*\s*)?(?:Ans(?:wer)?|Correct(?:\s*Option)?|उत्तर|सही\s*उत्तर)\s*[:\-\.\)]?\s*[\(\[]?\s*([A-Da-dअबसदकखगघ])\s*[\)\]]?(.*)$/i;
   const inlineExpRegex = /(?:\s+)(?:[💡]*\s*)?(?:Exp(?:lanation)?|Sol(?:ution)?|Trick|व्याख्या|हल)\s*[:\-\.]\s*(.+)$/i;
 
@@ -2372,6 +2400,8 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
 
   blocks.forEach((blk, bIdx) => {
     let correct = "";
+    let imgVal = "";
+    let needImgFlag = false;
     const expParts = [];
     const bodyLines = [];
     let inExpBlock = false;
@@ -2379,6 +2409,17 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     blk.split("\n").forEach((l) => {
       const t = l.trim();
       if (!t) return;
+
+      const imgMatch = t.match(imgLineRegex);
+      if (imgMatch && imgMatch[1]) {
+        const rawImg = imgMatch[1].trim();
+        const safe = cbtSafeImgSrc(rawImg);
+        if (safe) imgVal = safe;
+        else if (/^(?:yes|true|1|pending|add|needed|\?|हाँ|हां)$/i.test(rawImg)) needImgFlag = true;
+        inExpBlock = false;
+        return;
+      }
+
       const ansMatch = t.match(ansLineRegex);
       if (ansMatch) {
         correct = cbtMapBulkOptKey(ansMatch[1]);
@@ -2446,6 +2487,8 @@ window.parseBulkText = function (rawText, defaultTopic = "") {
     const qObj = { id: uid("q"), text: qTextRaw, options, correct };
     if (defaultTopic) qObj.topic = defaultTopic;
     if (explanation) qObj.explanation = explanation;
+    if (imgVal) qObj.img = imgVal;
+    else if (needImgFlag) qObj.needImg = true;
     valid.push(qObj);
   });
 
@@ -2470,6 +2513,7 @@ window.reverifyStudioFlaggedOnly = async function () {
     if (q._aiMismatch) {
       suspects.push({
         qIdx: idx, text: q.text, options: q.options, oldCorrect: q.correct,
+        hasImg: Boolean(q.img),
         firstStatus: q._aiMismatch.issueType || "mismatch",
         firstAiAns: q._aiMismatch.aiCorrect || "",
         firstAnalysis: q._aiMismatch.issueNote || q._aiMismatch.aiExp || "",
@@ -2566,12 +2610,16 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     return;
   }
 
-  const suspects = st.mismatches.map((mm) => ({
-    uid: mm.uid, pyqId: mm.pyqId, chapterTitle: mm.chapterTitle, qIndex: mm.qIndex, qId: mm.qId,
-    text: mm.text, options: mm.options, oldCorrect: mm.oldCorrect,
-    firstStatus: mm.issueType || "mismatch", firstAiAns: mm.aiCorrect || "",
-    firstAnalysis: mm.issueNote || mm.aiExp || "", firstExp: mm.aiExp || ""
-  }));
+  const suspects = st.mismatches.map((mm) => {
+    const bankQ = st.loadedBanks && st.loadedBanks[mm.pyqId] && st.loadedBanks[mm.pyqId][mm.qIndex];
+    return {
+      uid: mm.uid, pyqId: mm.pyqId, chapterTitle: mm.chapterTitle, qIndex: mm.qIndex, qId: mm.qId,
+      text: mm.text, options: mm.options, oldCorrect: mm.oldCorrect,
+      hasImg: Boolean(bankQ && bankQ.img),
+      firstStatus: mm.issueType || "mismatch", firstAiAns: mm.aiCorrect || "",
+      firstAnalysis: mm.issueNote || mm.aiExp || "", firstExp: mm.aiExp || ""
+    };
+  });
 
   setLoading(true, `⚖️ 2nd-Pass Strict Judge (${suspects.length} flagged Qs)...`);
   const nextMismatches = [];
@@ -2650,3 +2698,931 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     setLoading(false);
   }
 };
+
+/* =========================================================
+   10. BULLETPROOF ₹0 FREE DIAGRAM & FIGURE IMAGE ENGINE
+   - Zero Cropping: object-fit: contain + solid white frame (Dark Mode safe)
+   - Zero Swipe Flash: decoding="async" (no lazy delay during swipe/exam)
+   - Android Back Button + ESC + Touch-Isolated Lightbox + 2× Zoom Toggle
+   - Sharp 820px Compression (~18–45 KB) for tiny angles & 4-box figures
+   - Renders in: PYQ Exam, Swipe Preview, Quick Read, Universal Viewer,
+     Mistake Vault, Flashcards, Daily Blitz, Personal & Group Exams
+========================================================= */
+(function initCbtDiagramImageEngine() {
+  let cbtStudioManualPendingImg = "";
+  let cbtQuickPickerTargetIdx = -1;
+  let cbtQuickPickerFromQueue = false;
+  let cbtDiagramQueueShowAll = false;
+  let cbtLightboxOpen = false;
+  let cbtLightboxZoom2x = false;
+
+  const DIAGRAM_HINT_REGEX =
+    /(?:चित्र|आकृति|रेखाचित्र|ग्राफ|चार्ट|पाई\s*चार्ट|दंड\s*आलेख|तालिका|पासा|दर्पण|जल\s*प्रतिबिंब|संलग्न|निम्नलिखित\s*आकृति|दी\s*गई\s*आकृति|दिए\s*गए\s*चित्र|विषम\s*आकृति|लुप्त\s*आकृति|diagram|figure|fig\.|graph|pie\s*chart|bar\s*chart|mirror\s*image|water\s*image|paper\s*fold|embedded\s*figure|dice|odd\s*figure|\[img\]|\[चित्र\])/i;
+
+  // 10A. Self-Contained CSS (Zero edits needed in style.css)
+  function injectDiagramCss() {
+    if (document.getElementById("cbt-img-engine-css")) return;
+    const style = document.createElement("style");
+    style.id = "cbt-img-engine-css";
+    style.textContent = `
+      .cbt-q-img-wrap {
+        margin: 8px 0 12px;
+        background: #ffffff;
+        border: 1.5px solid var(--border, #e2e8f0);
+        border-radius: 12px;
+        padding: 8px;
+        text-align: center;
+        position: relative;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        overflow: hidden;
+      }
+      .cbt-q-img-el {
+        display: block;
+        margin: 0 auto;
+        max-width: 100%;
+        max-height: 250px;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        border-radius: 8px;
+        cursor: zoom-in;
+        background: #ffffff;
+        user-select: none;
+        -webkit-user-drag: none;
+      }
+      .cbt-q-img-hint {
+        display: inline-block;
+        margin-top: 5px;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #475569;
+        background: #f1f5f9;
+        padding: 2px 9px;
+        border-radius: 999px;
+      }
+      .cbt-img-lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        background: rgba(2, 6, 23, 0.94);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 14px;
+        backdrop-filter: blur(4px);
+        touch-action: pan-x pan-y pinch-zoom;
+      }
+      .cbt-img-lightbox.hidden { display: none !important; }
+      .cbt-img-lightbox-frame {
+        background: #ffffff;
+        border-radius: 14px;
+        padding: 10px;
+        max-width: 96vw;
+        max-height: 78vh;
+        overflow: auto;
+        -webkit-overflow-scrolling: touch;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+      }
+      .cbt-img-lightbox-frame img {
+        display: block;
+        max-width: 100%;
+        max-height: 74vh;
+        width: auto;
+        height: auto;
+        object-fit: contain;
+        margin: 0 auto;
+        transition: width 0.15s ease;
+      }
+      .cbt-img-lightbox-frame.is-2x img {
+        max-width: none;
+        max-height: none;
+        width: 185vw;
+        height: auto;
+      }
+      .cbt-img-lightbox-bar {
+        display: flex;
+        gap: 10px;
+        margin-top: 12px;
+      }
+      .cbt-img-lightbox-btn {
+        background: #ffffff;
+        color: #0f172a;
+        border: none;
+        border-radius: 999px;
+        padding: 9px 18px;
+        font-weight: 800;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .cbt-img-lightbox-btn.is-zoom {
+        background: #4f46e5;
+        color: #ffffff;
+      }
+      .cbt-studio-thumb-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 7px;
+        padding: 6px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+      }
+      .cbt-studio-thumb {
+        width: 58px;
+        height: 46px;
+        object-fit: contain;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 7px;
+        cursor: zoom-in;
+        flex-shrink: 0;
+      }
+      .cbt-studio-img-bar {
+        background: linear-gradient(135deg, #f0fdfa, #eff6ff);
+        border: 1.5px solid #99f6e4;
+        border-radius: 14px;
+        padding: 11px 12px;
+        margin-bottom: 11px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  // 10B. Sharp Diagram Auto-Compressor (820px WebP/JPEG, crisp tiny angles & 4-box figures)
+  function cbtCompressDiagramFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) return reject(new Error("Photo select nahi hui."));
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Photo read nahi ho payi."));
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Valid image file select karo."));
+        img.onload = () => {
+          const encodeAt = (maxW, maxH, qual) => {
+            let w = img.width || 1;
+            let h = img.height || 1;
+            const ratio = Math.min(1, maxW / w, maxH / h);
+            w = Math.max(1, Math.round(w * ratio));
+            h = Math.max(1, Math.round(h * ratio));
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            let out = "";
+            try {
+              const webp = canvas.toDataURL("image/webp", qual);
+              if (webp && webp.startsWith("data:image/webp")) out = webp;
+            } catch (_) {}
+            if (!out) out = canvas.toDataURL("image/jpeg", qual);
+            canvas.width = 0;
+            canvas.height = 0;
+            return out;
+          };
+
+          let dataUrl = encodeAt(820, 620, 0.80);
+          if (dataUrl.length > 62000) dataUrl = encodeAt(680, 520, 0.72);
+          if (dataUrl.length > 88000) dataUrl = encodeAt(560, 440, 0.65);
+
+          const kb = Math.max(1, Math.round(dataUrl.length / 1024));
+          resolve({ dataUrl, kb });
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  window.cbtCompressDiagramFile = cbtCompressDiagramFile;
+
+  // 10C. Touch-Isolated, Android-Back-Safe, 2× Zoom Lightbox
+  function ensureLightboxEl() {
+    let lb = document.getElementById("cbt-img-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "cbt-img-lightbox";
+      lb.className = "cbt-img-lightbox hidden";
+      lb.innerHTML = `
+        <div id="cbt-img-lightbox-frame" class="cbt-img-lightbox-frame" onclick="event.stopPropagation()">
+          <img id="cbt-img-lightbox-pic" src="" alt="Question Diagram" onclick="cbtToggleDiagramZoom2x()" />
+        </div>
+        <div class="cbt-img-lightbox-bar" onclick="event.stopPropagation()">
+          <button type="button" id="cbt-img-zoom2x-btn" class="cbt-img-lightbox-btn is-zoom" onclick="cbtToggleDiagramZoom2x()">🔍 2× Bada Karo</button>
+          <button type="button" class="cbt-img-lightbox-btn" onclick="cbtCloseDiagramZoom(false)">✕ Close</button>
+        </div>`;
+      lb.addEventListener("click", () => window.cbtCloseDiagramZoom(false));
+      // Stop touch events from leaking to exam swipe handler underneath!
+      ["touchstart", "touchmove", "touchend", "touchcancel"].forEach((evName) => {
+        lb.addEventListener(evName, (ev) => ev.stopPropagation(), { passive: true });
+      });
+      document.body.appendChild(lb);
+    }
+    return lb;
+  }
+
+  window.cbtToggleDiagramZoom2x = function () {
+    cbtLightboxZoom2x = !cbtLightboxZoom2x;
+    const frame = document.getElementById("cbt-img-lightbox-frame");
+    const btn = document.getElementById("cbt-img-zoom2x-btn");
+    if (frame) frame.classList.toggle("is-2x", cbtLightboxZoom2x);
+    if (btn) btn.textContent = cbtLightboxZoom2x ? "🔎 Fit Screen" : "🔍 2× Bada Karo";
+  };
+
+  window.cbtOpenDiagramZoom = function (imgEl) {
+    const src = imgEl && imgEl.getAttribute ? imgEl.getAttribute("src") : "";
+    const safe = cbtSafeImgSrc(src);
+    if (!safe) return;
+    const lb = ensureLightboxEl();
+    const pic = document.getElementById("cbt-img-lightbox-pic");
+    const frame = document.getElementById("cbt-img-lightbox-frame");
+    const btn = document.getElementById("cbt-img-zoom2x-btn");
+    cbtLightboxZoom2x = false;
+    if (frame) {
+      frame.classList.remove("is-2x");
+      frame.scrollLeft = 0;
+      frame.scrollTop = 0;
+    }
+    if (btn) btn.textContent = "🔍 2× Bada Karo";
+    if (pic) pic.src = safe;
+    lb.classList.remove("hidden");
+    if (!cbtLightboxOpen) {
+      cbtLightboxOpen = true;
+      // Push safe history entry so Android Back button closes ONLY Zoom (never triggers Exit Exam!)
+      try {
+        window.history.pushState({ cbtImgZoom: true }, "", `#imgzoom_${Date.now()}`);
+      } catch (_) {}
+    }
+  };
+
+  window.cbtCloseDiagramZoom = function (fromPopstate = false) {
+    const lb = document.getElementById("cbt-img-lightbox");
+    if (lb) lb.classList.add("hidden");
+    const wasOpen = cbtLightboxOpen;
+    cbtLightboxOpen = false;
+    cbtLightboxZoom2x = false;
+    if (wasOpen && !fromPopstate && window.history.state && window.history.state.cbtImgZoom) {
+      try {
+        if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
+        window.history.back();
+      } catch (_) {}
+    }
+  };
+
+  // Capture-phase Back button & ESC key handler (runs BEFORE exam back guard!)
+  if (!window.__cbtImgLightboxKeysBound) {
+    window.__cbtImgLightboxKeysBound = true;
+    window.addEventListener(
+      "popstate",
+      (ev) => {
+        if (cbtLightboxOpen) {
+          ev.stopImmediatePropagation();
+          window.cbtCloseDiagramZoom(true);
+        }
+      },
+      true
+    );
+    document.addEventListener(
+      "keydown",
+      (ev) => {
+        if (!cbtLightboxOpen) return;
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          window.cbtCloseDiagramZoom(false);
+        } else {
+          // Block exam number/arrow shortcuts while viewing zoomed diagram
+          ev.stopPropagation();
+        }
+      },
+      true
+    );
+  }
+
+  // 10D. HTML Builder & Safe DOM Injector
+  function cbtResolveQuestionImg(q) {
+    if (!q) return "";
+    const direct = cbtSafeImgSrc(q.img);
+    if (direct) return direct;
+    if (q.id && typeof pyqBankCache === "object" && pyqBankCache) {
+      const banks = Object.values(pyqBankCache);
+      for (let i = 0; i < banks.length; i++) {
+        const arr = banks[i];
+        if (!Array.isArray(arr)) continue;
+        const found = arr.find((x) => x && x.id === q.id && x.img);
+        if (found) return cbtSafeImgSrc(found.img);
+      }
+    }
+    return "";
+  }
+
+  function cbtBuildQImgHtml(imgSrc) {
+    const safe = cbtSafeImgSrc(imgSrc);
+    if (!safe) return "";
+    return `<div class="cbt-q-img-wrap"><img class="cbt-q-img-el" src="${escRaw(safe)}" alt="Question Diagram" decoding="async" onclick="event.stopPropagation(); cbtOpenDiagramZoom(this)" /><div class="cbt-q-img-hint">🔍 Tap to Zoom</div></div>`;
+  }
+
+  function cbtInjectImgAfterQTextInHtml(cardHtml, imgSrc) {
+    const safe = cbtSafeImgSrc(imgSrc);
+    if (!safe || !cardHtml) return cardHtml;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = cardHtml;
+    const qt = tmp.querySelector(".q-text");
+    if (qt && !tmp.querySelector(".cbt-q-img-wrap")) {
+      qt.insertAdjacentHTML("afterend", cbtBuildQImgHtml(safe));
+      return tmp.innerHTML;
+    }
+    return cardHtml;
+  }
+
+  function cbtInjectImgIntoDomContainer(containerEl, imgSrc) {
+    if (!containerEl) return;
+    const safe = cbtSafeImgSrc(imgSrc);
+    if (!safe) return;
+    if (containerEl.querySelector(".cbt-q-img-wrap")) return;
+    const qt = containerEl.querySelector(".q-text");
+    if (qt) qt.insertAdjacentHTML("afterend", cbtBuildQImgHtml(safe));
+  }
+
+  // 10E. Hidden Global Quick File Input for 1-Tap 📷 Photo Attach in PYQ Studio
+  function ensureQuickFileInput() {
+    let inp = document.getElementById("cbt-studio-quick-img-in");
+    if (!inp) {
+      inp = document.createElement("input");
+      inp.id = "cbt-studio-quick-img-in";
+      inp.type = "file";
+      inp.accept = "image/*";
+      inp.className = "hidden";
+      inp.addEventListener("change", async () => {
+        const f = inp.files && inp.files[0];
+        inp.value = "";
+        if (!f || cbtQuickPickerTargetIdx < 0 || !pyqStudio || !pyqStudio.questions[cbtQuickPickerTargetIdx]) return;
+        const targetIdx = cbtQuickPickerTargetIdx;
+        const reopenQueue = cbtQuickPickerFromQueue;
+        cbtQuickPickerTargetIdx = -1;
+        cbtQuickPickerFromQueue = false;
+        try {
+          const { dataUrl, kb } = await cbtCompressDiagramFile(f);
+          pyqStudio.questions[targetIdx].img = dataUrl;
+          delete pyqStudio.questions[targetIdx].needImg;
+          savePyqStudioDraft(true);
+          if (typeof haptic === "function") haptic(14);
+          showToast(`🖼️ Q#${targetIdx + 1} me photo add ho gayi (${kb} KB)!`, "success");
+          renderPyqUploadStudio();
+          if (reopenQueue) window.cbtOpenStudioDiagramQueueModal(cbtDiagramQueueShowAll);
+        } catch (err) {
+          showToast((err && err.message) || "Photo attach fail ho gayi.", "warn");
+        }
+      });
+      document.body.appendChild(inp);
+    }
+    return inp;
+  }
+
+  window.cbtStudioQuickAttachImg = function (qIdx, fromQueue = false) {
+    if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+    cbtQuickPickerTargetIdx = qIdx;
+    cbtQuickPickerFromQueue = Boolean(fromQueue);
+    const inp = ensureQuickFileInput();
+    inp.click();
+  };
+
+  window.cbtStudioRemoveImg = function (qIdx, fromQueue = false) {
+    if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
+    delete pyqStudio.questions[qIdx].img;
+    savePyqStudioDraft(true);
+    showToast(`Q#${qIdx + 1} ki photo hata di gayi.`);
+    renderPyqUploadStudio();
+    if (fromQueue) window.cbtOpenStudioDiagramQueueModal(cbtDiagramQueueShowAll);
+  };
+
+  function cbtQuestionNeedsDiagram(q) {
+    if (!q) return false;
+    if (q.needImg) return true;
+    const combined = `${q.text || ""} ${(q.options && q.options.A) || ""} ${(q.options && q.options.B) || ""} ${(q.options && q.options.C) || ""} ${(q.options && q.options.D) || ""}`;
+    return DIAGRAM_HINT_REGEX.test(combined);
+  }
+
+  // 10F. Smart 1-Tap Diagram Queue Modal
+  window.cbtOpenStudioDiagramQueueModal = function (showAll = false) {
+    if (!pyqStudio || !Array.isArray(pyqStudio.questions)) return;
+    cbtDiagramQueueShowAll = Boolean(showAll);
+
+    const indexed = pyqStudio.questions.map((q, idx) => ({
+      q,
+      idx,
+      hasImg: Boolean(cbtSafeImgSrc(q.img)),
+      likelyDiagram: cbtQuestionNeedsDiagram(q)
+    }));
+
+    const diagramOnly = indexed.filter((x) => x.likelyDiagram || x.hasImg);
+    const list = showAll || !diagramOnly.length ? indexed : diagramOnly;
+    const attachedCnt = indexed.filter((x) => x.hasImg).length;
+    const estKb = Math.round(cbtEstimateFirestoreBytes({ questions: pyqStudio.questions }) / 1024);
+
+    const rowsHtml = list
+      .map(({ q, idx, hasImg }) => {
+        const preview = hasImg
+          ? `<img class="cbt-studio-thumb" src="${escRaw(q.img)}" alt="Q${idx + 1}" onclick="cbtOpenDiagramZoom(this)" />`
+          : "";
+        return `
+          <div style="border:1.5px solid ${hasImg ? "#6ee7b7" : "var(--border)"};background:${hasImg ? "#ecfdf5" : "#fff"};border-radius:12px;padding:9px;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12.5px;font-weight:800;color:var(--navy);line-height:1.35;">
+                  #${idx + 1}. ${esc(String(q.text || "").slice(0, 120))}${String(q.text || "").length > 120 ? "..." : ""}
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:3px;">
+                  Ans: <b>${esc(q.correct)}</b> ${hasImg ? `• <b style="color:var(--success);">🖼️ Photo Ready (${Math.max(1, Math.round(String(q.img).length / 1024))} KB)</b>` : `• <span style="color:#d97706;font-weight:700;">⏳ Photo Baki Hai</span>`}
+                </div>
+              </div>
+              ${preview}
+            </div>
+            <div class="btn-row" style="margin-top:7px;">
+              <button type="button" class="btn btn-sm ${hasImg ? "btn-outline" : "btn-primary"}" style="flex:1;" onclick="cbtStudioQuickAttachImg(${idx}, true)">
+                📷 ${hasImg ? "Change Photo" : "Add Photo"}
+              </button>
+              ${hasImg ? `<button type="button" class="btn btn-sm btn-danger-outline" onclick="cbtStudioRemoveImg(${idx}, true)">🗑️ Remove</button>` : ""}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    openModal(
+      `🖼️ Diagram Photos (${attachedCnt} Attached • ${estKb}/900 KB)`,
+      `<div class="muted" style="font-size:11.5px;margin-bottom:9px;line-height:1.45;">
+         <b>Smart Trick (Reasoning Box / Odd-One-Out):</b> 4 alag photo crop mat karo — <b>1 hi screenshot</b> me sawal ka diagram aur neeche A, B, C, D boxes crop karke lagao, aur options me sirf <code>आकृति A / B / C / D</code> rakho!
+       </div>
+       <div class="filter-bar" style="margin:0 0 10px;">
+         <button type="button" class="filter-pill ${!showAll ? "active" : ""}" onclick="cbtOpenStudioDiagramQueueModal(false)">🎯 Diagram Qs (${diagramOnly.length})</button>
+         <button type="button" class="filter-pill ${showAll ? "active" : ""}" onclick="cbtOpenStudioDiagramQueueModal(true)">All Qs (${indexed.length})</button>
+       </div>
+       <div style="max-height:54vh;overflow-y:auto;padding-right:2px;">
+         ${rowsHtml || `<div class="muted" style="text-align:center;padding:18px;">Koi question nahi mila.</div>`}
+       </div>
+       <button type="button" class="btn btn-success btn-full" style="margin-top:10px;" onclick="closeModal()">✓ Done</button>`
+    );
+  };
+
+  // 10G. Inject Diagram Upload/URL controls into Edit Modals (Studio + Audit)
+  function injectImgEditorIntoModal(prefix, currentImg) {
+    const body = document.getElementById("modal-body");
+    if (!body || document.getElementById(`${prefix}-img-wrap`)) return;
+    const safe = cbtSafeImgSrc(currentImg);
+    const isData = safe.startsWith("data:image/");
+
+    const wrap = document.createElement("div");
+    wrap.id = `${prefix}-img-wrap`;
+    wrap.className = "form-group";
+    wrap.style.cssText = "background:#f8fafc;border:1.5px dashed #94a3b8;border-radius:12px;padding:10px;";
+    wrap.innerHTML = `
+      <label style="margin-bottom:6px;">🖼️ Diagram / Figure Image (Optional • ₹0 Free)</label>
+      <div id="${prefix}-img-preview-slot">${
+        safe
+          ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
+               <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+               <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">
+                 ${isData ? `✓ Embedded Photo (~${Math.max(1, Math.round(safe.length / 1024))} KB)` : "✓ Linked Image Ready"}
+               </div>
+               <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="cbtClearModalImgField('${prefix}')">Remove</button>
+             </div>`
+          : ""
+      }</div>
+      <div style="display:flex;gap:6px;margin-bottom:6px;">
+        <label class="btn btn-sm btn-primary" style="flex:1;cursor:pointer;text-align:center;">
+          📷 Pick / Crop Screenshot
+          <input type="file" accept="image/*" class="hidden" onchange="cbtHandleModalImgFile('${prefix}', this)" />
+        </label>
+      </div>
+      <input type="text" id="${prefix}-img-url" style="font-size:12px;padding:6px 9px;" placeholder="Ya GitHub path / URL likho (e.g. pyq-img/geo1.jpg)" value="${isData ? "" : escRaw(safe)}" oninput="cbtSyncModalImgUrl('${prefix}', this.value)" />
+      <input type="hidden" id="${prefix}-img-val" value="${escRaw(safe)}" />
+    `;
+
+    const btnRow = body.querySelector(".btn-row");
+    if (btnRow && btnRow.parentNode) btnRow.parentNode.insertBefore(wrap, btnRow);
+    else body.appendChild(wrap);
+  }
+
+  window.cbtHandleModalImgFile = async function (prefix, inpEl) {
+    const f = inpEl && inpEl.files && inpEl.files[0];
+    if (inpEl) inpEl.value = "";
+    if (!f) return;
+    try {
+      const { dataUrl, kb } = await cbtCompressDiagramFile(f);
+      const hid = document.getElementById(`${prefix}-img-val`);
+      const urlIn = document.getElementById(`${prefix}-img-url`);
+      const slot = document.getElementById(`${prefix}-img-preview-slot`);
+      if (hid) hid.value = dataUrl;
+      if (urlIn) urlIn.value = "";
+      if (slot) {
+        slot.innerHTML = `
+          <div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
+            <img class="cbt-studio-thumb" src="${escRaw(dataUrl)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+            <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Photo Ready (~${kb} KB)</div>
+            <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="cbtClearModalImgField('${prefix}')">Remove</button>
+          </div>`;
+      }
+      if (prefix === "ps-m") cbtStudioManualPendingImg = dataUrl;
+      showToast(`🖼️ Photo ready (${kb} KB)!`, "success");
+    } catch (err) {
+      showToast((err && err.message) || "Photo read fail.", "warn");
+    }
+  };
+
+  window.cbtSyncModalImgUrl = function (prefix, rawVal) {
+    const safe = cbtSafeImgSrc(rawVal);
+    const hid = document.getElementById(`${prefix}-img-val`);
+    const slot = document.getElementById(`${prefix}-img-preview-slot`);
+    if (hid) hid.value = safe;
+    if (prefix === "ps-m") cbtStudioManualPendingImg = safe;
+    if (slot) {
+      slot.innerHTML = safe
+        ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
+             <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+             <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Image Link Ready</div>
+             <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="cbtClearModalImgField('${prefix}')">Remove</button>
+           </div>`
+        : "";
+    }
+  };
+
+  window.cbtClearModalImgField = function (prefix) {
+    const hid = document.getElementById(`${prefix}-img-val`);
+    const urlIn = document.getElementById(`${prefix}-img-url`);
+    const slot = document.getElementById(`${prefix}-img-preview-slot`);
+    if (hid) hid.value = "";
+    if (urlIn) urlIn.value = "";
+    if (slot) slot.innerHTML = "";
+    if (prefix === "ps-m") cbtStudioManualPendingImg = "";
+  };
+
+  // 10H. Bind All Display & Studio Hooks Safely
+  function bindDiagramHooks() {
+    injectDiagramCss();
+
+    if (typeof window.normalizeImportedPyqList === "function" && !window.normalizeImportedPyqList.__cbtImgWrapped) {
+      const origNorm = window.normalizeImportedPyqList;
+      window.normalizeImportedPyqList = function (rawItems) {
+        const res = origNorm.call(this, rawItems);
+        const byText = new Map();
+        (Array.isArray(rawItems) ? rawItems : []).forEach((it) => {
+          if (!it || typeof it !== "object") return;
+          const t = String(it.text || it.question || it.q || "").trim();
+          const img = cbtSafeImgSrc(it.img || it.image || it.figure || it.diagram);
+          const needImg = Boolean(it.needImg);
+          if (t && (img || needImg)) byText.set(t, { img, needImg });
+        });
+        res.forEach((q) => {
+          const hit = byText.get(q.text);
+          if (hit) {
+            if (hit.img) q.img = hit.img;
+            else if (hit.needImg) q.needImg = true;
+          }
+        });
+        return res;
+      };
+      window.normalizeImportedPyqList.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.renderPyqUploadStudio === "function" && !window.renderPyqUploadStudio.__cbtImgWrapped) {
+      const origRenderStudio = window.renderPyqUploadStudio;
+      window.renderPyqUploadStudio = function (...args) {
+        const ret = origRenderStudio.apply(this, args);
+        if (!pyqStudio) return ret;
+        const view = document.getElementById("main-view");
+        if (!view) return ret;
+
+        if (pyqStudio.inputTab === "manual") {
+          const expInput = document.getElementById("ps-m-exp");
+          const expGroup = expInput && expInput.closest(".form-group");
+          if (expGroup && !document.getElementById("ps-m-img-wrap")) {
+            const safe = cbtSafeImgSrc(cbtStudioManualPendingImg);
+            const div = document.createElement("div");
+            div.id = "ps-m-img-wrap";
+            div.className = "form-group";
+            div.style.cssText = "background:#f8fafc;border:1.5px dashed #94a3b8;border-radius:12px;padding:9px;";
+            div.innerHTML = `
+              <label style="margin-bottom:5px;">🖼️ Diagram / Figure Photo (Optional — Maths/Reasoning)</label>
+              <div id="ps-m-img-preview-slot">${
+                safe
+                  ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:7px;">
+                       <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+                       <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Photo Ready</div>
+                       <button type="button" class="btn btn-sm btn-danger-outline" style="padding:3px 7px;" onclick="cbtClearModalImgField('ps-m')">Remove</button>
+                     </div>`
+                  : ""
+              }</div>
+              <div style="display:flex;gap:6px;margin-bottom:6px;">
+                <label class="btn btn-sm btn-primary" style="flex:1;cursor:pointer;text-align:center;">
+                  📷 Select Diagram Screenshot
+                  <input type="file" accept="image/*" class="hidden" onchange="cbtHandleModalImgFile('ps-m', this)" />
+                </label>
+              </div>
+              <input type="text" id="ps-m-img-url" style="font-size:12px;padding:6px 9px;" placeholder="Ya image path/URL (e.g. pyq-img/q1.jpg)" value="${safe.startsWith("data:image/") ? "" : escRaw(safe)}" oninput="cbtSyncModalImgUrl('ps-m', this.value)" />
+              <input type="hidden" id="ps-m-img-val" value="${escRaw(safe)}" />`;
+            expGroup.parentNode.insertBefore(div, expGroup.nextSibling);
+          }
+        }
+
+        if (pyqStudio.questions.length > 0 && !view.querySelector(".cbt-studio-img-bar")) {
+          const attachedCnt = pyqStudio.questions.filter((q) => Boolean(cbtSafeImgSrc(q.img))).length;
+          const pendingDiagCnt = pyqStudio.questions.filter((q) => !cbtSafeImgSrc(q.img) && cbtQuestionNeedsDiagram(q)).length;
+          const estKb = Math.round(cbtEstimateFirestoreBytes({ questions: pyqStudio.questions }) / 1024);
+          const kbColor = estKb > 780 ? "var(--danger)" : estKb > 550 ? "#d97706" : "var(--success)";
+
+          const sections = view.querySelectorAll(".section-title");
+          const addedHeader = Array.from(sections).find((el) => /Added Questions/i.test(el.textContent || ""));
+          if (addedHeader && addedHeader.parentNode) {
+            const bar = document.createElement("div");
+            bar.className = "cbt-studio-img-bar anim-in";
+            bar.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="min-width:0;flex:1;">
+                  <strong style="font-size:13px;color:#0f766e;">🖼️ Maths / Reasoning Diagram Photos</strong>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px;">
+                    Attached: <b>${attachedCnt}</b>${pendingDiagCnt > 0 ? ` • <b style="color:#d97706;">${pendingDiagCnt} Qs me chitra/figure mila!</b>` : ""} • Size: <b style="color:${kbColor};">${estKb} / 900 KB</b>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-sm ${pendingDiagCnt > 0 ? "btn-primary" : "btn-outline"}" onclick="cbtOpenStudioDiagramQueueModal(${pendingDiagCnt > 0 ? "false" : "true"})">
+                  📷 ${pendingDiagCnt > 0 ? `Attach Diagrams (${pendingDiagCnt})` : `Manage Photos (${attachedCnt})`}
+                </button>
+              </div>`;
+            addedHeader.parentNode.insertBefore(bar, addedHeader);
+          }
+        }
+
+        view.querySelectorAll(".card.perf-card").forEach((card) => {
+          const editBtn = card.querySelector('button[onclick^="openStudioEditQModal("]');
+          if (!editBtn || card.querySelector(".cbt-st-img-btn")) return;
+          const m = String(editBtn.getAttribute("onclick") || "").match(/openStudioEditQModal\((\d+)\)/);
+          if (!m) return;
+          const qIdx = parseInt(m[1], 10);
+          const q = pyqStudio.questions[qIdx];
+          if (!q) return;
+
+          const safeImg = cbtSafeImgSrc(q.img);
+          const camBtn = document.createElement("button");
+          camBtn.type = "button";
+          camBtn.className = `btn btn-sm cbt-st-img-btn ${safeImg ? "btn-success" : "btn-outline"}`;
+          camBtn.style.padding = "4px 7px";
+          camBtn.title = safeImg ? "Photo Change karo" : "Diagram Photo add karo";
+          camBtn.textContent = safeImg ? "🖼️" : "📷";
+          camBtn.setAttribute("onclick", `cbtStudioQuickAttachImg(${qIdx}, false)`);
+          editBtn.parentNode.insertBefore(camBtn, editBtn);
+
+          if (safeImg && !card.querySelector(".cbt-studio-thumb-row")) {
+            const thumbRow = document.createElement("div");
+            thumbRow.className = "cbt-studio-thumb-row";
+            thumbRow.innerHTML = `
+              <img class="cbt-studio-thumb" src="${escRaw(safeImg)}" alt="Diagram" onclick="cbtOpenDiagramZoom(this)" />
+              <div style="flex:1;font-size:11px;color:#065f46;font-weight:700;">🖼️ Diagram Attached (~${Math.max(1, Math.round(safeImg.length / 1024))} KB)</div>
+              <button type="button" class="btn btn-sm btn-danger-outline" style="padding:3px 7px;font-size:11px;" onclick="cbtStudioRemoveImg(${qIdx}, false)">✕</button>`;
+            card.appendChild(thumbRow);
+          }
+        });
+
+        return ret;
+      };
+      window.renderPyqUploadStudio.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.addPyqManualQuestion === "function" && !window.addPyqManualQuestion.__cbtImgWrapped) {
+      const origAddManual = window.addPyqManualQuestion;
+      window.addPyqManualQuestion = function (...args) {
+        const hid = document.getElementById("ps-m-img-val");
+        const pendingImg = cbtSafeImgSrc((hid && hid.value) || cbtStudioManualPendingImg);
+        const beforeLen = pyqStudio ? pyqStudio.questions.length : 0;
+        const ret = origAddManual.apply(this, args);
+        if (pyqStudio && pyqStudio.questions.length > beforeLen) {
+          if (pendingImg) {
+            pyqStudio.questions[pyqStudio.questions.length - 1].img = pendingImg;
+            cbtStudioManualPendingImg = "";
+            savePyqStudioDraft(true);
+            renderPyqUploadStudio();
+          }
+        }
+        return ret;
+      };
+      window.addPyqManualQuestion.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.openStudioEditQModal === "function" && !window.openStudioEditQModal.__cbtImgWrapped) {
+      const origStEdit = window.openStudioEditQModal;
+      window.openStudioEditQModal = function (qIdx, ...rest) {
+        const ret = origStEdit.apply(this, [qIdx, ...rest]);
+        const q = pyqStudio && pyqStudio.questions[qIdx];
+        if (q) injectImgEditorIntoModal("st-ed", q.img || "");
+        return ret;
+      };
+      window.openStudioEditQModal.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.saveStudioEditQModal === "function" && !window.saveStudioEditQModal.__cbtImgWrapped) {
+      const origStSave = window.saveStudioEditQModal;
+      window.saveStudioEditQModal = function (qIdx, ...rest) {
+        const hid = document.getElementById("st-ed-img-val");
+        const newImg = hid ? cbtSafeImgSrc(hid.value) : null;
+        const ret = origStSave.apply(this, [qIdx, ...rest]);
+        if (pyqStudio && pyqStudio.questions[qIdx] && newImg !== null) {
+          if (newImg) pyqStudio.questions[qIdx].img = newImg;
+          else delete pyqStudio.questions[qIdx].img;
+          savePyqStudioDraft(true);
+          renderPyqUploadStudio();
+        }
+        return ret;
+      };
+      window.saveStudioEditQModal.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.openAuditEditQuestionModal === "function" && !window.openAuditEditQuestionModal.__cbtImgWrapped) {
+      const origAuEdit = window.openAuditEditQuestionModal;
+      window.openAuditEditQuestionModal = function (uidVal, ...rest) {
+        const ret = origAuEdit.apply(this, [uidVal, ...rest]);
+        const st = typeof pyqAuditState !== "undefined" && pyqAuditState;
+        const mm = st && st.mismatches && st.mismatches.find((x) => x.uid === uidVal);
+        const bank = mm && st.loadedBanks && st.loadedBanks[mm.pyqId];
+        const qObj = bank && bank.find((q) => q.id === mm.qId);
+        if (qObj) injectImgEditorIntoModal("au-ed", qObj.img || "");
+        return ret;
+      };
+      window.openAuditEditQuestionModal.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.saveAuditEditQuestionModal === "function" && !window.saveAuditEditQuestionModal.__cbtImgWrapped) {
+      const origAuSave = window.saveAuditEditQuestionModal;
+      window.saveAuditEditQuestionModal = function (uidVal, ...rest) {
+        const hid = document.getElementById("au-ed-img-val");
+        const newImg = hid ? cbtSafeImgSrc(hid.value) : null;
+        const ret = origAuSave.apply(this, [uidVal, ...rest]);
+        const st = typeof pyqAuditState !== "undefined" && pyqAuditState;
+        const mm = st && st.mismatches && st.mismatches.find((x) => x.uid === uidVal);
+        const bank = mm && st.loadedBanks && st.loadedBanks[mm.pyqId];
+        const qObj = bank && bank.find((q) => q.id === mm.qId);
+        if (qObj && newImg !== null) {
+          if (newImg) qObj.img = newImg;
+          else delete qObj.img;
+          st.dirtyEditedChapters[mm.pyqId] = true;
+        }
+        return ret;
+      };
+      window.saveAuditEditQuestionModal.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.renderPyqExamScreen === "function" && !window.renderPyqExamScreen.__cbtImgWrapped) {
+      const origPyqExam = window.renderPyqExamScreen;
+      window.renderPyqExamScreen = function (...args) {
+        const ret = origPyqExam.apply(this, args);
+        if (typeof pyqRun !== "undefined" && pyqRun && (pyqRun.screenMode === "runner" || pyqRun.screenMode === "filtered")) {
+          const activeQ =
+            pyqRun.screenMode === "filtered"
+              ? pyqRun.filteredQueue[pyqRun.filteredIdx] && pyqRun.filteredQueue[pyqRun.filteredIdx].q
+              : pyqRun.sections[pyqRun.activeSecIdx] && pyqRun.sections[pyqRun.activeSecIdx].questions[pyqRun.qIdx];
+          if (activeQ && activeQ.img) {
+            cbtInjectImgIntoDomContainer(document.querySelector("#main-view .exam-body .card"), activeQ.img);
+          }
+        }
+        return ret;
+      };
+      window.renderPyqExamScreen.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.renderPyqReadMode === "function" && !window.renderPyqReadMode.__cbtImgWrapped) {
+      const origPyqRead = window.renderPyqReadMode;
+      window.renderPyqReadMode = function (...args) {
+        const ret = origPyqRead.apply(this, args);
+        if (typeof pyqReadState !== "undefined" && pyqReadState && pyqReadState.meta) {
+          const orderedQs = getOrderedPyqQuestions(pyqReadState.meta, pyqReadState.questions);
+          document.querySelectorAll("#main-view .card.perf-card").forEach((card) => {
+            const badge = card.querySelector(".q-num-badge");
+            if (!badge) return;
+            const m = String(badge.textContent || "").match(/Q(\d+)/);
+            if (!m) return;
+            const q = orderedQs[parseInt(m[1], 10) - 1];
+            if (q && q.img) cbtInjectImgIntoDomContainer(card, q.img);
+          });
+        }
+        return ret;
+      };
+      window.renderPyqReadMode.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.renderPersonalExamScreen === "function" && !window.renderPersonalExamScreen.__cbtImgWrapped) {
+      const origPqExam = window.renderPersonalExamScreen;
+      window.renderPersonalExamScreen = function (...args) {
+        const ret = origPqExam.apply(this, args);
+        if (typeof pqActiveQuiz !== "undefined" && pqActiveQuiz && typeof pqRun !== "undefined" && pqRun && (pqRun.screenMode === "runner" || pqRun.screenMode === "filtered")) {
+          const activeQ =
+            pqRun.screenMode === "filtered"
+              ? pqRun.filteredQueue[pqRun.filteredIdx] && pqRun.filteredQueue[pqRun.filteredIdx].q
+              : pqActiveQuiz.questions[pqRun.qIdx];
+          if (activeQ && activeQ.img) {
+            cbtInjectImgIntoDomContainer(document.querySelector("#main-view .exam-body .card"), activeQ.img);
+          }
+        }
+        return ret;
+      };
+      window.renderPersonalExamScreen.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.renderExamScreen === "function" && !window.renderExamScreen.__cbtImgWrapped) {
+      const origLiveExam = window.renderExamScreen;
+      window.renderExamScreen = function (...args) {
+        const ret = origLiveExam.apply(this, args);
+        if (typeof examSubjectId !== "undefined" && examSubjectId && (examScreenMode === "runner" || examScreenMode === "filtered")) {
+          let activeQ = null;
+          if (examScreenMode === "filtered") {
+            activeQ = filteredQueue[filteredIdx] && filteredQueue[filteredIdx].q;
+          } else {
+            const sets = getEligibleSetsForUser(examSubjectId, currentUser.id);
+            const curObj = sets.find((x) => x.user.id === examAuthorId) || sets[0];
+            activeQ = curObj && curObj.set.questions[examQIndex];
+          }
+          if (activeQ && activeQ.img) {
+            cbtInjectImgIntoDomContainer(document.querySelector("#main-view .exam-body .card"), activeQ.img);
+          }
+        }
+        return ret;
+      };
+      window.renderExamScreen.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtUvBuildCardHtml === "function" && !window.cbtUvBuildCardHtml.__cbtImgWrapped) {
+      const origUvCard = window.cbtUvBuildCardHtml;
+      window.cbtUvBuildCardHtml = function (idx, isPreview) {
+        const html = origUvCard.call(this, idx, isPreview);
+        const item = typeof cbtUvState !== "undefined" && cbtUvState && cbtUvState.items && cbtUvState.items[idx];
+        const imgSrc = item && cbtResolveQuestionImg(item.q);
+        return imgSrc ? cbtInjectImgAfterQTextInHtml(html, imgSrc) : html;
+      };
+      window.cbtUvBuildCardHtml.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtBuildExamCardPreviewHtml === "function" && !window.cbtBuildExamCardPreviewHtml.__cbtImgWrapped) {
+      const origPrevCard = window.cbtBuildExamCardPreviewHtml;
+      window.cbtBuildExamCardPreviewHtml = function (opts) {
+        const html = origPrevCard.call(this, opts);
+        const imgSrc = opts && cbtResolveQuestionImg(opts.q);
+        return imgSrc ? cbtInjectImgAfterQTextInHtml(html, imgSrc) : html;
+      };
+      window.cbtBuildExamCardPreviewHtml.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtBlitzBuildCardHtml === "function" && !window.cbtBlitzBuildCardHtml.__cbtImgWrapped) {
+      const origBlitzCard = window.cbtBlitzBuildCardHtml;
+      window.cbtBlitzBuildCardHtml = function (qIdx, isPreview) {
+        const html = origBlitzCard.call(this, qIdx, isPreview);
+        const q = typeof cbtBlitzRun !== "undefined" && cbtBlitzRun && cbtBlitzRun.questions && cbtBlitzRun.questions[qIdx];
+        const imgSrc = cbtResolveQuestionImg(q);
+        return imgSrc ? cbtInjectImgAfterQTextInHtml(html, imgSrc) : html;
+      };
+      window.cbtBlitzBuildCardHtml.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtRenderBlitzScreen === "function" && !window.cbtRenderBlitzScreen.__cbtImgWrapped) {
+      const origBlitzScreen = window.cbtRenderBlitzScreen;
+      window.cbtRenderBlitzScreen = function (...args) {
+        const ret = origBlitzScreen.apply(this, args);
+        if (typeof cbtBlitzRun !== "undefined" && cbtBlitzRun && cbtBlitzRun.finished) {
+          const cards = document.querySelectorAll("#main-view > .card:not(.hero-result-card)");
+          cards.forEach((card, i) => {
+            const q = cbtBlitzRun.questions[i];
+            const imgSrc = cbtResolveQuestionImg(q);
+            if (imgSrc) cbtInjectImgIntoDomContainer(card, imgSrc);
+          });
+        }
+        return ret;
+      };
+      window.cbtRenderBlitzScreen.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtBuildRevQuizCardHtml === "function" && !window.cbtBuildRevQuizCardHtml.__cbtImgWrapped) {
+      const origRevCard = window.cbtBuildRevQuizCardHtml;
+      window.cbtBuildRevQuizCardHtml = function (idx, isPreview) {
+        const html = origRevCard.call(this, idx, isPreview);
+        const item = typeof revQuizItems !== "undefined" && revQuizItems && revQuizItems[idx];
+        const imgSrc = item && cbtResolveQuestionImg(item.q);
+        return imgSrc ? cbtInjectImgAfterQTextInHtml(html, imgSrc) : html;
+      };
+      window.cbtBuildRevQuizCardHtml.__cbtImgWrapped = true;
+    }
+
+    if (typeof window.cbtBuildVaultFlashcardHtml === "function" && !window.cbtBuildVaultFlashcardHtml.__cbtImgWrapped) {
+      const origFlashCard = window.cbtBuildVaultFlashcardHtml;
+      window.cbtBuildVaultFlashcardHtml = function (idx, isPreview) {
+        const html = origFlashCard.call(this, idx, isPreview);
+        const item = typeof revQuizItems !== "undefined" && revQuizItems && revQuizItems[idx];
+        const imgSrc = item && cbtResolveQuestionImg(item.q);
+        return imgSrc ? cbtInjectImgAfterQTextInHtml(html, imgSrc) : html;
+      };
+      window.cbtBuildVaultFlashcardHtml.__cbtImgWrapped = true;
+    }
+  }
+
+  bindDiagramHooks();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindDiagramHooks);
+  }
+  window.addEventListener("load", bindDiagramHooks);
+})();
