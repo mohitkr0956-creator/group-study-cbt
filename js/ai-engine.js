@@ -1,21 +1,21 @@
 
 /* =========================================================
-   UNIFIED AI ENGINE v4.3 (js/ai-engine.js) — 100% Full Tier-1 Only
-   - Strict Quality-Only Priority Stack (Zero Lite Models!):
-     Tier-1 / Judge: gemini-4-hydrogen (#1) -> gemini-3.8-flash (#2) -> gemini-3.6-flash (#3) -> gemini-3-flash-preview (#4)
+   UNIFIED AI ENGINE v4.4 (js/ai-engine.js) — Top-3 Elite Only
+   - Strict Top-3 Quality Stack ONLY (Zero Lite & Zero 3-Flash-Preview!):
+     Tier-1 / Judge: gemini-4-hydrogen (#1) -> gemini-3.8-flash (#2) -> gemini-3.6-flash (#3)
      Legacy Search:  gemini-2.5-flash-lite (ONLY if explicitly requested for live web search & supported by key)
-   - REMOVED gemini-3.5-flash-lite & gemini-3.1-flash-lite completely from Gen, Short-Lines & Audit
+   - REMOVED gemini-3-flash-preview, gemini-3.5-flash-lite & gemini-3.1-flash-lite completely
    - MODEL-LEVEL Circuit Breaker: On HTTP 503 / 500 / Stall Timeout, skips ALL keys
-     of that overloaded model for 3 minutes (saves 120s-200s of dead waiting!)
+     of that overloaded model for 2 minutes (saves 120s-200s of dead waiting!)
    - Dual Watchdog Timers: 22s First-Byte Guard on 4-Hydrogen/3.8-Flash + 45s First-JSON Guard
    - Gemini 3 & 4 Clean Config: Omits temperature on Gemini 3/4 (prevents thinking loops)
    - Auto Client-Side PDF.js Page Splitter (converts up to 12 PDF pages to light JPEGs)
-   - Fixed Multi-Key Collision Bug (true worker-to-key pinning for 3+ keys)
+   - Scales cleanly up to 5 Free API Keys (4 Parallel Workers + 5th Key Instant 429 Spare)
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
-const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v43";
-const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v43";
+const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v44";
+const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v44";
 
 // Live model discovery cache & health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
@@ -58,7 +58,7 @@ function cbtSaveModelCircuitBreaker() {
   } catch (_) {}
 }
 
-function cbtTripModelCircuitBreaker(model, durationMs = 180000) {
+function cbtTripModelCircuitBreaker(model, durationMs = 120000) {
   if (!model) return;
   aiModelCooldown[model] = Date.now() + durationMs;
   cbtSaveModelCircuitBreaker();
@@ -68,7 +68,10 @@ function cbtClearAiHealthCache() {
   aiModelCooldown = {};
   aiModelKeyCooldown = {};
   aiModelKeyDailyDead = {};
-  try { sessionStorage.removeItem(CBT_AI_MODEL_CB_SESS_KEY); } catch (_) {}
+  try {
+    sessionStorage.removeItem(CBT_AI_MODEL_CB_SESS_KEY);
+    sessionStorage.removeItem(CBT_AI_MODELS_SESS_KEY);
+  } catch (_) {}
 }
 
 cbtLoadModelCircuitBreaker();
@@ -157,10 +160,21 @@ const CBT_AI_SCHEMAS = {
 };
 
 /* =========================================================
-   2. LIVE MULTI-KEY MODEL DISCOVERY (FULL TIER-1 ONLY • NO LITE)
+   2. LIVE MULTI-KEY MODEL DISCOVERY (TOP-3 ELITE ONLY)
+   - Strictly: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
+   - Strictly BLOCKS: gemini-3-flash-preview, 3.0, 3.1, 3.5-lite, 2.5-flash, paid pro
 ========================================================= */
 function cbtIsPaidOnlyGeminiModel(name) {
   return /(4-neon|4-carbon|4-argon|3\.1-pro|3-pro|pro-preview)/i.test(String(name || ""));
+}
+
+function cbtIsBlockedWeakGeminiModel(name) {
+  const n = String(name || "");
+  // Block old gemini-3-flash / gemini-3-flash-preview / 3.0 / 3.1 / 3.5 / any lite (except optional 2.5-flash-lite search)
+  if (/^gemini-(1\.|2\.0|2\.5-pro|3\.0|3\.1|3\.5|3-flash)/i.test(n)) return true;
+  if (/^gemini-2\.5-flash(?!-lite)/i.test(n)) return true;
+  if (n.includes("lite") && n !== "gemini-2.5-flash-lite") return true;
+  return false;
 }
 
 async function cbtFetchModelsForSingleKey(apiKey) {
@@ -181,10 +195,7 @@ async function cbtFetchModelsForSingleKey(apiKey) {
       if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano|transcribe|omni|decision|argon|lyria|genie)/i.test(name)) {
         return false;
       }
-      if (/^gemini-(1\.|2\.0|2\.5-pro)/i.test(name)) return false;
-      if (/^gemini-2\.5-flash(?!-lite)/i.test(name)) return false;
-      // Exclude 3.5-flash-lite & 3.1-flash-lite completely (keep 2.5-flash-lite only for optional searchFree)
-      if (name.includes("lite") && name !== "gemini-2.5-flash-lite") return false;
+      if (cbtIsPaidOnlyGeminiModel(name) || cbtIsBlockedWeakGeminiModel(name)) return false;
       return name.includes("hydrogen") || name.includes("flash");
     })
     .map((m) => (m.name || "").replace(/^models\//, ""));
@@ -201,7 +212,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const cacheSig = `free_v43_nolit::${keys.join("|")}`;
+  const cacheSig = `free_v44_top3::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -225,12 +236,12 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
         if (parsed && parsed.key === cacheSig && Date.now() - (parsed.savedAt || 0) < 30 * 60 * 1000) {
           aiLiveModelsCache = {
             key: parsed.key,
-            tier1: parsed.tier1 || [],
-            judge: parsed.judge || [],
+            tier1: (parsed.tier1 || []).filter((n) => !cbtIsBlockedWeakGeminiModel(n)),
+            judge: (parsed.judge || []).filter((n) => !cbtIsBlockedWeakGeminiModel(n)),
             tier2: [],
             searchFree: parsed.searchFree || []
           };
-          return aiLiveModelsCache;
+          if (aiLiveModelsCache.tier1.length) return aiLiveModelsCache;
         }
       }
     } catch (_) {}
@@ -238,8 +249,8 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
 
   const fallback = {
     key: cacheSig,
-    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"],
-    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"],
+    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
+    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
     tier2: [],
     searchFree: []
   };
@@ -264,29 +275,30 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     const unique = Array.from(allDiscovered);
     if (!unique.length) return fallback;
 
-    const allowedForTier = unique.filter((n) => !cbtIsPaidOnlyGeminiModel(n));
+    const allowedForTier = unique.filter((n) => !cbtIsPaidOnlyGeminiModel(n) && !cbtIsBlockedWeakGeminiModel(n));
 
-    // STRICT FULL TIER-1 PRIORITY: 4-Hydrogen (#1) -> 3.8-Flash (#2) -> 3.6-Flash (#3) -> 3-Flash-Preview (#4)
+    // STRICT TOP-3 ELITE PRIORITY: 4-Hydrogen (#1) -> 3.8-Flash (#2) -> 3.6-Flash (#3)
     const tier1 = allowedForTier
       .filter((n) => !n.includes("lite"))
       .sort((a, b) => {
         const rank = (x) => {
           let s = 0;
-          if (x === "gemini-4-hydrogen") s += 300;
-          else if (x.includes("4-hydrogen")) s += 290;
+          if (x === "gemini-4-hydrogen") s += 320;
+          else if (x.includes("4-hydrogen")) s += 310;
+          else if (/^gemini-4/i.test(x)) s += 295;
+          else if (x === "gemini-3.9-flash") s += 280;
           else if (x === "gemini-3.8-flash") s += 260;
           else if (x.includes("3.8-flash")) s += 250;
+          else if (x === "gemini-3.7-flash") s += 240;
           else if (x === "gemini-3.6-flash") s += 230;
           else if (x.includes("3.6-flash")) s += 220;
-          else if (x === "gemini-3-flash-preview") s += 190;
-          else if (x.includes("3-flash")) s += 180;
-          else s += 120;
+          else s += 100;
           if (x.includes("exp")) s -= 12;
           return s;
         };
         return rank(b) - rank(a);
       })
-      .slice(0, 5);
+      .slice(0, 4);
 
     const judge = tier1.slice();
     const searchFree = unique.filter((n) => n === "gemini-2.5-flash-lite");
@@ -295,7 +307,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
       key: cacheSig,
       tier1: tier1.length ? tier1 : fallback.tier1,
       judge: judge.length ? judge : fallback.judge,
-      tier2: [], // Zero Lite models!
+      tier2: [], // Zero Lite & Zero 3-Flash-Preview!
       searchFree
     };
 
@@ -507,7 +519,7 @@ async function prepareMediaPartsForAi(files, opts = {}) {
 }
 
 /* =========================================================
-   5. CORE UNIFIED GEMINI CALLER (FULL TIER-1 ONLY + CIRCUIT BREAKER)
+   5. CORE UNIFIED GEMINI CALLER (TOP-3 ELITE ONLY + CIRCUIT BREAKER)
 ========================================================= */
 function cbtResolveThinkingLevel(thinkingLevel, thinkingBudget) {
   if (thinkingLevel) {
@@ -553,7 +565,7 @@ async function cbtCallGeminiUnified({
 
   const resolvedLevel = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
 
-  // 100% FULL TIER-1 ONLY: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash -> 3-Flash-Preview
+  // STRICT TOP-3 ELITE ONLY: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
   const mainOrdered = primaryPool.slice();
 
@@ -649,7 +661,7 @@ async function cbtCallGeminiUnified({
     const controller = new AbortController();
     const hasPdf = mediaParts.some((p) => p && p.mimeType === "application/pdf");
     const headerTimeout = useStreamNow
-      ? (hasPdf ? 38000 : isCongestedProne ? 22000 : 32000)
+      ? (hasPdf ? 38000 : isCongestedProne ? 22000 : 30000)
       : Math.max(timeoutMs, 55000);
 
     const tId = setTimeout(() => controller.abort(), headerTimeout);
@@ -692,7 +704,7 @@ async function cbtCallGeminiUnified({
       const ctrl = res._cbtAbortCtrl;
       let idleTimer = null;
       const firstChunkTimer = ctrl
-        ? setTimeout(() => { if (!sawAnyChunk) { try { ctrl.abort(); } catch (_) {} } }, isCongestedProne ? 22000 : 32000)
+        ? setTimeout(() => { if (!sawAnyChunk) { try { ctrl.abort(); } catch (_) {} } }, isCongestedProne ? 22000 : 30000)
         : null;
       const firstJsonTimer = ctrl
         ? setTimeout(() => { if (!sawOutputJson) { try { ctrl.abort(); } catch (_) {} } }, useJudgeTier ? 55000 : 45000)
@@ -958,7 +970,7 @@ async function cbtCallGeminiUnified({
           if (res.status === 503 || res.status === 500 || res.status === 504) {
             saw503 = true;
             attemptLogs.push(`${model}: 503 Busy`);
-            cbtTripModelCircuitBreaker(model, 180000);
+            cbtTripModelCircuitBreaker(model, 120000);
             break;
           }
 
@@ -976,7 +988,7 @@ async function cbtCallGeminiUnified({
           if (err && err.name === "AbortError") {
             sawTimeout = true;
             attemptLogs.push(`${model}: Slow/Stalled`);
-            cbtTripModelCircuitBreaker(model, 180000);
+            cbtTripModelCircuitBreaker(model, 120000);
             break;
           } else {
             attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
@@ -996,7 +1008,7 @@ async function cbtCallGeminiUnified({
     if (result) return result;
   }
 
-  // Strictly Full Tier-1 Models ONLY (4-Hydrogen -> 3.8-Flash -> 3.6-Flash -> 3-Flash-Preview)
+  // Strictly Top-3 Elite Models ONLY (4-Hydrogen -> 3.8-Flash -> 3.6-Flash)
   result = await tryModelsPass(
     mainOrdered,
     useJudgeTier ? "Judge AI" : "Tier-1 AI",
@@ -1006,7 +1018,7 @@ async function cbtCallGeminiUnified({
   if (result) return result;
 
   if (sawMinute429 || saw503 || skippedByCooldown > 0) {
-    const waitSec = sawMinute429 ? Math.min(12, Math.max(4, (suggestedWaitSec || 5) + 1)) : 3;
+    const waitSec = sawMinute429 ? Math.min(12, Math.max(4, (suggestedWaitSec || 5) + 1)) : 4;
     await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Limit cool-down" : "⏳ Quick retry", mainOrdered[0]);
     result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false);
     if (result) return result;
@@ -1015,7 +1027,7 @@ async function cbtCallGeminiUnified({
   const diag = attemptLogs.length ? ` [${attemptLogs.slice(-4).join(" | ")}]` : "";
   const errObj = new Error(
     saw503
-      ? `Google Free Servers overloaded (503)${diag}. 30s baad retry karo ya Pro App use karo.`
+      ? `Google Free Servers overloaded (503)${diag}. 20s baad retry karo ya Pro App use karo.`
       : sawTimeout
       ? `Request timed out${diag}`
       : sawMaxTokens
@@ -1029,7 +1041,7 @@ async function cbtCallGeminiUnified({
 }
 
 /* =========================================================
-   6. ADAPTIVE BATCHING + TRUE 3-KEY PARALLEL WORKER POOL
+   6. ADAPTIVE BATCHING + TRUE MULTI-KEY PARALLEL POOL (UP TO 5 KEYS)
 ========================================================= */
 function cbtBuildAdaptiveBatches(items, getCharLenFn, maxChars = 7500, maxItems = 15) {
   const batches = [];
@@ -1057,10 +1069,10 @@ async function cbtRunParallelBatches({
   shouldAbort = () => false,
   processBatch,
   bisectBatchFn = null,
-  paceMs = 1000
+  paceMs = 800
 }) {
   const queue = batches.map((b, i) => ({ items: b, batchIdx: i, depth: 0 }));
-  const workerCount = Math.max(1, Math.min(concurrency, queue.length, 4));
+  const workerCount = Math.max(1, Math.min(concurrency, queue.length, 5));
   let firstFatalErr = null;
   let completedJobs = 0;
   const failedItems = [];
@@ -1135,24 +1147,24 @@ function cbtBuildProPromptHeader(lang, mode, totalQs, partLabel = "") {
   const partNote = partLabel ? ` (${partLabel})` : "";
 
   if (mode === "exp_only") {
-    return `You are a senior Indian competitive exam teacher (SSC CGL, CHSL, RRB NTPC, Group D, BPSC).
+    return `You are a senior Indian competitive exam teacher (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC).
 ${langRule}
 
-TASK: Write crisp, 100% verified 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 32–45 words total: direct answer proof + 1–2 high-yield related static exam facts) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
+TASK: Write Testbook-style 3-bullet Exam Notes in "explanation" ("• " separated by \\n, 40–60 words total: exact concept proof + 2 same-topic exam-repeated key points) for EVERY ONE of the ${totalQs} MCQs below${partNote}.
 RULES:
-1. Do NOT change the SavedAns — explain clearly WHY the SavedAns is right.
-2. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Always use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →).
+1. Do NOT change SavedAns — prove WHY SavedAns is right without writing "Option A/B/C/D" or "पाठ्यपुस्तक के अनुसार".
+2. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →).
 3. Keep exact "c" and "q" index numbers from [c:X,q:Y]. Do NOT skip any question.
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":0,"verdict":"ok","explanation":"• Direct answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]
+[{"c":0,"q":0,"verdict":"ok","explanation":"• Direct verified answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]
 
 QUESTIONS:`;
   }
 
   const includeOkRule =
     mode === "audit_and_exp"
-      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp 2–3 bullet Exam Notes in "explanation" ("• " separated by \\n, 32–45 words total).`
+      ? `3. ALSO FOR CORRECT QUESTIONS: If a question's SavedAns is ALREADY CORRECT, STILL include it with "verdict":"ok" and crisp Testbook-style 3-bullet Exam Notes in "explanation" ("• " separated by \\n, 40–60 words total).`
       : `3. SKIP CORRECT QUESTIONS: Do NOT include questions where SavedAns is already 100% correct. If ALL questions are correct, return [].`;
 
   return `You are the Chief Answer-Key Auditor for Indian competitive exams (SSC CGL, CHSL, RRB NTPC, Group D, Static GK, Science).
@@ -1163,17 +1175,17 @@ TASK: Carefully think through and deeply audit ALL ${totalQs} MCQs below${partNo
 STRICT ZERO-MISTAKE RULES:
 1. Read EVERY word carefully — especially negative words like "नहीं है / NOT / गलत / असत्य / EXCEPT / सिवाय", exact years, units, and qualifiers. Zero false alarms!
 2. For EVERY problematic question, classify accurately:
-   - "ai_correct": SavedAns is DEFINITELY factually WRONG, and another option (A/B/C/D) is 100% undeniably right. Put exact reason why old answer is wrong in "issueNote", set "correct" to the right option, and write crisp 2–3 bullet Exam Notes in "explanation".
+   - "ai_correct": SavedAns is DEFINITELY factually WRONG, and another option (A/B/C/D) is 100% undeniably right. Put exact reason why old answer is wrong in "issueNote", set "correct" to the right option, and write crisp Testbook-style 3-bullet Exam Notes in "explanation".
    - "bad_question": Question text itself is incomplete, printing-error/garbled, or factually wrong/nonsensical. Clearly explain in "issueNote" WHY the question is wrong and how to fix it.
    - "bad_options": NONE of the 4 options has the real answer, OR 2+ options are equally right/duplicate. Clearly explain in "issueNote" WHY options are wrong and what the real answer should be.
    - "outdated": Time-sensitive current-affairs question without a specific year whose answer has changed. Explain in "issueNote".
 ${includeOkRule}
 4. DOUBLE-CHECK EVERY FLAGGED QUESTION TWICE internally before writing JSON so there are ZERO false alarms.
-5. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).
+5. NEVER use LaTeX ($...$, \\text{}, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →). NEVER write "पाठ्यपुस्तक के अनुसार".
 6. Keep exact "c" and "q" numbers from [c:X,q:Y].
 
 Return ONLY a valid JSON array:
-[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]
+[{"c":0,"q":4,"verdict":"ai_correct"|"bad_question"|"bad_options"|"outdated"${mode === "audit_and_exp" ? '|"ok"' : ""},"correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason WHY question/options/old answer is wrong (empty if ok)","explanation":"• Direct verified answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]
 
 QUESTIONS:`;
 }
@@ -1259,16 +1271,16 @@ TASK: Re-verify EACH question from scratch with deep thinking (NCERT / Standard 
 Check carefully for "नहीं है / NOT / असत्य / गलत / EXCEPT / सिवाय".
 
 Choose ONE exact "verdict" for every [idx:N]:
-- "old_correct": SavedAns is ACTUALLY CORRECT (1st pass was a false alarm). Give crisp 2–3 bullet Exam Notes proving SavedAns.
-- "ai_correct": SavedAns is DEFINITELY WRONG and one option in A/B/C/D is 100% right. Explain WHY SavedAns is wrong in "issueNote", set "correct", and give crisp 2–3 bullet Exam Notes in "explanation".
+- "old_correct": SavedAns is ACTUALLY CORRECT (1st pass was a false alarm). Give crisp Testbook-style 3-bullet Exam Notes proving SavedAns.
+- "ai_correct": SavedAns is DEFINITELY WRONG and one option in A/B/C/D is 100% right. Explain WHY SavedAns is wrong in "issueNote", set "correct", and give crisp Testbook-style 3-bullet Exam Notes in "explanation".
 - "bad_question": Question itself is incomplete/garbled/factually broken. Explain exact flaw in "issueNote".
 - "bad_options": None of the 4 options is right OR 2+ options are equally right. Explain exact flaw & real answer in "issueNote".
 - "outdated": Outdated current affairs without year. Explain in "issueNote".
 
-NEVER use LaTeX ($...$, \\frac, \\text{}). Use clean plain Unicode only.
+NEVER use LaTeX ($...$, \\frac, \\text{}). Use clean plain Unicode only. NEVER write "पाठ्यपुस्तक के अनुसार".
 
 Return ONLY a valid JSON array for ALL ${flaggedItems.length} items:
-[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• High-yield related exam fact 1\\n• High-yield related exam fact 2"}]
+[{"idx":0,"verdict":"old_correct"|"ai_correct"|"bad_question"|"bad_options"|"outdated","correct":"A"|"B"|"C"|"D"|"", "issueNote":"exact reason why wrong (empty if old_correct)","explanation":"• Direct verified answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]
 
 FLAGGED QUESTIONS FOR 2ND-PASS FINAL CHECK:
 
