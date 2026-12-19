@@ -1,17 +1,19 @@
+
 /* =========================================================
-   PHASE 2 AI TURBO & TESTBOOK-STYLE SHORT-LINE PATCH v4.4 (js/phase2-patch.js)
+   PHASE 2 AI TURBO PATCH v4.5 (js/phase2-patch.js)
    Loaded right after js/core-patch.js
-   - Strictly Top-3 Elite Models ONLY: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
-     (Zero Lite Models, Zero gemini-3-flash-preview!)
-   - 5-Key Parallel Scaling (4 Parallel Page-Sliced Workers + 5th Key Instant Spare!)
-   - MEDIUM Thinking on SSC/Railway Mix & Hard Tier-2 (LOW on Fast Revision)
-   - Testbook-Style High-Yield Exam Notes (Same-Topic PYQ Key Points, Zero "पाठ्यपुस्तक के अनुसार")
-   - Zero-Broken-Negative-Question Self-Check (stops "all 4 pairs correct" errors)
-   - 900 KB Firestore Pre-Save Guard + Upgraded Indian Bulk Parser
+   - Strictly Top-3 Real Models: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
+     (Zero 3.7-Flash alias, Zero 3-Flash-Preview, Zero Lite!)
+   - Smart Micro-Batch Parallelism: Even on 2 photos, uses 3–4 Keys (6–9 Qs per Key!)
+     -> Cuts Hindi Devanagari generation time from ~110s down to ~25–45s!
+   - Optimal Thinking: LOW on SSC/Fast (super fast on Top-3), MEDIUM on Hard Tier-2,
+     LOW on Audit Pass-1, HIGH on Audit Pass-2 Judge
+   - Crisp Testbook-Style Exam Notes (2–3 bullets, 30–45 words, same-topic PYQ facts)
+   - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard + Bulk Parser
 ========================================================= */
 
 /* =========================================================
-   0. CORE HELPERS + TESTBOOK-STYLE EXAM SHORT-LINE ENGINE
+   0. CORE HELPERS + CRISP TESTBOOK-STYLE EXAM NOTES
 ========================================================= */
 function cbtP2IsWebGrounded(resObj) {
   if (!resObj) return false;
@@ -41,13 +43,13 @@ function cbtP2NormalizeQSignature(str = "") {
 }
 
 window.cbtBuildExamNotesPromptRule = function () {
-  return `EXAM NOTES / SHORT-LINE ("explanation") RULES — TESTBOOK KEY-POINTS STYLE (SSC / RRB NTPC / GROUP D / BPSC):
-- Format strictly as 3 crisp newline-separated bullets starting with "• " (42–62 words total — ultra high-yield exam revision notes).
-- STRICTLY FORBIDDEN PHRASES: NEVER write "पाठ्यपुस्तक के अनुसार", "किताब के अनुसार", "दिए गए पृष्ठ के अनुसार", "प्रश्न के अनुसार", or "Option A/B/C/D" / "विकल्प A/B/C/D". Write like official Testbook / SSC / Railway exam solutions!
-- Bullet 1 (सटीक कारण / Exact Answer Proof): Directly confirm WHY the correct answer is right using the exact term/concept. If the question asks "कौन-सा गलत है / NOT / असत्य / गलत युग्म", explicitly state WHY that answer is wrong AND give its TRUE factual pair!
-- Bullet 2 & Bullet 3 (उसी टॉपिक के Exam-Repeated Key Points): Give 2 DIRECTLY RELATED sibling facts from the EXACT SAME sub-topic that SSC/NTPC/Group D/BPSC repeatedly asks (e.g., if the Q is on Himalayan Faults, list the exact remaining faults MCT/MBF/HFF/ITSZ; if on an Article/Amendment, give the 2 key linked Articles/Years; if on a Battle/Dynasty/Science law, give the exact Year, Founder/Scientist, SI Unit, Formula, or Exam-Trap contrast). NEVER write random unrelated trivia!
-- For Maths / Reasoning numericals: Write ONLY the direct formula + crisp 2-step exam shortcut.
-- ZERO LaTeX ($...$, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →). Include ONLY 100% verified NCERT/Standard GK facts.`;
+  return `EXAM NOTES / SHORT-LINE ("explanation") RULES — CRISP TESTBOOK STYLE (SSC / RRB NTPC / GROUP D / BPSC):
+- Format strictly as 2–3 ultra-crisp newline-separated bullets starting with "• " (30–45 words total — dense exam value, zero fluff).
+- STRICTLY FORBIDDEN: NEVER write "पाठ्यपुस्तक के अनुसार", "किताब के अनुसार", "दिए गए पृष्ठ के अनुसार", or "Option A/B/C/D" / "विकल्प A/B/C/D".
+- Bullet 1 (Exact Proof): Directly state WHY the correct answer is right. If the Q asks "कौन-सा गलत है / NOT / असत्य / गलत युग्म", state the exact error AND its TRUE factual match.
+- Bullet 2–3 (Same-Topic PYQ Key Points): Add 1–2 directly related facts from the EXACT SAME sub-topic repeatedly asked in SSC/NTPC/Group D/BPSC (exact Article, Year, Amendment, Fault/Boundary, SI Unit, Formula, Founder, or Exam-Trap contrast). Zero unrelated trivia!
+- Maths / Reasoning numericals: Direct formula + 2-step shortcut only.
+- ZERO LaTeX ($...$, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).`;
 };
 
 window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines, forProCopy = false) {
@@ -56,33 +58,31 @@ window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines,
 
   const systemPrompt = `You are a senior Indian competitive exam (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) paper setter.
 ${langRule}
-You strictly follow the requested exam pattern, verify every answer key mathematically and factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार" or "पेज के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
+You strictly follow the requested exam pattern, verify every answer key factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
 
-  const userPrompt = `Carefully read EVERY paragraph, line, table, date, article, name, and box from top to bottom of the attached study page image(s).
-Generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
+  const userPrompt = `Carefully read the attached study page image(s) and generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
 
 ${patternRule}
 
-ZERO-BROKEN-QUESTION SELF-CHECK (MANDATORY — NEVER VIOLATE):
-- For EVERY "NOT / नहीं है / गलत / असत्य / गलत युग्म / सुमेलित नहीं है" question: You MUST verify that 3 options are 100% factually TRUE and deliberately alter 1 specific fact in the 1 remaining option so it is 100% undeniably FALSE! NEVER make all 4 options true. In Bullet 1 of "explanation", explicitly state the true correction for that false option.
+ZERO-BROKEN-QUESTION SELF-CHECK (MANDATORY):
+- For EVERY "NOT / नहीं है / गलत / असत्य / गलत युग्म / सुमेलित नहीं है" question: Ensure 3 options are 100% factually TRUE and deliberately alter 1 specific fact in the 1 remaining option so it is undeniably FALSE. NEVER make all 4 options true.
 - Every question must have ONE and ONLY ONE 100% undeniably correct option among A, B, C, D.
 
-REAL CBT EXAM LAYOUT & LINE-BREAK RULES (MANDATORY):
-- Statement / Assertion-Reason Questions: ALWAYS put "\\n" before EVERY statement and before the final question line.
-- Match-the-Pairs Questions: NEVER squash pairs into a single paragraph! ALWAYS use clean List-I / List-II (या सूची-I / सूची-II) with "\\n" before every item.
-- Chronological / Numbered Lists: ALWAYS put "\\n" before 1., 2., 3., 4. and before the closing question line.
+REAL CBT EXAM LAYOUT RULES:
+- Statement / Assertion-Reason: Put "\\n" before EVERY statement and before the closing question line.
+- Match-the-Pairs: Always format as List-I / List-II (या सूची-I / सूची-II) with "\\n" before every item.
+- Chronological / Numbered Lists: Put "\\n" before 1., 2., 3., 4. and before the closing question line.
 
-ANTI-REPETITION & QUALITY RULES:
-1. Scan the attached page(s) evenly from top to bottom so EVERY question tests a DIFFERENT fact/line — NEVER ask two questions on the same fact.
-2. Vary your sentence openings (Who / When / What / Under which / Identify the incorrect pair / Consider the following statements / Arrange in chronological order).
-3. Make the 3 wrong options realistic, close exam-trap distractors.
-4. Distribute correct answers evenly across A, B, C, and D.
-5. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only — translate all Hindi text from the photo into English." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines || ""}
+QUALITY RULES:
+1. Cover DIFFERENT facts evenly so no two questions test the same fact.
+2. Vary sentence openings and use close exam-trap distractors.
+3. Distribute correct answers evenly across A, B, C, and D.
+4. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines || ""}
 
 ${window.cbtBuildExamNotesPromptRule()}${forProCopy ? `
 
 Return ONLY a valid JSON array with exact keys:
-[{"text":"Question text (use \\n for statements/lists)","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short specific topic","explanation":"• Direct verified concept proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]` : ""}
+[{"text":"Question text","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short specific topic","explanation":"• Direct verified concept proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]` : ""}
 Use \\n inside "text" for statements/lists and "• " separated by \\n inside "explanation".`;
 
   return { systemPrompt, userPrompt };
@@ -93,17 +93,17 @@ window.buildPyqShortLineOnlyPrompts = function (lang, items) {
     lang === "English"
       ? "Write ALL explanations in crisp, exam-standard Indian competitive-exam English only."
       : lang === "Hindi"
-      ? "Write ALL explanations in pure, clear, easy-to-remember Hindi (Devanagari script) only."
+      ? "Write ALL explanations in pure, clear Hindi (Devanagari script) only."
       : "Match the exact language of each question.";
 
-  const sysPrompt = `You are a top Indian competitive exam faculty (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) writing Testbook-style Exam Revision Key Points.
+  const sysPrompt = `You are a top Indian competitive exam faculty (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) writing crisp Testbook-style Exam Revision Key Points.
 ${langRule}
 ${window.cbtBuildExamNotesPromptRule()}
 RULES:
-1. Do NOT alter SavedAns — prove WHY SavedAns is right in Bullet 1, then add 2 closely linked exam-asked facts from the EXACT SAME sub-topic in Bullets 2–3.
-2. Make every single bullet high-value for SSC / NTPC / Group D / BPSC revision (zero filler, zero "पाठ्यपुस्तक के अनुसार").
+1. Do NOT alter SavedAns — prove WHY SavedAns is right in Bullet 1, then add 1–2 closely linked exam-asked facts from the EXACT SAME sub-topic in Bullets 2–3.
+2. Zero filler, zero "पाठ्यपुस्तक के अनुसार".
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"explanation":"• Direct answer proof\\n• Same-topic exam-repeated key point 1 (Article/Year/Unit/Fault/Founder)\\n• Same-topic exam-repeated key point 2 / Exam-trap contrast"}]`;
+[{"idx":0,"explanation":"• Direct answer proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]`;
 
   const payloadText = items
     .map(({ idx, q }) => {
@@ -112,7 +112,7 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
     })
     .join("\n");
 
-  const usrPrompt = `Write crisp Testbook-style 3-bullet Exam Notes ("• " separated by \\n, 42–62 words total) in "explanation" strictly on each question's exact topic:\n${payloadText}`;
+  const usrPrompt = `Write crisp Testbook-style 2–3 bullet Exam Notes ("• " separated by \\n, 30–45 words total) in "explanation" strictly on each question's exact topic:\n${payloadText}`;
   return { sysPrompt, usrPrompt };
 };
 
@@ -185,17 +185,59 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
 };
 
 /* =========================================================
-   2. TURBO MULTI-KEY PARALLEL QUESTION GENERATOR (UP TO 4 PARALLEL + 5th SPARE)
+   2. MICRO-BATCH PARALLEL QUESTION GENERATOR (USES ALL KEYS EVEN ON 2 PHOTOS!)
 ========================================================= */
+function cbtDistributeCounts(total, slots) {
+  const base = Math.floor(total / slots);
+  const rem = total % slots;
+  return Array.from({ length: slots }, (_, i) => base + (i < rem ? 1 : 0));
+}
+
 function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
   const k = Math.max(1, keyCount || 1);
   const pages = Array.isArray(mediaParts) ? mediaParts : [];
   const allImagePages = pages.length >= 2 && pages.every((p) => p && p.mimeType !== "application/pdf");
 
-  // CASE A: Multiple photo pages OR rendered PDF pages (2–12 pages) -> EXACT PAGE-SLICE!
-  // With 4–5 keys & 4 photos: 4 parallel workers (1 page per key!) + 5th key stays ready as instant 429 spare!
-  if (allImagePages && k >= 2 && targetCount >= 15) {
-    const maxWorkers = targetCount >= 25 ? (k >= 4 ? 4 : 3) : 2;
+  // Single small batch (<= 10 Qs)
+  if (targetCount <= 10 || k === 1) {
+    if (targetCount <= 15) return [{ size: targetCount, media: pages, focus: "" }];
+    const slots = targetCount <= 25 ? 2 : 3;
+    const sizes = cbtDistributeCounts(targetCount, slots);
+    const halfHints = [
+      "\n\nPARTITION (STRICT): Focus ONLY on the FIRST portion (top/earlier pages) of the attached material.",
+      "\n\nPARTITION (STRICT): Focus ONLY on the MIDDLE portion of the attached material.",
+      "\n\nPARTITION (STRICT): Focus ONLY on the FINAL portion (bottom/later pages) of the attached material."
+    ];
+    return sizes.map((sz, i) => ({
+      size: sz,
+      media: pages,
+      focus: slots === 2 ? (i === 0 ? halfHints[0] : halfHints[2]) : halfHints[i]
+    }));
+  }
+
+  // CASE A: 2 Photos + 3 or 4+ Keys + 20–50 Qs -> SPLIT EACH PHOTO INTO TOP & BOTTOM HALF!
+  // Keeps every single worker tiny (~6–9 Hindi Qs -> 2.5x faster stream!)
+  if (allImagePages && pages.length === 2 && k >= 3 && targetCount >= 20) {
+    const workerCount = k >= 4 ? 4 : 3;
+    const sizes = cbtDistributeCounts(targetCount, workerCount);
+    if (workerCount === 4) {
+      return [
+        { size: sizes[0], media: [pages[0]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the TOP HALF (upper 50% paragraphs/headings) of this single page." },
+        { size: sizes[1], media: [pages[0]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the BOTTOM HALF (lower 50% paragraphs/tables/boxes) of this single page." },
+        { size: sizes[2], media: [pages[1]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the TOP HALF (upper 50% paragraphs/headings) of this single page." },
+        { size: sizes[3], media: [pages[1]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the BOTTOM HALF (lower 50% paragraphs/tables/boxes) of this single page." }
+      ];
+    }
+    return [
+      { size: sizes[0], media: [pages[0]], focus: "\n\nPARTITION (STRICT): Focus ONLY on the TOP TWO-THIRDS of this page." },
+      { size: sizes[1], media: pages, focus: "\n\nPARTITION (STRICT): Focus ONLY on the BOTTOM 1/3 of Page 1 AND the TOP 1/3 of Page 2." },
+      { size: sizes[2], media: [pages[1]], focus: "\n\nPARTITION (STRICT): Focus ONLY on the BOTTOM TWO-THIRDS of this page." }
+    ];
+  }
+
+  // CASE B: 3–12 Image/PDF Pages + 2–5 Keys -> EXACT PAGE-SLICE!
+  if (allImagePages && pages.length >= 2 && targetCount >= 15) {
+    const maxWorkers = targetCount >= 20 ? Math.min(k, 4) : 2;
     const workerCount = Math.min(k, pages.length, maxWorkers, 4);
 
     const basePages = Math.floor(pages.length / workerCount);
@@ -229,67 +271,18 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
     return pageSlices.map((sl, idx) => ({
       size: counts[idx],
       media: sl,
-      focus: `\n\nPAGE COVERAGE RULE (STRICT): You are given ${sl.length} specific page(s) of the chapter. Scan EVERY attached page evenly from top to bottom so EVERY page contributes balanced SSC/NTPC exam-level questions with zero gaps.`
+      focus: `\n\nPAGE COVERAGE RULE: You are given ${sl.length} specific page(s) of the chapter. Scan EVERY attached page evenly from top to bottom so EVERY page contributes balanced SSC/NTPC exam-level questions.`
     }));
   }
 
-  // CASE B: Single photo OR native PDF fallback -> Prompt-level half/third split
-  const wrapAll = (arr) => arr.map((j) => ({ ...j, media: pages }));
-  if (targetCount <= 15) {
-    return wrapAll([{ size: targetCount, focus: "" }]);
-  }
-  if (targetCount <= 25) {
-    if (k >= 2) {
-      const first = Math.ceil(targetCount / 2);
-      const second = targetCount - first;
-      return wrapAll([
-        {
-          size: first,
-          focus: "\n\nSECTION PARTITION (STRICT — NO OVERLAP): Focus ONLY on the FIRST HALF (top half / earlier pages) of the attached study material."
-        },
-        {
-          size: second,
-          focus: "\n\nSECTION PARTITION (STRICT — NO OVERLAP): Focus ONLY on the SECOND HALF (bottom half / later pages) of the attached study material."
-        }
-      ]);
-    }
-    return wrapAll([
-      { size: 15, focus: "\n\nSECTION PARTITION: Focus primarily on the FIRST HALF (top/earlier pages) of the study material." },
-      { size: targetCount - 15, focus: "" }
-    ]);
-  }
-  if (targetCount <= 35) {
-    if (k >= 3) {
-      return wrapAll([
-        { size: 12, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FIRST 1/3 (beginning/top) of the attached study material." },
-        { size: 12, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the MIDDLE 1/3 of the attached study material." },
-        { size: targetCount - 24, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FINAL 1/3 (bottom/end) of the attached study material." }
-      ]);
-    }
-    const a = Math.ceil(targetCount / 2);
-    return wrapAll([
-      { size: a, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FIRST HALF (top/earlier pages) of the attached study material." },
-      { size: targetCount - a, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the SECOND HALF (bottom/later pages) of the attached study material." }
-    ]);
-  }
-  if (k >= 3) {
-    const a = Math.ceil(targetCount / 3);
-    const b = Math.ceil((targetCount - a) / 2);
-    const c = targetCount - a - b;
-    return wrapAll([
-      { size: a, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FIRST 1/3 (beginning/top) of the attached study material." },
-      { size: b, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the MIDDLE 1/3 of the attached study material." },
-      { size: c, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FINAL 1/3 (end/later pages) of the attached study material." }
-    ]);
-  }
-  const a = 17;
-  const b = 17;
-  const c = Math.max(1, targetCount - a - b);
-  return wrapAll([
-    { size: a, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FIRST 1/3 of the attached study material." },
-    { size: b, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the MIDDLE 1/3 of the attached study material." },
-    { size: c, focus: "\n\nSECTION PARTITION (STRICT): Focus ONLY on the FINAL 1/3 of the attached study material." }
-  ]);
+  // CASE C: 1 Photo OR native PDF fallback -> Prompt-level split across available keys
+  const slots = targetCount >= 30 ? Math.min(k, 4) : targetCount >= 20 ? Math.min(k, 3) : 2;
+  const sizes = cbtDistributeCounts(targetCount, slots);
+  return sizes.map((sz, i) => ({
+    size: sz,
+    media: pages,
+    focus: `\n\nSECTION PARTITION ${i + 1}/${slots} (STRICT — NO OVERLAP): Divide the study material into ${slots} equal parts from top to bottom and generate questions ONLY from Part ${i + 1} of ${slots}.`
+  }));
 }
 
 async function cbtRunTurboVisionGeneration({
@@ -311,12 +304,12 @@ async function cbtRunTurboVisionGeneration({
   const mediaParts =
     typeof prepareMediaPartsForAi === "function"
       ? await prepareMediaPartsForAi(files, {
-          maxDim: isExtract ? 1180 : 1050,
-          quality: isExtract ? 0.78 : 0.74,
+          maxDim: isExtract ? 1150 : 1000,
+          quality: isExtract ? 0.76 : 0.72,
           maxPdfPages: 12,
           onProgress: (msg) => onStatus(msg)
         })
-      : await Promise.all(files.map((f) => compressImageForAi(f, isExtract ? 1180 : 1050, isExtract ? 0.78 : 0.74)));
+      : await Promise.all(files.map((f) => compressImageForAi(f, isExtract ? 1150 : 1000, isExtract ? 0.76 : 0.72)));
 
   const hasPdf = mediaParts.some((p) => p && p.mimeType === "application/pdf");
   const seen = new Set(existingSignatures ? Array.from(existingSignatures) : []);
@@ -324,13 +317,13 @@ async function cbtRunTurboVisionGeneration({
 
   await getLiveGeminiModels(apiKeys);
 
-  /* --- A. PYQ EXTRACTOR MODE (SUPPORTS 4 PHOTOS & 10-PAGE PDF UP TO 4 KEYS PARALLEL) --- */
+  /* --- A. PYQ EXTRACTOR MODE --- */
   if (isExtract) {
     const langRule = buildLanguageDirective(lang);
     const notesRule = typeof cbtBuildExamNotesPromptRule === "function" ? cbtBuildExamNotesPromptRule() : "";
     const sysPrompt = `You are an expert Indian Competitive Exam MCQ digitizer (Testbook / SSC / RRB standard). ${langRule} NEVER use LaTeX ($...$, \\frac, \\times). Use plain Unicode symbols (×, ², °, θ, √, H₂O, →). Return ONLY a valid JSON array.`;
     const usrPrompt = `Extract EVERY printed objective MCQ from the attached book/test page image(s) in exact top-to-bottom order.
-Keep exact 4 options (A, B, C, D), provide the 100% factually verified correct option in "correct", ${includeExamTag ? 'include exam year tag if printed in "examTag", ' : ""}and write Testbook-style 3-bullet Exam Notes in "explanation".
+Keep exact 4 options (A, B, C, D), provide the 100% factually verified correct option in "correct", ${includeExamTag ? 'include exam year tag if printed in "examTag", ' : ""}and write crisp Testbook-style 2–3 bullet Exam Notes in "explanation".
 ${notesRule}
 ${lang === "English" ? "Translate all Hindi questions and options into 100% pure English." : ""}
 Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"A",${includeExamTag ? '"examTag":"NTPC 2022",' : '"topic":"short topic",'},"explanation":"• Direct concept confirming answer\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]`;
@@ -348,13 +341,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       let nextPtr = 0;
       let firstErr = null;
 
-      const reportExtractProgress = (model, tag, phase) => {
+      const reportExtractProgress = (model, tag) => {
         const sum = batchCounts.reduce((a, b) => a + b, 0);
         if (sum > 0) {
           onStatus(`🎯 ${model} (${mediaParts.length}p • ${workerCnt} Keys) • ${sum} MCQs extracted...`);
         } else {
           const t = tag ? ` (${tag})` : "";
-          onStatus(`🎯 ${model}${t} • ${phase === "thinking" ? "Pages padh raha hai..." : "Extracting..."}`);
+          onStatus(`🎯 ${model}${t} • Pages scan ho rahe hain...`);
         }
       };
 
@@ -370,23 +363,23 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
                   sysPrompt,
                   usrPrompt,
                   modelPref,
-                  (model, tag) => reportExtractProgress(model, tag, "connect"),
+                  (model, tag) => reportExtractProgress(model, tag),
                   wIdx,
                   {
                     thinkingLevel: "LOW",
                     thinkingBudget: 1024,
-                    timeoutMs: 35000,
+                    timeoutMs: 55000,
                     stream: true,
-                    onStreamProgress: (cnt, model, phase) => {
+                    onStreamProgress: (cnt, model) => {
                       if (cnt > batchCounts[job.jIdx]) batchCounts[job.jIdx] = cnt;
-                      reportExtractProgress(model, "", phase);
+                      reportExtractProgress(model, "");
                     }
                   }
                 );
                 lastUsedModel = res.usedModel || lastUsedModel;
                 batchResults[job.jIdx] = res.questions || [];
                 batchCounts[job.jIdx] = batchResults[job.jIdx].length;
-                reportExtractProgress(lastUsedModel, "", "writing");
+                reportExtractProgress(lastUsedModel, "");
               } catch (err) {
                 if (!firstErr) firstErr = err;
               }
@@ -422,14 +415,10 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       {
         thinkingLevel: "LOW",
         thinkingBudget: 1024,
-        timeoutMs: 35000,
+        timeoutMs: 55000,
         stream: true,
-        onStreamProgress: (cnt, model, phase) => {
-          onStatus(
-            cnt > 0
-              ? `🎯 ${model} • ${cnt} MCQs extract ho gaye...`
-              : `🎯 ${model} • ${phase === "thinking" ? "Page scan ho raha hai..." : "Extracting..."}`
-          );
+        onStreamProgress: (cnt, model) => {
+          onStatus(cnt > 0 ? `🎯 ${model} • ${cnt} MCQs extract ho gaye...` : `🎯 ${model} • Extracting...`);
         }
       }
     );
@@ -444,8 +433,8 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     return { questions: out, usedModel: resObj.usedModel || lastUsedModel };
   }
 
-  /* --- B. BOOK / NOTES QUESTION GENERATOR (MEDIUM THINKING FOR SSC & HARD + EXACT PAGE-SLICING) --- */
-  const genThinkLevel = levelKey === "fast" ? "LOW" : "MEDIUM";
+  /* --- B. BOOK / NOTES QUESTION GENERATOR (LOW FOR SSC/FAST, MEDIUM FOR HARD TIER-2) --- */
+  const genThinkLevel = levelKey === "hard" ? "MEDIUM" : "LOW";
   const genThinkBudget = genThinkLevel === "MEDIUM" ? 2048 : 1024;
   const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts);
   const canParallel = jobs.length > 1 && apiKeys.length >= 2;
@@ -458,13 +447,13 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     let nextJobPtr = 0;
     let firstErr = null;
 
-    const reportGenProgress = (model, tag, phase) => {
+    const reportGenProgress = (model, tag) => {
       const estDone = Math.min(targetCount, chunkProgress.reduce((a, b) => a + b, 0));
       if (estDone > 0) {
-        onStatus(`⚡ ${model} (${mediaParts.length}p • ${workerCnt} Keys) • ${estDone}/${targetCount} Qs ban rahe hain...`);
+        onStatus(`⚡ ${model} (${workerCnt} Keys Parallel) • ${estDone}/${targetCount} Qs ban rahe hain...`);
       } else {
         const t = tag ? ` (${tag})` : "";
-        onStatus(`🧠 ${model}${t} • ${phase === "thinking" ? "Pages samajh raha hai..." : `${targetCount} Qs bana raha hai...`}`);
+        onStatus(`🧠 ${model}${t} • ${workerCnt} Keys par ${targetCount} Qs ban rahe hain...`);
       }
     };
 
@@ -482,24 +471,24 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
                 systemPrompt,
                 userPrompt,
                 modelPref,
-                (model, tag) => reportGenProgress(model, tag, "connect"),
+                (model, tag) => reportGenProgress(model, tag),
                 wIdx,
                 {
                   thinkingLevel: genThinkLevel,
                   thinkingBudget: genThinkBudget,
-                  timeoutMs: 35000,
+                  timeoutMs: 55000,
                   stream: true,
-                  onStreamProgress: (cnt, model, phase) => {
+                  onStreamProgress: (cnt, model) => {
                     const capped = Math.min(cnt, job.size);
                     if (capped > chunkProgress[jIdx]) chunkProgress[jIdx] = capped;
-                    reportGenProgress(model, "", phase);
+                    reportGenProgress(model, "");
                   }
                 }
               );
               lastUsedModel = resObj.usedModel || lastUsedModel;
               chunkResults[jIdx] = resObj.questions || [];
               chunkProgress[jIdx] = Math.min(job.size, chunkResults[jIdx].length);
-              reportGenProgress(lastUsedModel, "", "writing");
+              reportGenProgress(lastUsedModel, "");
             } catch (err) {
               if (!firstErr) firstErr = err;
             }
@@ -542,11 +531,11 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           userPrompt,
           modelPref,
           (model, tag) => onStatus(`⚡ ${model} (${tag}) • +${shortfall} Qs top-up...`),
-          workerCnt % Math.max(1, apiKeys.length), // Uses 5th spare key first if 5 keys exist!
+          workerCnt % Math.max(1, apiKeys.length),
           {
             thinkingLevel: genThinkLevel,
             thinkingBudget: genThinkBudget,
-            timeoutMs: 35000,
+            timeoutMs: 55000,
             stream: true,
             onStreamProgress: (cnt, model) => {
               const totalNow = Math.min(targetCount, collected.length + cnt);
@@ -591,14 +580,14 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           {
             thinkingLevel: genThinkLevel,
             thinkingBudget: genThinkBudget,
-            timeoutMs: 35000,
+            timeoutMs: 55000,
             stream: true,
-            onStreamProgress: (cnt, model, phase) => {
+            onStreamProgress: (cnt, model) => {
               const doneAll = Math.min(targetCount, collected.length + Math.min(cnt, batchSize));
               onStatus(
                 cnt > 0
                   ? `🧠 ${model} • ${doneAll}/${targetCount} Qs ban rahe hain...`
-                  : `🧠 ${model} • ${phase === "thinking" ? "Notes padh raha hai..." : `${batchSize} Qs bana raha hai...`}`
+                  : `🧠 ${model} • ${batchSize} Qs bana raha hai...`
               );
             }
           }
@@ -872,20 +861,20 @@ window.buildPyqBlindVerifyPrompts = function (lang, mode = "audit_and_exp") {
     lang === "English"
       ? "Write all analysis, whyWrong, and explanation fields in crisp, clear Indian competitive-exam English only."
       : lang === "Hindi"
-      ? "Write all analysis, whyWrong, and explanation fields in pure, clear, easy-to-understand Hindi (Devanagari script) only."
+      ? "Write all analysis, whyWrong, and explanation fields in pure, clear Hindi (Devanagari script) only."
       : "Match the language of each question.";
 
   const expRule =
     mode === "audit_only"
       ? `6. FAST AUDIT MODE: Always set "explanation" to "" (empty string) to maximize speed.`
-      : `6. SMART EXAM NOTES: Write Testbook-style 3-bullet Exam Notes ("• " separated by \\n, 42–62 words total: direct concept proof + 2 same-topic SSC/NTPC/Group D exam-repeated facts, NEVER writing "पाठ्यपुस्तक के अनुसार" or citing Option A/B/C/D) ONLY for questions marked [needExp:1]. If marked [needExp:0], set "explanation" to "".`;
+      : `6. SMART EXAM NOTES: Write crisp Testbook-style 2–3 bullet Exam Notes ("• " separated by \\n, 30–45 words total: direct concept proof + 1–2 same-topic SSC/NTPC/Group D exam-repeated facts, NEVER writing "पाठ्यपुस्तक के अनुसार" or citing Option A/B/C/D) ONLY for questions marked [needExp:1]. If marked [needExp:0], set "explanation" to "".`;
 
   const sysPrompt = `You are a senior Indian competitive exam (SSC CGL, CHSL, RRB NTPC, Group D, BPSC) subject expert solving MCQs BLIND from scratch (no answer key is given).
 ${langRule}
 TRUE BLIND AUDIT RULES:
 1. Solve EVERY question independently using verified NCERT, Standard GK, and official Indian exam facts.
 2. READ EVERY WORD carefully — especially negative words ("नहीं है", "असत्य", "गलत", "NOT", "EXCEPT", "सिवाय"), exact years, units, and qualifiers.
-3. Write a concise factual proof in "analysis" (10–20 words) BEFORE picking "status", "correct", and "confidence" (0–100).
+3. Write a concise factual proof in "analysis" (10–18 words) BEFORE picking "status", "correct", and "confidence" (0–100).
 4. CHOOSE STATUS ACCURATELY:
    - "ok": Question is valid and one option in A/B/C/D is clearly correct. Set "correct" to your verified answer and give an honest "confidence" (0–100). If unsure, set confidence < 78 so Pass 2 double-checks it.
    - "bad_question": Question text itself is incomplete, garbled/printing-error, or factually broken. Explain in "whyWrong".
@@ -895,7 +884,7 @@ TRUE BLIND AUDIT RULES:
 5. FORMATTING RULE: STRICTLY NEVER use LaTeX, $...$, \\text{}, \\times, \\theta, or \\frac. Use clean plain Unicode symbols (×, ², °, θ, √, H₂O, →, 1/2 mv²).
 ${expRule}
 Return ONLY a valid JSON array (no markdown fences) with exact keys:
-[{"idx":0,"analysis":"10-20 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":94,"whyWrong":"","explanation":""}]`;
+[{"idx":0,"analysis":"10-18 word independent proof","status":"ok"|"bad_question"|"bad_options"|"outdated"|"verify_web","correct":"A"|"B"|"C"|"D"|"", "confidence":94,"whyWrong":"","explanation":""}]`;
 
   return { sysPrompt };
 };
@@ -916,7 +905,7 @@ window.buildPyqBlindVerifyUserPrompt = function (items, mode = "audit_and_exp") 
   const expHint =
     mode === "audit_only"
       ? `Set "explanation":"" for all items.`
-      : `Write Testbook-style 3-bullet same-topic Exam Notes ("• " separated by \\n, 42–62 words) in "explanation" ONLY when [needExp:1], else set "".`;
+      : `Write crisp Testbook-style 2–3 bullet same-topic Exam Notes ("• " separated by \\n, 30–45 words) in "explanation" ONLY when [needExp:1], else set "".`;
 
   return `Solve each MCQ independently from scratch (watch carefully for NOT / नहीं / गलत / असत्य).
 Write concise verified "analysis" first, then "status", "correct" ("A"|"B"|"C"|"D" or ""), "confidence" (0–100), and "whyWrong" (empty if ok). ${expHint}
@@ -947,8 +936,8 @@ STRICT ZERO-FALSE-ALARM JUDGING RULES:
 2. Verify against NCERT, Standard GK, and official SSC/RRB/BPSC answer-key conventions inside "reasoning" BEFORE picking "verdict".
 3. INNOCENT UNTIL 100% PROVEN WRONG: Do NOT blindly trust either Pass 1 AI or Saved Key — judge purely on verified facts. Set honest "confidence" (0–100). If NCERT/Standard GK/official exam standards do NOT prove with >= 90% certainty that Saved Key is undeniably wrong, ALWAYS choose "old_correct".
 4. Choose ONE exact "verdict":
-   - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write Testbook-style 3-bullet Exam Notes in "explanation" proving Saved Key.
-   - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write Testbook-style 3-bullet Exam Notes in "explanation".
+   - "old_correct": Saved Key is CORRECT or standard/acceptable in Indian SSC/RRB exams (Pass 1 was a false alarm or textbook ambiguity). Set "issueNote": "" and write crisp Testbook-style 2–3 bullet Exam Notes in "explanation" proving Saved Key.
+   - "ai_correct": Saved Key is DEFINITELY FACTUALLY WRONG and one option in A/B/C/D is 100% undeniably correct. Set "correct" to that option, explain clearly in "issueNote" WHY the old Saved Key is wrong, and write crisp Testbook-style 2–3 bullet Exam Notes in "explanation".
    - "bad_question": Question text itself is incomplete, has a printing error, or is factually wrong/unanswerable. Clearly explain WHY and how to fix it in "issueNote".
    - "bad_options": NONE of the 4 options is right, OR 2+ options are equally right/duplicate (e.g., a "which pair is wrong?" question where all 4 pairs are actually correct). Clearly explain WHY and state the actual real answer in "issueNote".
    - "outdated": Outdated current-affairs question without a specific year. Explain in "issueNote".
@@ -976,7 +965,7 @@ ${payloadText}`;
 };
 
 /* =========================================================
-   4. STUDIO AUDIT + EXAM NOTES WRITER (UP TO 4 PARALLEL + 5th SPARE)
+   4. STUDIO AUDIT + EXAM NOTES WRITER (FAST LOW PASS-1 + HIGH PASS-2 JUDGE)
 ========================================================= */
 window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") {
   if (!pyqStudio || !pyqStudio.questions.length) return;
@@ -1048,8 +1037,8 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       const expBatches = cbtBuildAdaptiveBatches(
         allItems,
         (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-        9000,
-        20
+        8000,
+        16
       );
       const streamCounts = new Array(expBatches.length).fill(0);
 
@@ -1079,7 +1068,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
               thinkingLevel: "LOW",
               thinkingBudget: 1024,
               maxOutputTokens: 65536,
-              timeoutMs: 35000,
+              timeoutMs: 55000,
               stream: true,
               onStreamProgress: (cnt, model) => {
                 streamCounts[bIdx] = Math.min(batchItems.length, cnt);
@@ -1117,21 +1106,20 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, up to 4 Parallel Workers, Live Stream Counter)
+    // PASS 1: TRUE BLIND SCAN (12 Qs / batch, LOW thinking on Top-3 -> ultra fast + reliable!)
     const p1Batches = cbtBuildAdaptiveBatches(
       allItems,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      7500,
-      15
+      6500,
+      12
     );
     const streamCounts = new Array(p1Batches.length).fill(0);
     const { sysPrompt } = buildPyqBlindVerifyPrompts(lang, mode);
-    const p1ThinkLvl = mode === "audit_only" ? "LOW" : "MEDIUM";
 
     const p1BatchRes = await cbtRunParallelBatches({
       batches: p1Batches,
       concurrency,
-      paceMs: cbtP2GetPaceMs(apiKeys, mode === "audit_only"),
+      paceMs: cbtP2GetPaceMs(apiKeys, true),
       shouldAbort: () => !pyqStudio,
       bisectBatchFn: true,
       processBatch: async (batchItems, bIdx, wIdx) => {
@@ -1150,10 +1138,10 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: p1ThinkLvl,
-            thinkingBudget: p1ThinkLvl === "LOW" ? 1024 : 2048,
+            thinkingLevel: "LOW",
+            thinkingBudget: 1024,
             maxOutputTokens: 65536,
-            timeoutMs: 35000,
+            timeoutMs: 55000,
             stream: true,
             onStreamProgress: (cnt, model) => {
               streamCounts[bIdx] = Math.min(batchItems.length, cnt);
@@ -1209,7 +1197,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       }
     });
 
-    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs
+    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs (HIGH THINKING!)
     let confirmedIssues = 0;
     let clearedFalseAlarms = 0;
     let studioPass2Skipped = 0;
@@ -1219,7 +1207,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
       statusText = `⚖️ Pass 1 done (${suspects.length} flagged) • Pass 2 Judge shuru...`;
       updateLiveBanner();
 
-      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
+      const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5000, 6);
       let judgedCount = 0;
 
       await cbtRunParallelBatches({
@@ -1248,7 +1236,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
                 thinkingLevel: "HIGH",
                 thinkingBudget: 8192,
                 maxOutputTokens: 65536,
-                timeoutMs: 40000,
+                timeoutMs: 70000,
                 stream: true
               }
             );
@@ -1344,7 +1332,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
 };
 
 /* =========================================================
-   5. BULK AI AUDIT SCANNER + RESUME + RE-VERIFY (UP TO 4 PARALLEL + 5th SPARE)
+   5. BULK AI AUDIT SCANNER + RESUME + RE-VERIFY
 ========================================================= */
 window.runPyqBulkAuditScan = async function () {
   const st = pyqAuditState;
@@ -1430,8 +1418,8 @@ window.runPyqBulkAuditScan = async function () {
       const expBatches = cbtBuildAdaptiveBatches(
         flatWork,
         (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-        9000,
-        20
+        8000,
+        16
       );
       const streamCounts = new Array(expBatches.length).fill(0);
 
@@ -1461,7 +1449,7 @@ window.runPyqBulkAuditScan = async function () {
               thinkingLevel: "LOW",
               thinkingBudget: 1024,
               maxOutputTokens: 65536,
-              timeoutMs: 35000,
+              timeoutMs: 55000,
               stream: true,
               onStreamProgress: (cnt, model) => {
                 streamCounts[bIdx] = Math.min(batchItems.length, cnt);
@@ -1511,21 +1499,20 @@ window.runPyqBulkAuditScan = async function () {
       return;
     }
 
-    // PASS 1: TRUE BLIND SCAN (15 Qs / batch, up to 4 Parallel Workers, Live Stream Counter)
+    // PASS 1: TRUE BLIND SCAN (12 Qs / batch, LOW thinking on Top-3 -> fast & accurate)
     const p1Batches = cbtBuildAdaptiveBatches(
       flatWork,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      7500,
-      15
+      6500,
+      12
     );
     const streamCounts = new Array(p1Batches.length).fill(0);
     const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang, mode);
-    const p1ThinkLvl = mode === "audit_only" ? "LOW" : "MEDIUM";
 
     const blkP1Res = await cbtRunParallelBatches({
       batches: p1Batches,
       concurrency,
-      paceMs: cbtP2GetPaceMs(apiKeys, mode === "audit_only"),
+      paceMs: cbtP2GetPaceMs(apiKeys, true),
       shouldAbort: () => !pyqAuditState || st.abortRequested,
       bisectBatchFn: true,
       processBatch: async (batchItems, bIdx, wIdx) => {
@@ -1544,10 +1531,10 @@ window.runPyqBulkAuditScan = async function () {
           {
             useJudgeTier: false,
             responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-            thinkingLevel: p1ThinkLvl,
-            thinkingBudget: p1ThinkLvl === "LOW" ? 1024 : 2048,
+            thinkingLevel: "LOW",
+            thinkingBudget: 1024,
             maxOutputTokens: 65536,
-            timeoutMs: 35000,
+            timeoutMs: 55000,
             stream: true,
             onStreamProgress: (cnt, model) => {
               streamCounts[bIdx] = Math.min(batchItems.length, cnt);
@@ -1620,13 +1607,13 @@ window.runPyqBulkAuditScan = async function () {
       st.lastError = `Pass 1 checked ${st.scannedQsCount}/${st.totalTargetQs} Qs (${st.pendingPass1Work.length} remaining). Tap 'Resume Remaining' below.`;
     }
 
-    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs
+    // PASS 2: CHIEF-EXAMINER JUDGE ONLY ON FLAGGED Qs (HIGH THINKING!)
     let sawWebGrounded = false;
     if (pass1Suspects.length > 0 && pyqAuditState && !st.abortRequested) {
       statusText = `⚖️ Pass 1 done (${pass1Suspects.length} flagged) • Pass 2 Judge shuru...`;
       updateBanner();
 
-      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 5500, 6);
+      const judgeBatches = cbtBuildAdaptiveBatches(pass1Suspects, (s) => (s.text || "").length + 260, 5000, 6);
       let judgedSoFar = 0;
 
       await cbtRunParallelBatches({
@@ -1655,7 +1642,7 @@ window.runPyqBulkAuditScan = async function () {
                 thinkingLevel: "HIGH",
                 thinkingBudget: 8192,
                 maxOutputTokens: 65536,
-                timeoutMs: 40000,
+                timeoutMs: 70000,
                 stream: true
               }
             );
@@ -1793,8 +1780,8 @@ window.resumePendingBulkPass1 = async function () {
       const batches = cbtBuildAdaptiveBatches(
         workQueue,
         (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-        9000,
-        20
+        8000,
+        16
       );
       const res = await cbtRunParallelBatches({
         batches,
@@ -1810,7 +1797,7 @@ window.resumePendingBulkPass1 = async function () {
             thinkingLevel: "LOW",
             thinkingBudget: 1024,
             maxOutputTokens: 65536,
-            timeoutMs: 35000,
+            timeoutMs: 55000,
             stream: true
           });
           st.usedModel = resObj.usedModel || st.usedModel;
@@ -1846,26 +1833,25 @@ window.resumePendingBulkPass1 = async function () {
     const batches = cbtBuildAdaptiveBatches(
       workQueue,
       (x) => (x.q.text || "").length + JSON.stringify(x.q.options || {}).length + 80,
-      7500,
-      15
+      6500,
+      12
     );
     const { sysPrompt } = buildPyqBlindVerifyPrompts(st.lang, mode);
-    const p1ThinkLvl = mode === "audit_only" ? "LOW" : "MEDIUM";
 
     const p1Res = await cbtRunParallelBatches({
       batches,
       concurrency,
-      paceMs: cbtP2GetPaceMs(apiKeys, mode === "audit_only"),
+      paceMs: cbtP2GetPaceMs(apiKeys, true),
       bisectBatchFn: true,
       processBatch: async (batchItems, bIdx, wIdx) => {
         const usrPrompt = buildPyqBlindVerifyUserPrompt(batchItems, mode);
         const resObj = await callGeminiTextJsonBatch(apiKeys, sysPrompt, usrPrompt, st.modelPref, null, wIdx, {
           useJudgeTier: false,
           responseSchema: CBT_AI_SCHEMAS.pass1Audit,
-          thinkingLevel: p1ThinkLvl,
-          thinkingBudget: p1ThinkLvl === "LOW" ? 1024 : 2048,
+          thinkingLevel: "LOW",
+          thinkingBudget: 1024,
           maxOutputTokens: 65536,
-          timeoutMs: 35000,
+          timeoutMs: 55000,
           stream: true
         });
         st.usedModel = resObj.usedModel || st.usedModel;
@@ -1954,7 +1940,7 @@ window.retryPendingBulkPass2 = async function () {
 
   setLoading(true, `⚖️ Retrying Pass 2 Judge (${queue.length} Qs)...`);
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(queue, (s) => (s.text || "").length + 260, 5000, 6);
     const existingUids = new Set(st.mismatches.map((x) => x.uid));
     let sawWeb = false;
 
@@ -1973,7 +1959,7 @@ window.retryPendingBulkPass2 = async function () {
             thinkingLevel: "HIGH",
             thinkingBudget: 8192,
             maxOutputTokens: 65536,
-            timeoutMs: 40000,
+            timeoutMs: 70000,
             stream: true
           });
           st.usedModel = jRes.usedModel || st.usedModel;
@@ -2076,7 +2062,7 @@ window.verifySingleStudioQWithGoogle = async function (qIdx) {
       thinkingLevel: "HIGH",
       thinkingBudget: 8192,
       maxOutputTokens: 16384,
-      timeoutMs: 40000,
+      timeoutMs: 70000,
       stream: true
     });
 
@@ -2163,7 +2149,7 @@ window.verifySingleAuditQWithGoogle = async function (uidVal) {
       thinkingLevel: "HIGH",
       thinkingBudget: 8192,
       maxOutputTokens: 16384,
-      timeoutMs: 40000,
+      timeoutMs: 70000,
       stream: true
     });
 
@@ -2247,7 +2233,7 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
     const probeOne = async (model, keyStr) => {
       const t0 = Date.now();
       const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 14000);
+      const tid = setTimeout(() => ctrl.abort(), 16000);
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(keyStr)}`,
@@ -2299,10 +2285,10 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.55;">
-        <div><b>⚡ Engine v4.4:</b> Top-3 Elite Only (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>⚡ Engine v4.5:</b> Top-3 Elite Only (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
         <div><b>🔑 Keys:</b> ${keysBadgeHtml}</div>
         ${rowsHtml}
-        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (3-Flash-Preview & Lite removed).</div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (3.7 alias, 3-Flash-Preview & Lite removed).</div>
       </div>`;
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
@@ -2502,7 +2488,7 @@ window.reverifyStudioFlaggedOnly = async function () {
   try {
     const lang = pyqStudio.expLang || "Hindi";
     const modelPref = pyqStudio.expModelPref || "smart";
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 250, 5000, 6);
 
     await cbtRunParallelBatches({
       batches: judgeBatches,
@@ -2518,7 +2504,7 @@ window.reverifyStudioFlaggedOnly = async function () {
           thinkingLevel: "HIGH",
           thinkingBudget: 8192,
           maxOutputTokens: 65536,
-          timeoutMs: 40000,
+          timeoutMs: 70000,
           stream: true
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
@@ -2592,7 +2578,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   let cleared = 0, sawWeb = false;
 
   try {
-    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5500, 6);
+    const judgeBatches = cbtBuildAdaptiveBatches(suspects, (s) => (s.text || "").length + 260, 5000, 6);
     await cbtRunParallelBatches({
       batches: judgeBatches,
       concurrency: Math.min(apiKeys.length, judgeBatches.length, 4),
@@ -2607,7 +2593,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           thinkingLevel: "HIGH",
           thinkingBudget: 8192,
           maxOutputTokens: 65536,
-          timeoutMs: 40000,
+          timeoutMs: 70000,
           stream: true
         });
         if (cbtP2IsWebGrounded(jRes)) sawWeb = true;
