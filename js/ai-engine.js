@@ -1,21 +1,18 @@
-
 /* =========================================================
-   UNIFIED AI ENGINE v4.5 (js/ai-engine.js) — Top-3 Elite Only (Fixed)
+   UNIFIED AI ENGINE v4.9 (js/ai-engine.js) — Per-Key Isolated Top-3 Elite
    - Strictly 3 REAL Non-Deprecated Elite Models ONLY:
      gemini-4-hydrogen (#1) -> gemini-3.8-flash (#2) -> gemini-3.6-flash (#3)
-   - BLOCKED: gemini-3.7-flash (deprecated alias to 3.8!), gemini-3-flash-preview,
-     gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-2.5-flash
-   - FIXED 22s Premature Abort Bug: Safe 55s header timeout + clean JSON streaming
-     (includeThoughts: false -> saves 4G bandwidth & prevents 45s thinking aborts)
-   - Circuit Breaker trips ONLY on real HTTP 503/500/504 (never kills model on 4G timeout)
-   - In-Flight Key Lock: Parallel workers never steal another worker's active key
-   - Auto Client-Side PDF.js Page Splitter (up to 12 pages)
+   - PER-KEY ISOLATION: A 503 / 429 / Timeout on Key 1 NEVER blocks Key 2–5!
+     Each key switches models independently (4-hydrogen -> 3.8-flash -> 3.6-flash),
+     borrowing a spare idle key ONLY if all 3 models fail on its own key.
+   - Safe 55s header timeout + clean JSON streaming (includeThoughts: false)
+   - In-Flight Key Lock + Auto Client-Side PDF.js Page Splitter (up to 12 pages)
    - Scales smoothly up to 5 Free API Keys
 ========================================================= */
 
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
-const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v45";
-const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v45";
+const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v49";
+const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v49";
 
 // Live model discovery cache & health maps
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
@@ -102,7 +99,8 @@ const CBT_AI_SCHEMAS = {
         correct: { type: "STRING", enum: ["A", "B", "C", "D"] },
         topic: { type: "STRING" },
         examTag: { type: "STRING" },
-        explanation: { type: "STRING" }
+        explanation: { type: "STRING" },
+        priority: { type: "INTEGER" }
       },
       required: ["text", "options", "correct", "explanation"]
     }
@@ -213,7 +211,7 @@ async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
     ? [String(apiKeyOrKeys).trim()]
     : [];
 
-  const cacheSig = `free_v45_top3::${keys.join("|")}`;
+  const cacheSig = `free_v49_top3::${keys.join("|")}`;
 
   if (!aiLiveModelsCache.key || opts.force) {
     aiLiveModelsByKey = {};
@@ -556,6 +554,7 @@ async function cbtCallGeminiUnified({
   maxOutputTokens = 65536,
   timeoutMs = 55000,
   keyStartOffset = -1,
+  isolateKey = true,
   stream = true,
   onStreamProgress = null,
   onModelSwitch = null
@@ -568,13 +567,14 @@ async function cbtCallGeminiUnified({
   const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
   const mainOrdered = primaryPool.slice();
 
-  const startOff =
-    typeof keyStartOffset === "number" && keyStartOffset >= 0
-      ? keyStartOffset % Math.max(1, apiKeys.length)
-      : aiGlobalKeyCursor++ % Math.max(1, apiKeys.length);
+  const hasExplicitKey = typeof keyStartOffset === "number" && keyStartOffset >= 0;
+  const startOff = hasExplicitKey
+    ? keyStartOffset % Math.max(1, apiKeys.length)
+    : aiGlobalKeyCursor++ % Math.max(1, apiKeys.length);
   const baseKeyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
 
-  const isModelTripped = (model) => Boolean(aiModelCooldown[model] && aiModelCooldown[model] > Date.now());
+  // Global cooldown is ONLY tripped on 404 (model doesn't exist), NEVER on 503/429/Timeout
+  const isModelMissingGlobal = (model) => Boolean(aiModelCooldown[model] && aiModelCooldown[model] > Date.now());
 
   const isPairHealthy = (model, kIdx) => {
     const pk = `${model}::${kIdx}`;
@@ -782,204 +782,221 @@ async function cbtCallGeminiUnified({
       if (!uri || seenUris.has(uri)) return;
       seenUris.add(uri);
       groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
-    });
-    const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
-    const parts = (cand && cand.content && cand.content.parts) || [];
-    const nonThoughtText = parts.filter((p) => !p.thought).map((p) => p.text || "").join("\n").trim();
-    const rawOut = nonThoughtText || parts.map((p) => p.text || "").join("\n").trim();
-    return { rawOut, finReason, groundingSources, webSearchQueries };
-  };
+  const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false, maxKeysToTry = 0) => {
+    if (!Array.isArray(modelList) || !modelList.length) return null;
 
-  const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false) => {
-    for (let mIdx = 0; mIdx < modelList.length; mIdx++) {
-      const model = modelList[mIdx];
+    // Per-Key Isolated Mode:
+    // Own Key tries ALL models first (4-Hydrogen -> 3.8 -> 3.6) so a 503/429 on Key 1
+    // NEVER blocks Key 2–5! Only if all 3 fail on Own Key, dynamically pick a currently-IDLE spare key.
+    const ownKey = baseKeyOrder[0];
+    const remainingOtherKeys = baseKeyOrder.slice(1);
+    const keyLimit = maxKeysToTry > 0 ? Math.min(maxKeysToTry, baseKeyOrder.length) : baseKeyOrder.length;
+    const isKeyBusyNow = (kIdx) => modelList.some((m) => (aiInFlightPairs[`${m}::${kIdx}`] || 0) > 0);
 
-      if (!skipCooldownCheck && isModelTripped(model)) {
+    let keysTriedCount = 0;
+    let currentKey = ownKey;
+    let modelPtr = 0;
+    const flatPairs = !isolateKey
+      ? modelList.flatMap((model) => baseKeyOrder.slice(0, keyLimit).map((kIdx) => ({ model, kIdx })))
+      : null;
+    let flatPtr = 0;
+
+    while (true) {
+      let model, kIdx;
+      if (isolateKey) {
+        if (modelPtr >= modelList.length) {
+          keysTriedCount++;
+          if (keysTriedCount >= keyLimit || !remainingOtherKeys.length) break;
+          // Pick a truly IDLE spare key right now (never collides with active K2/K3 workers)
+          const idleIdx = remainingOtherKeys.findIndex((k) => !isKeyBusyNow(k));
+          const pickIdx = idleIdx !== -1 ? idleIdx : 0;
+          currentKey = remainingOtherKeys.splice(pickIdx, 1)[0];
+          modelPtr = 0;
+        }
+        model = modelList[modelPtr++];
+        kIdx = currentKey;
+      } else {
+        if (flatPtr >= flatPairs.length) break;
+        ({ model, kIdx } = flatPairs[flatPtr++]);
+      }
+
+      const pk = `${model}::${kIdx}`;
+
+      if (!skipCooldownCheck && isModelMissingGlobal(model)) {
+        skippedByCooldown++;
+        continue;
+      }
+      if (aiModelKeyDailyDead[pk]) continue;
+      if (!skipCooldownCheck && !isPairHealthy(model, kIdx)) {
         skippedByCooldown++;
         continue;
       }
 
-      // Prefer keys NOT currently in-flight on this exact model (stops parallel 429 collisions!)
-      const idleKeys = baseKeyOrder.filter((kIdx) => !(aiInFlightPairs[`${model}::${kIdx}`] > 0));
-      const busyKeys = baseKeyOrder.filter((kIdx) => aiInFlightPairs[`${model}::${kIdx}`] > 0);
-      // On first pass, only try idle keys (plus at most own pinned key) before moving to next model
-      const orderedKeysForModel = idleKeys.length ? idleKeys : busyKeys.slice(0, 1);
+      const apiKey = apiKeys[kIdx];
+      const wantSearch = Boolean(allowSearchInPass && !aiNoSearchModels[pk]);
+      const initialSchema = Boolean(responseSchema && !aiNoSchemaModels[model] && !wantSearch);
 
-      for (let pos = 0; pos < orderedKeysForModel.length; pos++) {
-        const kIdx = orderedKeysForModel[pos];
-        const pk = `${model}::${kIdx}`;
-        if (aiModelKeyDailyDead[pk]) continue;
-        if (!skipCooldownCheck && !isPairHealthy(model, kIdx)) {
-          skippedByCooldown++;
+      if (typeof onModelSwitch === "function") {
+        const keyNote = apiKeys.length > 1 ? ` K${kIdx + 1}` : "";
+        const searchNote = wantSearch ? " 🌐" : "";
+        const failNote = attemptLogs.length ? ` • ${attemptLogs[attemptLogs.length - 1].replace(/^gemini-/, "")}` : "";
+        onModelSwitch(model, `${passTag}${searchNote}${keyNote}${failNote}`);
+      }
+
+      aiInFlightPairs[pk] = (aiInFlightPairs[pk] || 0) + 1;
+      try {
+        let activeSearch = wantSearch;
+        let activeSchema = initialSchema;
+        let res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, true);
+
+        if (!res.ok && res.status === 400) {
+          const chkErr = await res.clone().json().catch(() => ({}));
+          const chkMsg = (chkErr.error && chkErr.error.message) || "";
+
+          if (/includeThoughts|include_thoughts/i.test(chkMsg) && !aiNoIncludeThoughts[model]) {
+            aiNoIncludeThoughts[model] = true;
+            res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
+          }
+          if (!res.ok && res.status === 400) {
+            const e2 = await res.clone().json().catch(() => ({}));
+            const m2 = (e2.error && e2.error.message) || "";
+            if (/think|budget|level/i.test(m2) && !aiNoThinkCfgModels[model]) {
+              if (!aiThinkLevelModels[model] && !/^gemini-2\.5/i.test(model)) {
+                aiThinkLevelModels[model] = true;
+                res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
+              }
+              if (!res.ok && res.status === 400) {
+                aiNoThinkCfgModels[model] = true;
+                res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
+              }
+            }
+          }
+          if (!res.ok && res.status === 400 && activeSearch) {
+            aiNoSearchModels[pk] = true;
+            activeSearch = false;
+            if (model !== "gemini-2.5-flash-lite") {
+              activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
+              res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
+            }
+          }
+          if (!res.ok && res.status === 400 && activeSchema) {
+            aiNoSchemaModels[model] = true;
+            activeSchema = false;
+            res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false, activeSearch, false);
+          }
+          if (!res.ok && res.status === 400 && !/api[\s_-]?key/i.test(chkMsg)) {
+            res = await sendRequest(model, apiKey, false, false, false, false);
+          }
+        }
+
+        if (!res.ok && activeSearch && (res.status === 429 || res.status === 403)) {
+          aiNoSearchModels[pk] = true;
+          activeSearch = false;
+          if (model === "gemini-2.5-flash-lite") {
+            attemptLogs.push(`${model} K${kIdx + 1}: Search N/A`);
+            continue;
+          }
+          activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
+          res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
+        }
+
+        if (res.ok) {
+          const { rawOut, finReason, groundingSources, webSearchQueries } = await readGeminiSuccessResponse(res, model);
+          if (finReason === "MAX_TOKENS") sawMaxTokens = true;
+          const searchGrounded = Boolean(groundingSources.length > 0 || webSearchQueries.length > 0);
+          const items = cbtUnwrapJsonArray(rawOut);
+
+          if (items.length > 0 || rawOut === "[]") {
+            if (!useJudgeTier) aiLastGoodMainModel = model;
+            delete aiModelKeyCooldown[pk];
+            return {
+              items,
+              rawOut,
+              usedModel: model,
+              usedKeyIdx: kIdx,
+              finishReason: finReason,
+              groundingSources: groundingSources.slice(0, 6),
+              webSearchQueries,
+              searchGrounded,
+              searchFallbackOffline: Boolean(useGoogleSearch && !searchGrounded)
+            };
+          }
+
+          attemptLogs.push(`${model} K${kIdx + 1}: Empty`);
+          aiModelKeyCooldown[pk] = Date.now() + 15000;
           continue;
         }
 
-        const apiKey = apiKeys[kIdx];
-        const wantSearch = Boolean(allowSearchInPass && !aiNoSearchModels[pk]);
-        const initialSchema = Boolean(responseSchema && !aiNoSchemaModels[model] && !wantSearch);
+        const errData = await res.json().catch(() => ({}));
+        const rawMsg = (errData.error && errData.error.message) || "";
 
-        if (typeof onModelSwitch === "function") {
-          const keyNote = apiKeys.length > 1 ? ` K${kIdx + 1}` : "";
-          const searchNote = wantSearch ? " 🌐" : "";
-          const failNote = attemptLogs.length ? ` • ${attemptLogs[attemptLogs.length - 1].replace(/^gemini-/, "")}` : "";
-          onModelSwitch(model, `${passTag}${searchNote}${keyNote}${failNote}`);
+        if (res.status === 400 && /api[\s_-]?key/i.test(rawMsg)) {
+          aiModelKeyDailyDead[pk] = true;
+          attemptLogs.push(`K${kIdx + 1}: Invalid Key`);
+          continue;
         }
 
-        aiInFlightPairs[pk] = (aiInFlightPairs[pk] || 0) + 1;
-        try {
-          let activeSearch = wantSearch;
-          let activeSchema = initialSchema;
-          let res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, true);
+        if (res.status === 403) {
+          aiModelKeyDailyDead[pk] = true;
+          const label = /free tier|billing|paid|restricted|permission/i.test(rawMsg)
+            ? "Restricted"
+            : "403";
+          attemptLogs.push(`${model} K${kIdx + 1}: ${label}`);
+          continue;
+        }
 
-          if (!res.ok && res.status === 400) {
-            const chkErr = await res.clone().json().catch(() => ({}));
-            const chkMsg = (chkErr.error && chkErr.error.message) || "";
-
-            if (/includeThoughts|include_thoughts/i.test(chkMsg) && !aiNoIncludeThoughts[model]) {
-              aiNoIncludeThoughts[model] = true;
-              res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
-            }
-            if (!res.ok && res.status === 400) {
-              const e2 = await res.clone().json().catch(() => ({}));
-              const m2 = (e2.error && e2.error.message) || "";
-              if (/think|budget|level/i.test(m2) && !aiNoThinkCfgModels[model]) {
-                if (!aiThinkLevelModels[model] && !/^gemini-2\.5/i.test(model)) {
-                  aiThinkLevelModels[model] = true;
-                  res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
-                }
-                if (!res.ok && res.status === 400) {
-                  aiNoThinkCfgModels[model] = true;
-                  res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
-                }
-              }
-            }
-            if (!res.ok && res.status === 400 && activeSearch) {
-              aiNoSearchModels[pk] = true;
-              activeSearch = false;
-              if (model !== "gemini-2.5-flash-lite") {
-                activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
-                res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
-              }
-            }
-            if (!res.ok && res.status === 400 && activeSchema) {
-              aiNoSchemaModels[model] = true;
-              activeSchema = false;
-              res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false, activeSearch, false);
-            }
-            if (!res.ok && res.status === 400 && !/api[\s_-]?key/i.test(chkMsg)) {
-              res = await sendRequest(model, apiKey, false, false, false, false);
-            }
-          }
-
-          if (!res.ok && activeSearch && (res.status === 429 || res.status === 403)) {
-            aiNoSearchModels[pk] = true;
-            activeSearch = false;
-            if (model === "gemini-2.5-flash-lite") {
-              attemptLogs.push(`${model}: Search N/A`);
-              continue;
-            }
-            activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
-            res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
-          }
-
-          if (res.ok) {
-            const { rawOut, finReason, groundingSources, webSearchQueries } = await readGeminiSuccessResponse(res, model);
-            if (finReason === "MAX_TOKENS") sawMaxTokens = true;
-            const searchGrounded = Boolean(groundingSources.length > 0 || webSearchQueries.length > 0);
-            const items = cbtUnwrapJsonArray(rawOut);
-
-            if (items.length > 0 || rawOut === "[]") {
-              if (!useJudgeTier) aiLastGoodMainModel = model;
-              delete aiModelKeyCooldown[pk];
-              delete aiModelCooldown[model];
-              cbtSaveModelCircuitBreaker();
-              return {
-                items,
-                rawOut,
-                usedModel: model,
-                finishReason: finReason,
-                groundingSources: groundingSources.slice(0, 6),
-                webSearchQueries,
-                searchGrounded,
-                searchFallbackOffline: Boolean(useGoogleSearch && !searchGrounded)
-              };
-            }
-
-            attemptLogs.push(`${model}: Empty`);
-            aiModelKeyCooldown[pk] = Date.now() + 12000;
-            continue;
-          }
-
-          const errData = await res.json().catch(() => ({}));
-          const rawMsg = (errData.error && errData.error.message) || "";
-
-          if (res.status === 400 && /api[\s_-]?key/i.test(rawMsg)) {
+        if (res.status === 429) {
+          saw429 = true;
+          const isDaily = /perday|daily|requestsperday|limit:\s*0/i.test(rawMsg);
+          if (isDaily) {
             aiModelKeyDailyDead[pk] = true;
-            attemptLogs.push(`K${kIdx + 1}: Invalid Key`);
-            continue;
-          }
-
-          if (res.status === 403) {
-            aiModelKeyDailyDead[pk] = true;
-            const label = /free tier|billing|paid|restricted|permission/i.test(rawMsg)
-              ? "Restricted"
-              : "403";
-            attemptLogs.push(`${model} K${kIdx + 1}: ${label}`);
-            continue;
-          }
-
-          if (res.status === 429) {
-            saw429 = true;
-            const isDaily = /perday|daily|requestsperday|limit:\s*0/i.test(rawMsg);
-            if (isDaily) {
-              aiModelKeyDailyDead[pk] = true;
-              attemptLogs.push(`${model} K${kIdx + 1}: 429 Daily`);
-            } else {
-              sawMinute429 = true;
-              const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
-              const parsedWait = mWait ? Math.ceil(parseFloat(mWait[1])) : 15;
-              const coolSec = Math.min(30, Math.max(8, parsedWait));
-              aiModelKeyCooldown[pk] = Date.now() + coolSec * 1000;
-              attemptLogs.push(`${model} K${kIdx + 1}: 429 RPM`);
-              if (parsedWait > 0 && (suggestedWaitSec === 0 || parsedWait < suggestedWaitSec)) {
-                suggestedWaitSec = parsedWait;
-              }
-            }
-            continue;
-          }
-
-          if (res.status === 503 || res.status === 500 || res.status === 504) {
-            saw503 = true;
-            attemptLogs.push(`${model}: 503 Busy`);
-            cbtTripModelCircuitBreaker(model, 90000);
-            break;
-          }
-
-          if (res.status === 404) {
-            attemptLogs.push(`${model}: 404`);
-            cbtTripModelCircuitBreaker(model, 300000);
-            break;
-          }
-
-          const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 50)})` : "";
-          attemptLogs.push(`${model}: HTTP ${res.status}${errDetail}`);
-          aiModelKeyCooldown[pk] = Date.now() + 15000;
-          break;
-        } catch (err) {
-          if (err && err.name === "AbortError") {
-            sawTimeout = true;
-            attemptLogs.push(`${model}: Timeout`);
-            // Do NOT trip 2-min global circuit breaker on a single timeout; just cool down this key briefly and try next model
-            aiModelKeyCooldown[pk] = Date.now() + 20000;
-            break;
+            attemptLogs.push(`${model} K${kIdx + 1}: 429 Daily`);
           } else {
-            attemptLogs.push(`${model}: ${(err && err.message) || "NetErr"}`);
-            if (pos + 1 < orderedKeysForModel.length) continue;
-            break;
+            sawMinute429 = true;
+            const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
+            const parsedWait = mWait ? Math.ceil(parseFloat(mWait[1])) : 15;
+            const coolSec = Math.min(30, Math.max(8, parsedWait));
+            aiModelKeyCooldown[pk] = Date.now() + coolSec * 1000;
+            attemptLogs.push(`${model} K${kIdx + 1}: 429 RPM`);
+            if (parsedWait > 0 && (suggestedWaitSec === 0 || parsedWait < suggestedWaitSec)) {
+              suggestedWaitSec = parsedWait;
+            }
           }
-        } finally {
-          aiInFlightPairs[pk] = Math.max(0, (aiInFlightPairs[pk] || 1) - 1);
+          continue;
         }
+
+        // STRICT PER-KEY ISOLATION: 503/500/504 ONLY cools down THIS (model::kIdx) pair!
+        // Other keys are 100% unaffected and keep trying their preferred model.
+        if (res.status === 503 || res.status === 500 || res.status === 504) {
+          saw503 = true;
+          attemptLogs.push(`${model} K${kIdx + 1}: 503 Busy`);
+          aiModelKeyCooldown[pk] = Date.now() + 45000;
+          continue;
+        }
+
+        if (res.status === 404) {
+          attemptLogs.push(`${model}: 404`);
+          cbtTripModelCircuitBreaker(model, 300000);
+          continue;
+        }
+
+        const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 50)})` : "";
+        attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
+        aiModelKeyCooldown[pk] = Date.now() + 15000;
+        continue;
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          sawTimeout = true;
+          attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
+          aiModelKeyCooldown[pk] = Date.now() + 25000;
+          continue;
+        } else {
+          attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
+          aiModelKeyCooldown[pk] = Date.now() + 15000;
+          continue;
+        }
+      } finally {
+        aiInFlightPairs[pk] = Math.max(0, (aiInFlightPairs[pk] || 1) - 1);
       }
     }
     return null;
@@ -1004,7 +1021,7 @@ async function cbtCallGeminiUnified({
   if (sawMinute429 || saw503 || skippedByCooldown > 0) {
     const waitSec = sawMinute429 ? Math.min(12, Math.max(4, (suggestedWaitSec || 5) + 1)) : 4;
     await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Limit cool-down" : "⏳ Quick retry", mainOrdered[0]);
-    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false);
+    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false, 2);
     if (result) return result;
   }
 
@@ -1326,6 +1343,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     maxOutputTokens: 65536,
     timeoutMs: (opts && opts.timeoutMs) || 55000,
     keyStartOffset,
+    isolateKey: opts && opts.isolateKey === false ? false : true,
     stream: opts && opts.stream === false ? false : true,
     onStreamProgress: (opts && opts.onStreamProgress) || null,
     onModelSwitch
@@ -1347,6 +1365,8 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
       const explanation = String(item.explanation || item.trick || item.exp || "").trim();
       const topic = String(item.topic || "").trim();
       const examTag = String(item.examTag || "").trim();
+      const rawPri = parseInt(item.priority, 10);
+      const examPriority = !isNaN(rawPri) && rawPri >= 1 && rawPri <= 10 ? rawPri : 0;
 
       if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
       return {
@@ -1357,12 +1377,13 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
         ...(topic ? { topic } : {}),
         ...(examTag ? { examTag } : {}),
         ...(explanation ? { explanation } : {}),
+        ...(examPriority ? { _examPriority: examPriority } : {}),
         _checked: true
       };
     })
     .filter(Boolean);
 
-  return { questions, usedModel: res.usedModel };
+  return { questions, usedModel: res.usedModel, usedKeyIdx: res.usedKeyIdx };
 }
 
 async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
@@ -1382,6 +1403,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     maxOutputTokens: opts.maxOutputTokens || 65536,
     timeoutMs: opts.timeoutMs || 55000,
     keyStartOffset,
+    isolateKey: opts && opts.isolateKey === false ? false : true,
     stream: opts.stream === false ? false : true,
     onStreamProgress: opts.onStreamProgress || null,
     onModelSwitch
@@ -1389,6 +1411,7 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
   return {
     items: res.items,
     usedModel: res.usedModel,
+    usedKeyIdx: res.usedKeyIdx,
     finishReason: res.finishReason,
     groundingSources: res.groundingSources || [],
     webSearchQueries: res.webSearchQueries || [],
