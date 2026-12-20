@@ -1,20 +1,19 @@
 
 /* =========================================================
-   PHASE 2 AI TURBO + BULLETPROOF DIAGRAM ENGINE v4.6.1 (js/phase2-patch.js)
+   PHASE 2 AI TURBO + REAL TCS RRB/SSC EXAM ENGINE v4.8 (js/phase2-patch.js)
    Loaded right after js/core-patch.js — zero edits to other files!
    - Strictly Top-3 Real Models: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
-   - Smart Micro-Batch Parallelism (up to 5 Free API Keys)
+   - NEW v4.8: Authentic TCS RRB NTPC / Group D / SSC CGL / CHSL Paper Setter
+     (Subject-wise High-Yield Radar, Equal-Length Surgical Trap Distractors,
+      Science Formula/Conversion Micro-Numericals, Zero Intro/Fluff Filter)
+   - Mode-Aware Exam-Lane Parallelism (1–4 pages) + Fuzzy Near-Duplicate Guard
    - Crisp Testbook-Style Exam Notes (30–45 words, same-topic PYQ facts)
    - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard
-   - Bulletproof ₹0 Free Diagram / Figure Image Support (`q.img`):
-     * Never crops (object-fit: contain + white canvas bg for Dark Mode)
-     * Zero swipe flash (instant decode, no lazy delay in exams)
-     * Android Back button + ESC + Swipe-Isolated Lightbox + 2× Zoom Toggle
-     * 1-Tap Quick Diagram Queue + Sharp 820px WebP/JPEG Compression
+   - Bulletproof ₹0 Free Diagram / Figure Image Support (`q.img`)
 ========================================================= */
 
 /* =========================================================
-   0. CORE HELPERS + CRISP TESTBOOK-STYLE EXAM NOTES
+   0. CORE HELPERS + ANTI-FLUFF EXAM FILTER + TESTBOOK NOTES
 ========================================================= */
 function cbtP2IsWebGrounded(resObj) {
   if (!resObj) return false;
@@ -43,6 +42,43 @@ function cbtP2NormalizeQSignature(str = "") {
     .slice(0, 110);
 }
 
+function cbtP2TokenizeForDupCheck(str = "") {
+  const stop = new Set([
+    "what", "which", "following", "correct", "incorrect", "about", "among", "true", "false", "that", "this", "from", "with", "into",
+    "निम्नलिखित", "निम्न", "कौन", "क्या", "सही", "गलत", "असत्य", "सत्य", "किस", "कहा", "जाता", "होता", "होती", "है", "हैं", "के", "की", "का", "को", "में", "से", "पर", "और", "तथा", "एक", "नहीं", "युग्म", "कथन", "कथनों", "विचार", "कीजिए"
+  ]);
+  return new Set(
+    String(str || "")
+      .toLowerCase()
+      .replace(/[^\w\u0900-\u097F]+/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !stop.has(w))
+  );
+}
+
+function cbtP2IsNearDuplicateQ(q, seenExactSet, seenTokenList) {
+  const sig = cbtP2NormalizeQSignature(q && q.text);
+  if (!sig) return true;
+  if (seenExactSet.has(sig)) return true;
+
+  const ansText = q && q.options && q.correct ? String(q.options[q.correct] || "") : "";
+  const curTokens = cbtP2TokenizeForDupCheck(`${q.text || ""} ${ansText}`);
+  if (curTokens.size >= 3 && Array.isArray(seenTokenList)) {
+    for (let i = 0; i < seenTokenList.length; i++) {
+      const prev = seenTokenList[i];
+      if (!prev || prev.size < 3) continue;
+      let inter = 0;
+      curTokens.forEach((t) => { if (prev.has(t)) inter++; });
+      const union = curTokens.size + prev.size - inter;
+      if (union > 0 && inter / union >= 0.62) return true;
+    }
+  }
+
+  seenExactSet.add(sig);
+  if (Array.isArray(seenTokenList) && curTokens.size >= 3) seenTokenList.push(curTokens);
+  return false;
+}
+
 function cbtSafeImgSrc(src) {
   const s = String(src == null ? "" : src).trim();
   if (!s || s.length > 350000) return "";
@@ -57,25 +93,62 @@ window.cbtBuildExamNotesPromptRule = function () {
 - Format strictly as 2–3 ultra-crisp newline-separated bullets starting with "• " (30–45 words total — dense exam value, zero fluff).
 - STRICTLY FORBIDDEN: NEVER write "पाठ्यपुस्तक के अनुसार", "किताब के अनुसार", "दिए गए पृष्ठ के अनुसार", or "Option A/B/C/D" / "विकल्प A/B/C/D".
 - Bullet 1 (Exact Proof): Directly state WHY the correct answer is right. If the Q asks "कौन-सा गलत है / NOT / असत्य / गलत युग्म", state the exact error AND its TRUE factual match.
-- Bullet 2–3 (Same-Topic PYQ Key Points): Add 1–2 directly related facts from the EXACT SAME sub-topic repeatedly asked in SSC/NTPC/Group D/BPSC (exact Article, Year, Amendment, Fault/Boundary, SI Unit, Formula, Founder, or Exam-Trap contrast). Zero unrelated trivia!
+- Bullet 2–3 (Same-Topic PYQ Key Points): Add 1–2 directly related facts from the EXACT SAME sub-topic repeatedly asked in SSC/NTPC/Group D/BPSC (exact Article, Year, Amendment, SI Unit, Dimensional Formula, Power of 10, Founder, or Exam-Trap contrast). Zero unrelated trivia!
 - Maths / Reasoning numericals: Direct formula + 2-step shortcut only.
 - ZERO LaTeX ($...$, \\frac, \\times). Use clean plain Unicode symbols only (×, ², °, θ, √, H₂O, →).`;
 };
 
+window.buildPatternBlueprint = function (levelKey) {
+  if (levelKey === "hard") {
+    return `EXAM PATTERN — HARD TIER-2 / NTPC CBT-2 / BPSC LEVEL:
+- ZERO easy/obvious questions. Every question must test deep accuracy under exam pressure:
+  1) ~40% Multi-Statement Conceptual Questions (2–3 crisp statements separated by \\n asking Only 1 / Only 2 / Both / Neither).
+  2) ~25% Match-the-Pairs (List-I / List-II with 4 high-yield pairs) OR Incorrect-Pair Trap.
+  3) ~20% Assertion (A) & Reason (R) OR Tricky Exception ("Which of the following is NOT true...").
+  4) ~15% Chronological / Ascending-Descending Order (e.g., powers of 10, historical events, constitutional amendments) or formula-application numericals.`;
+  }
+
+  if (levelKey === "fast") {
+    return `EXAM PATTERN — FAST PYQ ONE-LINER REVISION (RRB GROUP D / SSC MTS / CHSL):
+- 100% crisp, high-speed, 1–2 line direct exam questions (NO lengthy multi-statement blocks).
+- Target maximum high-yield facts across tables, boxes, SI units, dimensions, powers of 10, dates, articles, awards, and founders.
+- Keep all 4 options short, crisp, and close exam traps.`;
+  }
+
+  return `EXAM PATTERN — REAL TCS RRB NTPC / GROUP D / SSC CGL / CHSL PAPER MIX:
+- Mirror the EXACT feel and difficulty of an official TCS-conducted RRB NTPC / Group D / SSC CGL Tier-1 paper:
+  1) ~50% Crisp TCS-Style Direct & Conceptual Application MCQs (exact SI/derived units, dimensional formulas, powers of 10, articles, amendments, dates, founders, cause-effect, and 1–2 quick formula/unit-conversion micro-numericals whenever formulas or unit tables appear on the page).
+  2) ~25% High-Trap Elimination / Negative / Odd-One-Out MCQs ("निम्नलिखित में से कौन-सा सही सुमेलित नहीं है?", "कौन-सी एक अदिश राशि नहीं है?", "निम्न में से कौन असत्य है?").
+  3) ~15% Match-the-Pairs (सूची-I / सूची-II) covering 4 high-yield items from tables/lists.
+  4) ~10% Concise 2-Statement Conceptual Checks (ONLY on real exam rules/exceptions — NEVER on trivial intro text).`;
+};
+
 window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines, forProCopy = false) {
   const langRule = buildLanguageDirective(lang);
-  const patternRule = buildPatternBlueprint(levelKey);
+  const patternRule = window.buildPatternBlueprint(levelKey);
 
-  const systemPrompt = `You are a senior Indian competitive exam (Testbook / SSC CGL, CHSL, RRB NTPC, Group D, BPSC) paper setter.
+  const systemPrompt = `You are a chief TCS / SSC / RRB NTPC / Group D / BPSC competitive exam paper setter (Testbook & Official PYQ standard).
 ${langRule}
-You strictly follow the requested exam pattern, verify every answer key factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
+You ruthlessly ignore textbook introductions and low-value filler, selecting ONLY high-value exam facts that actually appear in RRB NTPC, Group D, SSC CGL, CHSL, and BPSC papers. You craft surgical, equal-length trap distractors so guessing fails, verify every answer factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
 
-  const userPrompt = `Carefully read the attached study page image(s) and generate EXACTLY ${batchSize} distinct, high-value MCQs strictly grounded in the facts on these page(s).
+  const userPrompt = `Carefully analyze ALL attached study page image(s) as an official RRB NTPC / Group D / SSC paper setter and create EXACTLY ${batchSize} genuine, high-value exam MCQs strictly grounded in the most exam-important facts on these page(s).
 
 ${patternRule}
 
+STRICT RRB / SSC EXAM-WORTHINESS & ANTI-FLUFF FILTER (MANDATORY):
+1. ZERO TEXTBOOK INTRO / FILLER: Completely SKIP chapter introductions, basic subject definitions, and generic classifications (NEVER ask "विज्ञान क्या है?", "विज्ञान के कितने भाग हैं?", "भौतिकी/रसायन/गणित/लॉजिक किस विज्ञान के अंतर्गत आता है?", "अध्ययन की सुविधा के लिए इसे किन भागों में बाँटा गया है?", or childish/obvious school-level lines that NEVER appear in RRB/SSC exams).
+2. HIGH-YIELD RADAR (PRIORITIZE THESE FIRST):
+   - Physics / Chemistry / Biology: Tables, SI & Derived Units, Dimensional Formulas ([MLT⁻¹], [ML²T⁻²], [ML²T⁻³], [ML⁻¹T⁻²]), Powers of 10 (10⁻¹⁸ to 10¹⁸, Fermi/Femto, Pico, Nano, Micro, Tera, Exa), Unit Systems (MKS/CGS/FPS), Scalar vs Vector exam traps (Electric Current, Pressure, Work, Energy vs Displacement, Momentum, Force, Impulse), Laws, Formulas, Chemical names/formulas, Diseases, Vitamins, Organelles, Exceptions.
+   - History / Polity / Geography / Eco / Static: Articles, Amendments, Schedules, Writs, Committees, Battles, Treaties, Exact Years, Founders, Books/Authors, Passes, Rivers, Dams, National Parks, Soils, Indices, Organizations, HQ & Treaties.
+3. DYNAMIC PAGE WEIGHTING: Never force equal questions from every page! If a page is mostly chapter intro, take only 0–2 truly exam-worthy facts from it and pull most questions from dense table/box/formula/fact pages.
+
+REAL EXAM FEEL — SURGICAL DISTRACTORS & ANTI-GIVEAWAY RULES (MANDATORY):
+- Close Same-Category Traps: Wrong options MUST come from the same table/domain (e.g., for Power `[ML²T⁻³]`, use `[ML²T⁻²]`, `[MLT⁻²]`, `[ML⁻¹T⁻²]` as distractors; for `10⁻¹⁵ m`, use `10⁻¹² m`, `10⁻⁹ m`, `10⁻¹⁸ m`; for Polity/History, use adjacent Articles or nearby Years).
+- Equal Option Length: Keep all 4 options balanced in length, tone, and detail — NEVER make the correct option noticeably longer or more explanatory than the 3 wrong options!
+- Real Exam Framing: Phrase questions directly like official TCS RRB/SSC papers (NEVER write "इस पृष्ठ के अनुसार", "किताब के अनुसार", or "ऊपर दिए गए पाठ में").
+
 ZERO-BROKEN-QUESTION SELF-CHECK (MANDATORY):
-- For EVERY "NOT / नहीं है / गलत / असत्य / गलत युग्म / सुमेलित नहीं है" question: Ensure 3 options are 100% factually TRUE and deliberately alter 1 specific fact in the 1 remaining option so it is undeniably FALSE. NEVER make all 4 options true.
+- For EVERY "NOT / नहीं है / गलत / असत्य / गलत युग्म / सुमेलित नहीं है" question: Verify that 3 options are 100% factually TRUE and deliberately change 1 specific fact in the remaining 1 option so it is undeniably FALSE. NEVER make all 4 options true.
 - Every question must have ONE and ONLY ONE 100% undeniably correct option among A, B, C, D.
 
 REAL CBT EXAM LAYOUT RULES:
@@ -84,10 +157,9 @@ REAL CBT EXAM LAYOUT RULES:
 - Chronological / Numbered Lists: Put "\\n" before 1., 2., 3., 4. and before the closing question line.
 
 QUALITY RULES:
-1. Cover DIFFERENT facts evenly so no two questions test the same fact.
-2. Vary sentence openings and use close exam-trap distractors.
-3. Distribute correct answers evenly across A, B, C, and D.
-4. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines || ""}
+1. Test a DIFFERENT high-yield fact in every question — zero duplicate concepts.
+2. Distribute correct answers evenly across A, B, C, and D.
+3. ${lang === "English" ? "REMINDER: Output 100% pure ENGLISH only." : lang === "Hindi" ? "REMINDER: Output 100% pure HINDI (Devanagari) only." : "REMINDER: Match the photo's language."}${avoidLines || ""}
 
 ${window.cbtBuildExamNotesPromptRule()}${forProCopy ? `
 
@@ -229,7 +301,13 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
 };
 
 /* =========================================================
-   2. MICRO-BATCH PARALLEL QUESTION GENERATOR (UP TO 5 KEYS)
+   2. SMART EXAM-LANE PARALLEL GENERATOR (ZERO INTRO-PAGE TRAP!)
+   - For 1–4 pages: Every worker sees ALL pages & splits by non-overlapping
+     EXAM LANES (Tables/Units/Formulas vs Exceptions/Traps/Statements), so
+     an introductory Page 1 NEVER forces junk filler questions!
+   - Keeps spare keys free for instant 503/429 failover (2 workers for 25 Qs,
+     3 workers for 35–50 Qs, 1 clean call for 10–15 Qs).
+   - For 5–12 pages (PDF): Multi-page chunks (3–4 pages per worker).
 ========================================================= */
 function cbtDistributeCounts(total, slots) {
   const base = Math.floor(total / slots);
@@ -237,91 +315,79 @@ function cbtDistributeCounts(total, slots) {
   return Array.from({ length: slots }, (_, i) => base + (i < rem ? 1 : 0));
 }
 
-function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = []) {
+function cbtGetExamLanePrompts(slots, levelKey = "ssc") {
+  if (levelKey === "fast") {
+    const fastLanes = [
+      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line direct PYQs on Tables, SI/Derived Units, Dimensional Formulas, Exact Dates/Articles, and Key Numerical Values (e.g., Powers of 10). Skip chapter intro.",
+      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line PYQs on Conceptual Distinctions, Exceptions, Odd-One-Out ('कौन भिन्न/अदिश/सदिश नहीं है'), Unit Systems/Conversions, and Secondary Boxes. Skip chapter intro.",
+      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line PYQs on Remaining High-Yield Facts, Founders/Names, Formula Relations, and Exam-Trap Pairs NOT covered by basic unit/date questions. Skip chapter intro."
+    ];
+    return fastLanes.slice(0, slots);
+  }
+
+  if (levelKey === "hard") {
+    const hardLanes = [
+      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Match-the-Pairs (सूची-I / सूची-II), Formula/Dimensional/Numerical-Order questions, and Incorrect-Pair Traps from tables & boxes. Skip chapter intro.",
+      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Multi-Statement (कथन 1 / कथन 2), Assertion-Reason, and Deep Exception/Conceptual-Trap questions. Skip chapter intro.",
+      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Chronological / Ascending-Descending Sequence, Multi-Fact Comparison, and Application-based MCQs. Skip chapter intro."
+    ];
+    return hardLanes.slice(0, slots);
+  }
+
+  if (slots === 2) {
+    return [
+      "\n\nEXAM LANE 1 OF 2 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on crisp TCS RRB/SSC Direct & Application MCQs from Tables, Formulas, SI/Derived Units, Dimensional Formulas, Powers of 10 / Micro-Numericals, Exact Dates/Articles, and Match-the-Pairs (सूची-I / सूची-II). Completely skip chapter intro/branch definitions.",
+      "\n\nEXAM LANE 2 OF 2 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on TCS Exam-Trap & Elimination MCQs: Negative ('कौन-सा गलत / NOT / सही सुमेलित नहीं है'), Odd-One-Out (e.g., Scalar vs Vector traps, Unit Systems), Exceptions, and 1–2 concise high-yield 2-Statement checks. Do NOT repeat basic direct unit/date questions (Lane 1 covers those). Completely skip chapter intro/branch definitions."
+    ];
+  }
+
+  return [
+    "\n\nEXAM LANE 1 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on crisp TCS Direct Factual MCQs from Tables, SI/Derived Units, Dimensional Formulas, Exact Dates/Articles, and Founders. Skip chapter intro.",
+    "\n\nEXAM LANE 2 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on TCS Negative/Elimination ('NOT / गलत युग्म / कौन-सा असत्य है'), Odd-One-Out Exceptions, and Match-the-Pairs (सूची-I / सूची-II). Skip chapter intro.",
+    "\n\nEXAM LANE 3 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on Formula/Conversion Micro-Numericals, Ascending/Descending or Chronological Order (e.g., Powers of 10), Unit Systems/Applications, and concise 2-Statement checks. Skip chapter intro."
+  ];
+}
+
+function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = [], levelKey = "ssc") {
   const k = Math.max(1, keyCount || 1);
   const pages = Array.isArray(mediaParts) ? mediaParts : [];
   const allImagePages = pages.length >= 2 && pages.every((p) => p && p.mimeType !== "application/pdf");
 
-  if (targetCount <= 10 || k === 1) {
-    if (targetCount <= 15) return [{ size: targetCount, media: pages, focus: "" }];
-    const slots = targetCount <= 25 ? 2 : 3;
+  // 10–15 Qs: 1 single sharp call seeing all pages (0 overlap, best selection, spare keys ready!)
+  if (targetCount <= 15 || k === 1) {
+    if (targetCount <= 20) return [{ size: targetCount, media: pages, focus: "" }];
+    const slots = targetCount <= 30 ? 2 : 3;
     const sizes = cbtDistributeCounts(targetCount, slots);
-    const halfHints = [
-      "\n\nPARTITION (STRICT): Focus ONLY on the FIRST portion (top/earlier pages) of the attached material.",
-      "\n\nPARTITION (STRICT): Focus ONLY on the MIDDLE portion of the attached material.",
-      "\n\nPARTITION (STRICT): Focus ONLY on the FINAL portion (bottom/later pages) of the attached material."
-    ];
-    return sizes.map((sz, i) => ({
-      size: sz,
-      media: pages,
-      focus: slots === 2 ? (i === 0 ? halfHints[0] : halfHints[2]) : halfHints[i]
-    }));
+    const lanes = cbtGetExamLanePrompts(slots, levelKey);
+    return sizes.map((sz, i) => ({ size: sz, media: pages, focus: lanes[i] }));
   }
 
-  if (allImagePages && pages.length === 2 && k >= 3 && targetCount >= 20) {
-    const workerCount = k >= 4 ? 4 : 3;
-    const sizes = cbtDistributeCounts(targetCount, workerCount);
-    if (workerCount === 4) {
-      return [
-        { size: sizes[0], media: [pages[0]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the TOP HALF (upper 50% paragraphs/headings) of this single page." },
-        { size: sizes[1], media: [pages[0]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the BOTTOM HALF (lower 50% paragraphs/tables/boxes) of this single page." },
-        { size: sizes[2], media: [pages[1]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the TOP HALF (upper 50% paragraphs/headings) of this single page." },
-        { size: sizes[3], media: [pages[1]], focus: "\n\nPARTITION (STRICT — NO OVERLAP): Focus ONLY on the BOTTOM HALF (lower 50% paragraphs/tables/boxes) of this single page." }
-      ];
-    }
-    return [
-      { size: sizes[0], media: [pages[0]], focus: "\n\nPARTITION (STRICT): Focus ONLY on the TOP TWO-THIRDS of this page." },
-      { size: sizes[1], media: pages, focus: "\n\nPARTITION (STRICT): Focus ONLY on the BOTTOM 1/3 of Page 1 AND the TOP 1/3 of Page 2." },
-      { size: sizes[2], media: [pages[1]], focus: "\n\nPARTITION (STRICT): Focus ONLY on the BOTTOM TWO-THIRDS of this page." }
-    ];
-  }
-
-  if (allImagePages && pages.length >= 2 && targetCount >= 15) {
-    const maxWorkers = targetCount >= 20 ? Math.min(k, 4) : 2;
-    const workerCount = Math.min(k, pages.length, maxWorkers, 4);
-
+  // 5–12 Pages (e.g., 10-page PDF): Split into 2–3 multi-page chunks (each gets 3–4 pages!)
+  if (allImagePages && pages.length >= 5) {
+    const workerCount = Math.min(k, targetCount >= 30 ? 3 : 2, Math.floor(pages.length / 2));
     const basePages = Math.floor(pages.length / workerCount);
     const remPages = pages.length % workerCount;
-    const pageSlices = [];
-    let cursor = 0;
+    const slices = [];
+    let cur = 0;
     for (let i = 0; i < workerCount; i++) {
       const take = basePages + (i < remPages ? 1 : 0);
-      pageSlices.push(pages.slice(cursor, cursor + take));
-      cursor += take;
+      slices.push(pages.slice(cur, cur + take));
+      cur += take;
     }
-
-    const counts = pageSlices.map((sl) => Math.max(4, Math.round((targetCount * sl.length) / pages.length)));
-    let diff = targetCount - counts.reduce((a, b) => a + b, 0);
-    let adjustIdx = 0;
-    while (diff !== 0) {
-      if (diff > 0) {
-        counts[adjustIdx % counts.length]++;
-        diff--;
-      } else {
-        const i = adjustIdx % counts.length;
-        if (counts[i] > 4) {
-          counts[i]--;
-          diff++;
-        }
-      }
-      adjustIdx++;
-      if (adjustIdx > 60) break;
-    }
-
-    return pageSlices.map((sl, idx) => ({
+    const counts = cbtDistributeCounts(targetCount, slices.length);
+    return slices.map((sl, idx) => ({
       size: counts[idx],
       media: sl,
-      focus: `\n\nPAGE COVERAGE RULE: You are given ${sl.length} specific page(s) of the chapter. Scan EVERY attached page evenly from top to bottom so EVERY page contributes balanced SSC/NTPC exam-level questions.`
+      focus: `\n\nCHUNK ${idx + 1}/${slices.length}: You have ${sl.length} pages. IGNORE any chapter introduction/overview paragraphs and pull ALL ${counts[idx]} questions strictly from the highest-yield tables, formulas, units, dimensions, dates, articles, exceptions, and boxes across these pages.`
     }));
   }
 
-  const slots = targetCount >= 30 ? Math.min(k, 4) : targetCount >= 20 ? Math.min(k, 3) : 2;
-  const sizes = cbtDistributeCounts(targetCount, slots);
-  return sizes.map((sz, i) => ({
-    size: sz,
-    media: pages,
-    focus: `\n\nSECTION PARTITION ${i + 1}/${slots} (STRICT — NO OVERLAP): Divide the study material into ${slots} equal parts from top to bottom and generate questions ONLY from Part ${i + 1} of ${slots}.`
-  }));
+  // 1–4 Pages (20–50 Qs): Give ALL 1–4 pages to 2 workers (for 25 Qs) or 3 workers (for 35–50 Qs)
+  // partitioned strictly by NON-OVERLAPPING MODE-AWARE EXAM LANES!
+  const workerCount = targetCount >= 32 && k >= 3 ? 3 : 2;
+  const sizes = cbtDistributeCounts(targetCount, workerCount);
+  const lanes = cbtGetExamLanePrompts(workerCount, levelKey);
+  return sizes.map((sz, i) => ({ size: sz, media: pages, focus: lanes[i] }));
 }
 
 async function cbtRunTurboVisionGeneration({
@@ -351,7 +417,8 @@ async function cbtRunTurboVisionGeneration({
       : await Promise.all(files.map((f) => compressImageForAi(f, isExtract ? 1150 : 1000, isExtract ? 0.76 : 0.72)));
 
   const hasPdf = mediaParts.some((p) => p && p.mimeType === "application/pdf");
-  const seen = new Set(existingSignatures ? Array.from(existingSignatures) : []);
+  const seenExact = new Set(existingSignatures ? Array.from(existingSignatures) : []);
+  const seenTokens = [];
   let lastUsedModel = "gemini-4-hydrogen";
 
   await getLiveGeminiModels(apiKeys);
@@ -431,8 +498,8 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         if (!Array.isArray(arr)) return;
         arr.forEach((q) => {
           const sig = cbtP2NormalizeQSignature(q.text);
-          if (sig && !seen.has(sig)) {
-            seen.add(sig);
+          if (sig && !seenExact.has(sig)) {
+            seenExact.add(sig);
             merged.push(q);
           }
         });
@@ -463,31 +530,32 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     const out = [];
     (resObj.questions || []).forEach((q) => {
       const sig = cbtP2NormalizeQSignature(q.text);
-      if (sig && !seen.has(sig)) {
-        seen.add(sig);
+      if (sig && !seenExact.has(sig)) {
+        seenExact.add(sig);
         out.push(q);
       }
     });
     return { questions: out, usedModel: resObj.usedModel || lastUsedModel };
   }
 
+  // Optimal thinking: LOW for SSC & Fast (fast + sharp on Top-3 models), MEDIUM for Hard Tier-2
   const genThinkLevel = levelKey === "hard" ? "MEDIUM" : "LOW";
   const genThinkBudget = genThinkLevel === "MEDIUM" ? 2048 : 1024;
-  const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts);
+  const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts, levelKey);
   const canParallel = jobs.length > 1 && apiKeys.length >= 2;
   const collected = [];
 
   if (canParallel) {
     const chunkProgress = new Array(jobs.length).fill(0);
     const chunkResults = new Array(jobs.length).fill(null);
-    const workerCnt = Math.min(apiKeys.length, jobs.length, 4);
+    const workerCnt = Math.min(apiKeys.length, jobs.length, 3);
     let nextJobPtr = 0;
     let firstErr = null;
 
     const reportGenProgress = (model, tag) => {
       const estDone = Math.min(targetCount, chunkProgress.reduce((a, b) => a + b, 0));
       if (estDone > 0) {
-        onStatus(`⚡ ${model} (${workerCnt} Keys Parallel) • ${estDone}/${targetCount} Qs ban rahe hain...`);
+        onStatus(`⚡ ${model} (${workerCnt} Keys Parallel) • ${estDone}/${targetCount} Exam Qs ban rahe hain...`);
       } else {
         const t = tag ? ` (${tag})` : "";
         onStatus(`🧠 ${model}${t} • ${workerCnt} Keys par ${targetCount} Qs ban rahe hain...`);
@@ -537,9 +605,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     chunkResults.forEach((arr) => {
       if (!Array.isArray(arr)) return;
       arr.forEach((q) => {
-        const sig = cbtP2NormalizeQSignature(q.text);
-        if (sig && !seen.has(sig)) {
-          seen.add(sig);
+        if (!cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
           collected.push(q);
         }
       });
@@ -549,18 +615,18 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
     if (collected.length && typeof onPartialReady === "function") onPartialReady(collected.slice());
 
     const shortfall = targetCount - collected.length;
-    if (shortfall >= 3 && shortfall <= 20) {
+    if (shortfall >= 2 && shortfall <= 20) {
       const topMedia =
         mediaParts.length <= 4
           ? mediaParts
           : [0, 1, 2, 3].map((idx) => mediaParts[Math.min(mediaParts.length - 1, Math.floor((idx * mediaParts.length) / 4))]);
-      const avoidLines = `\n\nALREADY GENERATED — DO NOT REPEAT ANY OF THESE FACTS OR QUESTIONS:\n${collected
+      const avoidLines = `\n\nALREADY GENERATED — DO NOT REPEAT ANY OF THESE FACTS OR TOPICS:\n${collected
         .slice(-30)
         .map((q, i) => `${i + 1}. ${q.text.slice(0, 80)}`)
         .join("\n")}`;
       const { systemPrompt, userPrompt } = buildGenerationPrompts(shortfall, lang, levelKey, avoidLines);
       try {
-        onStatus(`⚡ ${lastUsedModel} • Bache hue ${shortfall} unique Qs poore kar raha hai (${collected.length}/${targetCount})...`);
+        onStatus(`⚡ ${lastUsedModel} • Bache hue ${shortfall} high-yield Qs poore kar raha hai (${collected.length}/${targetCount})...`);
         const topRes = await callGeminiVisionBatch(
           apiKeys,
           topMedia,
@@ -582,9 +648,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         );
         lastUsedModel = topRes.usedModel || lastUsedModel;
         (topRes.questions || []).forEach((q) => {
-          const sig = cbtP2NormalizeQSignature(q.text);
-          if (sig && !seen.has(sig) && collected.length < targetCount) {
-            seen.add(sig);
+          if (collected.length < targetCount && !cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
             collected.push(q);
           }
         });
@@ -611,7 +675,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           modelPref,
           (model, tag) => {
             const bTag = jobs.length > 1 ? ` [${b + 1}/${jobs.length}]` : "";
-            onStatus(`🧠 ${model} (${tag})${bTag} • ${batchSize} Qs bana raha hai...`);
+            onStatus(`🧠 ${model} (${tag})${bTag} • ${batchSize} Exam Qs bana raha hai...`);
           },
           b % Math.max(1, apiKeys.length),
           {
@@ -623,17 +687,15 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
               const doneAll = Math.min(targetCount, collected.length + Math.min(cnt, batchSize));
               onStatus(
                 cnt > 0
-                  ? `🧠 ${model} • ${doneAll}/${targetCount} Qs ban rahe hain...`
-                  : `🧠 ${model} • ${batchSize} Qs bana raha hai...`
+                  ? `🧠 ${model} • ${doneAll}/${targetCount} Exam Qs ban rahe hain...`
+                  : `🧠 ${model} • ${batchSize} Exam Qs bana raha hai...`
               );
             }
           }
         );
         lastUsedModel = resObj.usedModel || lastUsedModel;
         (resObj.questions || []).forEach((q) => {
-          const sig = cbtP2NormalizeQSignature(q.text);
-          if (sig && !seen.has(sig)) {
-            seen.add(sig);
+          if (!cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
             collected.push(q);
           }
         });
@@ -2312,7 +2374,7 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.55;">
-        <div><b>⚡ Engine v4.6.1:</b> Top-3 Elite + Diagram Engine (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>⚡ Engine v4.8:</b> TCS RRB/SSC Exam-Setter + Diagram Engine (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
         <div><b>🔑 Keys:</b> ${keysBadgeHtml}</div>
         ${rowsHtml}
         <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (Lite & 3.7 alias removed).</div>
@@ -2719,7 +2781,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   const DIAGRAM_HINT_REGEX =
     /(?:चित्र|आकृति|रेखाचित्र|ग्राफ|चार्ट|पाई\s*चार्ट|दंड\s*आलेख|तालिका|पासा|दर्पण|जल\s*प्रतिबिंब|संलग्न|निम्नलिखित\s*आकृति|दी\s*गई\s*आकृति|दिए\s*गए\s*चित्र|विषम\s*आकृति|लुप्त\s*आकृति|diagram|figure|fig\.|graph|pie\s*chart|bar\s*chart|mirror\s*image|water\s*image|paper\s*fold|embedded\s*figure|dice|odd\s*figure|\[img\]|\[चित्र\])/i;
 
-  // 10A. Self-Contained CSS (Zero edits needed in style.css)
   function injectDiagramCss() {
     if (document.getElementById("cbt-img-engine-css")) return;
     const style = document.createElement("style");
@@ -2850,7 +2911,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     document.head.appendChild(style);
   }
 
-  // 10B. Sharp Diagram Auto-Compressor (820px WebP/JPEG, crisp tiny angles & 4-box figures)
   function cbtCompressDiagramFile(file) {
     return new Promise((resolve, reject) => {
       if (!file) return reject(new Error("Photo select nahi hui."));
@@ -2898,7 +2958,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   }
   window.cbtCompressDiagramFile = cbtCompressDiagramFile;
 
-  // 10C. Touch-Isolated, Android-Back-Safe, 2× Zoom Lightbox
   function ensureLightboxEl() {
     let lb = document.getElementById("cbt-img-lightbox");
     if (!lb) {
@@ -2914,7 +2973,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           <button type="button" class="cbt-img-lightbox-btn" onclick="cbtCloseDiagramZoom(false)">✕ Close</button>
         </div>`;
       lb.addEventListener("click", () => window.cbtCloseDiagramZoom(false));
-      // Stop touch events from leaking to exam swipe handler underneath!
       ["touchstart", "touchmove", "touchend", "touchcancel"].forEach((evName) => {
         lb.addEventListener(evName, (ev) => ev.stopPropagation(), { passive: true });
       });
@@ -2950,7 +3008,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     lb.classList.remove("hidden");
     if (!cbtLightboxOpen) {
       cbtLightboxOpen = true;
-      // Push safe history entry so Android Back button closes ONLY Zoom (never triggers Exit Exam!)
       try {
         window.history.pushState({ cbtImgZoom: true }, "", `#imgzoom_${Date.now()}`);
       } catch (_) {}
@@ -2971,7 +3028,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     }
   };
 
-  // Capture-phase Back button & ESC key handler (runs BEFORE exam back guard!)
   if (!window.__cbtImgLightboxKeysBound) {
     window.__cbtImgLightboxKeysBound = true;
     window.addEventListener(
@@ -2993,7 +3049,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           ev.stopImmediatePropagation();
           window.cbtCloseDiagramZoom(false);
         } else {
-          // Block exam number/arrow shortcuts while viewing zoomed diagram
           ev.stopPropagation();
         }
       },
@@ -3001,7 +3056,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     );
   }
 
-  // 10D. HTML Builder & Safe DOM Injector
   function cbtResolveQuestionImg(q) {
     if (!q) return "";
     const direct = cbtSafeImgSrc(q.img);
@@ -3046,7 +3100,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     if (qt) qt.insertAdjacentHTML("afterend", cbtBuildQImgHtml(safe));
   }
 
-  // 10E. Hidden Global Quick File Input for 1-Tap 📷 Photo Attach in PYQ Studio
   function ensureQuickFileInput() {
     let inp = document.getElementById("cbt-studio-quick-img-in");
     if (!inp) {
@@ -3105,7 +3158,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     return DIAGRAM_HINT_REGEX.test(combined);
   }
 
-  // 10F. Smart 1-Tap Diagram Queue Modal
   window.cbtOpenStudioDiagramQueueModal = function (showAll = false) {
     if (!pyqStudio || !Array.isArray(pyqStudio.questions)) return;
     cbtDiagramQueueShowAll = Boolean(showAll);
@@ -3166,7 +3218,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     );
   };
 
-  // 10G. Inject Diagram Upload/URL controls into Edit Modals (Studio + Audit)
   function injectImgEditorIntoModal(prefix, currentImg) {
     const body = document.getElementById("modal-body");
     if (!body || document.getElementById(`${prefix}-img-wrap`)) return;
@@ -3258,7 +3309,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     if (prefix === "ps-m") cbtStudioManualPendingImg = "";
   };
 
-  // 10H. Bind All Display & Studio Hooks Safely
   function bindDiagramHooks() {
     injectDiagramCss();
 
