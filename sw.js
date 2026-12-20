@@ -1,4 +1,4 @@
-const CACHE_NAME = "gapshap-cbt-v36";
+const CACHE_NAME = "gapshap-cbt-v37";
 const APP_SHELL = [
   "./",
   "./index.html",
