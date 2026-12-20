@@ -1,15 +1,15 @@
 
 /* =========================================================
-   PHASE 2 AI TURBO + REAL TCS RRB/SSC EXAM ENGINE v4.8 (js/phase2-patch.js)
+   PHASE 2 AI TURBO + 1-PAGE-PER-KEY ADAPTIVE ENGINE v4.9 (js/phase2-patch.js)
    Loaded right after js/core-patch.js — zero edits to other files!
    - Strictly Top-3 Real Models: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
-   - NEW v4.8: Authentic TCS RRB NTPC / Group D / SSC CGL / CHSL Paper Setter
-     (Subject-wise High-Yield Radar, Equal-Length Surgical Trap Distractors,
-      Science Formula/Conversion Micro-Numericals, Zero Intro/Fluff Filter)
-   - Mode-Aware Exam-Lane Parallelism (1–4 pages) + Fuzzy Near-Duplicate Guard
-   - Crisp Testbook-Style Exam Notes (30–45 words, same-topic PYQ facts)
-   - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard
-   - Bulletproof ₹0 Free Diagram / Figure Image Support (`q.img`)
+   - NEW v4.9: 1-Image-Per-Key Parallel Processing with Adaptive Yield:
+     * Each photo goes to its own isolated API Key (P1->K1, P2->K2, P3->K3, P4->K4)
+     * Each page generates ONLY genuinely exam-worthy RRB/SSC questions (0 to pageCap)
+     * If combined Qs > target -> Exam-Value Ranker picks the BEST N questions
+     * If combined Qs < target -> Spare Key auto top-ups ONLY the remaining shortfall
+   - Authentic TCS RRB NTPC / Group D / SSC CGL / CHSL Paper Setter + Testbook Notes
+   - Zero-Broken-Negative-Question Guard + 900 KB Firestore Guard + Diagram Engine
 ========================================================= */
 
 /* =========================================================
@@ -119,11 +119,11 @@ window.buildPatternBlueprint = function (levelKey) {
 - Mirror the EXACT feel and difficulty of an official TCS-conducted RRB NTPC / Group D / SSC CGL Tier-1 paper:
   1) ~50% Crisp TCS-Style Direct & Conceptual Application MCQs (exact SI/derived units, dimensional formulas, powers of 10, articles, amendments, dates, founders, cause-effect, and 1–2 quick formula/unit-conversion micro-numericals whenever formulas or unit tables appear on the page).
   2) ~25% High-Trap Elimination / Negative / Odd-One-Out MCQs ("निम्नलिखित में से कौन-सा सही सुमेलित नहीं है?", "कौन-सी एक अदिश राशि नहीं है?", "निम्न में से कौन असत्य है?").
-  3) ~15% Match-the-Pairs (सूची-I / सूची-II) covering 4 high-yield items from tables/lists.
-  4) ~10% Concise 2-Statement Conceptual Checks (ONLY on real exam rules/exceptions — NEVER on trivial intro text).`;
+  3) ~15% Match-the-Pairs (सूची-I / सूची-II) from tables, units, articles, treaties, or rivers.
+  4) ~10% Concise 2-Statement Conceptual Checks (कथन 1 / कथन 2).`;
 };
 
-window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines, forProCopy = false) {
+window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines, forProCopy = false, adaptiveMax = false) {
   const langRule = buildLanguageDirective(lang);
   const patternRule = window.buildPatternBlueprint(levelKey);
 
@@ -131,7 +131,11 @@ window.buildGenerationPrompts = function (batchSize, lang, levelKey, avoidLines,
 ${langRule}
 You ruthlessly ignore textbook introductions and low-value filler, selecting ONLY high-value exam facts that actually appear in RRB NTPC, Group D, SSC CGL, CHSL, and BPSC papers. You craft surgical, equal-length trap distractors so guessing fails, verify every answer factually before writing, NEVER use LaTeX or $...$ (use plain Unicode symbols like ×, ², °, θ, √, H₂O, →), NEVER write "पाठ्यपुस्तक के अनुसार", and ALWAYS return ONLY a valid JSON array.`;
 
-  const userPrompt = `Carefully analyze ALL attached study page image(s) as an official RRB NTPC / Group D / SSC paper setter and create EXACTLY ${batchSize} genuine, high-value exam MCQs strictly grounded in the most exam-important facts on these page(s).
+  const countDirective = adaptiveMax
+    ? `create UP TO ${batchSize} genuine, high-value exam MCQs (ordered MOST exam-important first, between 0 and ${batchSize}) strictly from the high-yield facts on this attached page. If this page is mostly chapter introduction/definitions, output ONLY the 2–5 truly exam-worthy questions and STOP — NEVER pad with intro filler! If this page is dense with tables, units, formulas, dates, or articles, output up to ${batchSize} sharp exam questions. Rate each question's real RRB/SSC exam importance in "priority" (10 = sure-shot PYQ from table/formula/unit/article/date, 1 = low-value intro).`
+    : `create EXACTLY ${batchSize} genuine, high-value exam MCQs strictly grounded in the most exam-important facts on these page(s). Rate each question's real RRB/SSC exam importance in "priority" (1–10).`;
+
+  const userPrompt = `Carefully analyze the attached study page image(s) as an official RRB NTPC / Group D / SSC paper setter and ${countDirective}
 
 ${patternRule}
 
@@ -143,7 +147,7 @@ STRICT RRB / SSC EXAM-WORTHINESS & ANTI-FLUFF FILTER (MANDATORY):
 3. DYNAMIC PAGE WEIGHTING: Never force equal questions from every page! If a page is mostly chapter intro, take only 0–2 truly exam-worthy facts from it and pull most questions from dense table/box/formula/fact pages.
 
 REAL EXAM FEEL — SURGICAL DISTRACTORS & ANTI-GIVEAWAY RULES (MANDATORY):
-- Close Same-Category Traps: Wrong options MUST come from the same table/domain (e.g., for Power `[ML²T⁻³]`, use `[ML²T⁻²]`, `[MLT⁻²]`, `[ML⁻¹T⁻²]` as distractors; for `10⁻¹⁵ m`, use `10⁻¹² m`, `10⁻⁹ m`, `10⁻¹⁸ m`; for Polity/History, use adjacent Articles or nearby Years).
+- Close Same-Category Traps: Wrong options MUST come from the same table/domain (e.g., for Power \`[ML²T⁻³]\`, use \`[ML²T⁻²]\`, \`[MLT⁻²]\`, \`[ML⁻¹T⁻²]\` as distractors; for \`10⁻¹⁵ m\`, use \`10⁻¹² m\`, \`10⁻⁹ m\`, \`10⁻¹⁸ m\`; for Polity/History, use adjacent Articles or nearby Years).
 - Equal Option Length: Keep all 4 options balanced in length, tone, and detail — NEVER make the correct option noticeably longer or more explanatory than the 3 wrong options!
 - Real Exam Framing: Phrase questions directly like official TCS RRB/SSC papers (NEVER write "इस पृष्ठ के अनुसार", "किताब के अनुसार", or "ऊपर दिए गए पाठ में").
 
@@ -164,7 +168,7 @@ QUALITY RULES:
 ${window.cbtBuildExamNotesPromptRule()}${forProCopy ? `
 
 Return ONLY a valid JSON array with exact keys:
-[{"text":"Question text","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short specific topic","explanation":"• Direct verified concept proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]` : ""}
+[{"text":"Question text","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","topic":"short specific topic","priority":9,"explanation":"• Direct verified concept proof\\n• Same-topic exam-repeated key point 1\\n• Same-topic exam-repeated key point 2"}]` : ""}
 Use \\n inside "text" for statements/lists and "• " separated by \\n inside "explanation".`;
 
   return { systemPrompt, userPrompt };
@@ -200,15 +204,15 @@ Return ONLY a valid JSON array (no markdown fences) with exact keys:
 };
 
 /* =========================================================
-   1. FIRESTORE 900 KB PRE-SAVE GUARD + q.img PRESERVATION
+   1B. FIRESTORE 900 KB GUARD + IMAGE-SAFE PYQ CLOUD SAVER
 ========================================================= */
 function cbtEstimateFirestoreBytes(obj) {
-  const jsonStr = JSON.stringify(obj || {});
   let utf8Bytes = 0;
-  if (typeof TextEncoder !== "undefined") {
-    utf8Bytes = new TextEncoder().encode(jsonStr).length;
-  } else {
-    utf8Bytes = unescape(encodeURIComponent(jsonStr)).length;
+  try {
+    const jsonStr = JSON.stringify(obj || {});
+    utf8Bytes = typeof TextEncoder !== "undefined" ? new TextEncoder().encode(jsonStr).length : jsonStr.length * 2;
+  } catch (_) {
+    utf8Bytes = 0;
   }
   return Math.ceil(utf8Bytes * 1.1);
 }
@@ -301,13 +305,12 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
 };
 
 /* =========================================================
-   2. SMART EXAM-LANE PARALLEL GENERATOR (ZERO INTRO-PAGE TRAP!)
-   - For 1–4 pages: Every worker sees ALL pages & splits by non-overlapping
-     EXAM LANES (Tables/Units/Formulas vs Exceptions/Traps/Statements), so
-     an introductory Page 1 NEVER forces junk filler questions!
-   - Keeps spare keys free for instant 503/429 failover (2 workers for 25 Qs,
-     3 workers for 35–50 Qs, 1 clean call for 10–15 Qs).
-   - For 5–12 pages (PDF): Multi-page chunks (3–4 pages per worker).
+   2. 1-PAGE-PER-KEY PARALLEL GENERATOR + BEST-QUESTION RANKER
+   - Each uploaded photo goes to its OWN isolated Key (P1->K1, P2->K2, P3->K3, P4->K4)
+   - Adaptive yield per page: Intro pages output only real exam Qs (never filler!),
+     dense pages output up to pageCap Qs.
+   - If combined unique Qs > targetCount -> Ranks by Exam Value & selects BEST N!
+   - If combined unique Qs < targetCount -> Spare Key auto top-ups remaining Qs!
 ========================================================= */
 function cbtDistributeCounts(total, slots) {
   const base = Math.floor(total / slots);
@@ -315,56 +318,109 @@ function cbtDistributeCounts(total, slots) {
   return Array.from({ length: slots }, (_, i) => base + (i < rem ? 1 : 0));
 }
 
+function cbtScoreExamQuestionValue(q) {
+  if (!q || !q.text) return 0;
+  let score = (Number(q._examPriority) || 6) * 10;
+  const txt = String(q.text || "");
+  const exp = String(q.explanation || "");
+
+  // Heavy penalty for textbook intro / branch classification fluff
+  if (/(?:विज्ञान\s*के\s*(?:कितने|तीन)\s*भाग|किस\s*विज्ञान\s*के\s*अंतर्गत|अध्ययन\s*की\s*सुविधा|भौतिकी\s*शब्द\s*(?:किस|ग्रीक)|science\s+is\s+divided\s+into|branch\s+of\s+science|formal\s+science|औपचारिक\s*विज्ञान|सामाजिक\s*विज्ञान.*(?:गणित|लॉजिक))/i.test(txt)) {
+    score -= 45;
+  }
+
+  // High-yield TCS RRB/SSC signals (units, dimensions, powers of 10, articles, years, formulas, traps, match-pairs)
+  if (/\[M|ML|LT|10[⁻\-0-9⁰¹²³⁴⁵⁶⁷⁸⁹]|SI\s*मात्रक|विमीय\s*सूत्र|अनुच्छेद|संशोधन|Article|Amendment|सूची[\s-]*I|List[\s-]*I|कथन\s*1|Statement\s*1/i.test(txt)) {
+    score += 18;
+  }
+  if (/(?:नहीं\s*है|गलत\s*युग्म|असत्य|सुमेलित\s*नहीं|NOT\s+|incorrectly\s+matched|odd\s+one)/i.test(txt)) {
+    score += 10;
+  }
+  if (/\d/.test(txt)) score += 6;
+
+  // Reward crisp multi-bullet Testbook Exam Notes
+  const bulletCount = (exp.match(/•/g) || []).length;
+  if (bulletCount >= 2) score += 8;
+  if (/पाठ्यपुस्तक\s*के\s*अनुसार|किताब\s*के\s*अनुसार/i.test(exp)) score -= 12;
+
+  return score;
+}
+
+function cbtSelectBestExamQuestions(pool, targetCount) {
+  if (!Array.isArray(pool) || !pool.length) return [];
+  const chosen =
+    pool.length <= targetCount
+      ? pool
+      : pool
+          .map((q, origIdx) => ({ q, origIdx, score: cbtScoreExamQuestionValue(q) }))
+          .sort((a, b) => (b.score - a.score) || (a.origIdx - b.origIdx))
+          .slice(0, targetCount)
+          .map((x) => x.q);
+
+  return chosen.map((q) => {
+    const clean = { ...q };
+    delete clean._examPriority;
+    delete clean._srcPageIdx;
+    return clean;
+  });
+}
+
 function cbtGetExamLanePrompts(slots, levelKey = "ssc") {
   if (levelKey === "fast") {
     const fastLanes = [
-      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line direct PYQs on Tables, SI/Derived Units, Dimensional Formulas, Exact Dates/Articles, and Key Numerical Values (e.g., Powers of 10). Skip chapter intro.",
-      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line PYQs on Conceptual Distinctions, Exceptions, Odd-One-Out ('कौन भिन्न/अदिश/सदिश नहीं है'), Unit Systems/Conversions, and Secondary Boxes. Skip chapter intro.",
-      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Across ALL attached pages, generate ONLY crisp 1-line PYQs on Remaining High-Yield Facts, Founders/Names, Formula Relations, and Exam-Trap Pairs NOT covered by basic unit/date questions. Skip chapter intro."
+      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Generate ONLY crisp 1-line direct PYQs on Tables, SI/Derived Units, Dimensional Formulas, Exact Dates/Articles, and Key Numerical Values. Skip chapter intro.",
+      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Generate ONLY crisp 1-line PYQs on Conceptual Distinctions, Exceptions, Odd-One-Out, Unit Systems/Conversions, and Secondary Boxes. Skip chapter intro.",
+      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Generate ONLY crisp 1-line PYQs on Remaining High-Yield Facts, Founders/Names, Formula Relations, and Exam-Trap Pairs. Skip chapter intro."
     ];
     return fastLanes.slice(0, slots);
   }
 
   if (levelKey === "hard") {
     const hardLanes = [
-      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Match-the-Pairs (सूची-I / सूची-II), Formula/Dimensional/Numerical-Order questions, and Incorrect-Pair Traps from tables & boxes. Skip chapter intro.",
-      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Multi-Statement (कथन 1 / कथन 2), Assertion-Reason, and Deep Exception/Conceptual-Trap questions. Skip chapter intro.",
-      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Across ALL attached pages, create ONLY Tier-2 Chronological / Ascending-Descending Sequence, Multi-Fact Comparison, and Application-based MCQs. Skip chapter intro."
+      "\n\nEXAM LANE 1 (STRICT — NO OVERLAP): Create ONLY Tier-2 Match-the-Pairs (सूची-I / सूची-II), Formula/Dimensional/Numerical-Order questions, and Incorrect-Pair Traps from tables & boxes. Skip chapter intro.",
+      "\n\nEXAM LANE 2 (STRICT — NO OVERLAP): Create ONLY Tier-2 Multi-Statement (कथन 1 / कथन 2), Assertion-Reason, and Deep Exception/Conceptual-Trap questions. Skip chapter intro.",
+      "\n\nEXAM LANE 3 (STRICT — NO OVERLAP): Create ONLY Tier-2 Chronological / Ascending-Descending Sequence, Multi-Fact Comparison, and Application-based MCQs. Skip chapter intro."
     ];
     return hardLanes.slice(0, slots);
   }
 
   if (slots === 2) {
     return [
-      "\n\nEXAM LANE 1 OF 2 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on crisp TCS RRB/SSC Direct & Application MCQs from Tables, Formulas, SI/Derived Units, Dimensional Formulas, Powers of 10 / Micro-Numericals, Exact Dates/Articles, and Match-the-Pairs (सूची-I / सूची-II). Completely skip chapter intro/branch definitions.",
-      "\n\nEXAM LANE 2 OF 2 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on TCS Exam-Trap & Elimination MCQs: Negative ('कौन-सा गलत / NOT / सही सुमेलित नहीं है'), Odd-One-Out (e.g., Scalar vs Vector traps, Unit Systems), Exceptions, and 1–2 concise high-yield 2-Statement checks. Do NOT repeat basic direct unit/date questions (Lane 1 covers those). Completely skip chapter intro/branch definitions."
+      "\n\nEXAM LANE 1 OF 2 (STRICT — NO OVERLAP): Focus ONLY on crisp TCS RRB/SSC Direct & Application MCQs from Tables, Formulas, SI/Derived Units, Dimensional Formulas, Powers of 10 / Micro-Numericals, Exact Dates/Articles, and Match-the-Pairs. Skip chapter intro.",
+      "\n\nEXAM LANE 2 OF 2 (STRICT — NO OVERLAP): Focus ONLY on TCS Exam-Trap & Elimination MCQs: Negative ('कौन-सा गलत / NOT / सही सुमेलित नहीं है'), Odd-One-Out, Exceptions, and 1–2 concise high-yield 2-Statement checks. Skip chapter intro."
+    ];
+  // 1A) 2 PHOTOS + HIGH TARGET (35–50 Qs) + 4+ KEYS:
+  // Split into 4 parallel workers (2 distinct Exam Lanes per page) so 50 Qs finish in 1 fast round!
+  if (allImagePages && pages.length === 2 && targetCount >= 35 && k >= 4) {
+    const lanes = cbtGetExamLanePrompts(2, levelKey);
+    const laneCap = Math.min(18, Math.max(10, Math.ceil(targetCount / 4) + 4));
+    return [
+      { size: laneCap, media: [pages[0]], pageIdx: 0, adaptiveMax: true, focus: `${lanes[0]}\n(Page 1/2 — output UP TO ${laneCap} highest-yield Qs only; stop early if intro page.)` },
+      { size: laneCap, media: [pages[0]], pageIdx: 0, adaptiveMax: true, focus: `${lanes[1]}\n(Page 1/2 — output UP TO ${laneCap} highest-yield Qs only; stop early if intro page.)` },
+      { size: laneCap, media: [pages[1]], pageIdx: 1, adaptiveMax: true, focus: `${lanes[0]}\n(Page 2/2 — output UP TO ${laneCap} highest-yield Qs only; stop early if intro page.)` },
+      { size: laneCap, media: [pages[1]], pageIdx: 1, adaptiveMax: true, focus: `${lanes[1]}\n(Page 2/2 — output UP TO ${laneCap} highest-yield Qs only; stop early if intro page.)` }
     ];
   }
 
-  return [
-    "\n\nEXAM LANE 1 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on crisp TCS Direct Factual MCQs from Tables, SI/Derived Units, Dimensional Formulas, Exact Dates/Articles, and Founders. Skip chapter intro.",
-    "\n\nEXAM LANE 2 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on TCS Negative/Elimination ('NOT / गलत युग्म / कौन-सा असत्य है'), Odd-One-Out Exceptions, and Match-the-Pairs (सूची-I / सूची-II). Skip chapter intro.",
-    "\n\nEXAM LANE 3 OF 3 (STRICT — NO OVERLAP): Across ALL attached pages, focus ONLY on Formula/Conversion Micro-Numericals, Ascending/Descending or Chronological Order (e.g., Powers of 10), Unit Systems/Applications, and concise 2-Statement checks. Skip chapter intro."
-  ];
-}
-
-function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = [], levelKey = "ssc") {
-  const k = Math.max(1, keyCount || 1);
-  const pages = Array.isArray(mediaParts) ? mediaParts : [];
-  const allImagePages = pages.length >= 2 && pages.every((p) => p && p.mimeType !== "application/pdf");
-
-  // 10–15 Qs: 1 single sharp call seeing all pages (0 overlap, best selection, spare keys ready!)
-  if (targetCount <= 15 || k === 1) {
-    if (targetCount <= 20) return [{ size: targetCount, media: pages, focus: "" }];
-    const slots = targetCount <= 30 ? 2 : 3;
-    const sizes = cbtDistributeCounts(targetCount, slots);
-    const lanes = cbtGetExamLanePrompts(slots, levelKey);
-    return sizes.map((sz, i) => ({ size: sz, media: pages, focus: lanes[i] }));
+  // 1B) MULTI-PHOTO (2–4 pages): 1 IMAGE PER KEY IN PARALLEL (Adaptive Yield!)
+  // Intro pages output only their 2–5 real Qs; dense pages output up to pageCap Qs!
+  if (allImagePages && pages.length >= 2 && pages.length <= 4) {
+    const baseShare = Math.ceil(targetCount / pages.length);
+    const extraBuffer = targetCount >= 35 ? 4 : targetCount >= 20 ? 5 : 3;
+    const maxCap = pages.length === 2 ? 24 : 22;
+    const pageCap = Math.min(maxCap, Math.max(6, baseShare + extraBuffer));
+    return pages.map((pagePart, idx) => ({
+      size: pageCap,
+      media: [pagePart],
+      pageIdx: idx,
+      adaptiveMax: true,
+      focus: `\n\nSINGLE-PAGE FOCUS (Page ${idx + 1}/${pages.length}): Analyze ONLY this page thoroughly. Extract ONLY genuinely exam-worthy RRB/SSC questions (0 to ${pageCap} max, ordered BEST first). If this page is mostly intro/overview, output ONLY the 2–5 real exam facts and STOP. If dense with tables/formulas/units/facts, output up to ${pageCap} top questions.`
+    }));
   }
 
-  // 5–12 Pages (e.g., 10-page PDF): Split into 2–3 multi-page chunks (each gets 3–4 pages!)
+  // 2) MULTI-PAGE PDF (5–12 pages): Split evenly across up to 4 Keys (Adaptive Yield!)
   if (allImagePages && pages.length >= 5) {
-    const workerCount = Math.min(k, targetCount >= 30 ? 3 : 2, Math.floor(pages.length / 2));
+    const workerCount = Math.min(k, 4, Math.ceil(pages.length / 2));
     const basePages = Math.floor(pages.length / workerCount);
     const remPages = pages.length % workerCount;
     const slices = [];
@@ -374,20 +430,30 @@ function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts = [], levelKey
       slices.push(pages.slice(cur, cur + take));
       cur += take;
     }
-    const counts = cbtDistributeCounts(targetCount, slices.length);
+    const baseShare = Math.ceil(targetCount / slices.length);
+    const chunkCap = Math.min(22, Math.max(8, baseShare + 4));
     return slices.map((sl, idx) => ({
-      size: counts[idx],
+      size: chunkCap,
       media: sl,
-      focus: `\n\nCHUNK ${idx + 1}/${slices.length}: You have ${sl.length} pages. IGNORE any chapter introduction/overview paragraphs and pull ALL ${counts[idx]} questions strictly from the highest-yield tables, formulas, units, dimensions, dates, articles, exceptions, and boxes across these pages.`
+      pageIdx: idx,
+      adaptiveMax: true,
+      focus: `\n\nPDF CHUNK ${idx + 1}/${slices.length}: You have ${sl.length} pages. IGNORE chapter intro paragraphs and output UP TO ${chunkCap} highest-yield RRB/SSC exam questions (ordered BEST first) from tables, formulas, units, dimensions, dates, articles, and boxes.`
     }));
   }
 
-  // 1–4 Pages (20–50 Qs): Give ALL 1–4 pages to 2 workers (for 25 Qs) or 3 workers (for 35–50 Qs)
-  // partitioned strictly by NON-OVERLAPPING MODE-AWARE EXAM LANES!
-  const workerCount = targetCount >= 32 && k >= 3 ? 3 : 2;
+  // 3) SINGLE PAGE OR RAW PDF: 1 call for <=20 Qs, or 2–3 Exam-Lane parallel calls for 25–50 Qs
+  if (targetCount <= 20 || k === 1) {
+    if (targetCount <= 25) return [{ size: targetCount, media: pages, pageIdx: 0, adaptiveMax: false, focus: "" }];
+    const slots = targetCount <= 35 ? 2 : 3;
+    const sizes = cbtDistributeCounts(targetCount, slots);
+    const lanes = cbtGetExamLanePrompts(slots, levelKey);
+    return sizes.map((sz, i) => ({ size: sz, media: pages, pageIdx: i, adaptiveMax: false, focus: lanes[i] }));
+  }
+
+  const workerCount = targetCount >= 35 && k >= 3 ? 3 : 2;
   const sizes = cbtDistributeCounts(targetCount, workerCount);
   const lanes = cbtGetExamLanePrompts(workerCount, levelKey);
-  return sizes.map((sz, i) => ({ size: sz, media: pages, focus: lanes[i] }));
+  return sizes.map((sz, i) => ({ size: sz, media: pages, pageIdx: i, adaptiveMax: false, focus: lanes[i] }));
 }
 
 async function cbtRunTurboVisionGeneration({
@@ -474,6 +540,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
                     thinkingLevel: "LOW",
                     thinkingBudget: 1024,
                     timeoutMs: 55000,
+                    isolateKey: true,
                     stream: true,
                     onStreamProgress: (cnt, model) => {
                       if (cnt > batchCounts[job.jIdx]) batchCounts[job.jIdx] = cnt;
@@ -521,6 +588,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
         thinkingLevel: "LOW",
         thinkingBudget: 1024,
         timeoutMs: 55000,
+        isolateKey: true,
         stream: true,
         onStreamProgress: (cnt, model) => {
           onStatus(cnt > 0 ? `🎯 ${model} • ${cnt} MCQs extract ho gaye...` : `🎯 ${model} • Extracting...`);
@@ -544,21 +612,22 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
   const jobs = cbtPlanParallelGenJobs(targetCount, apiKeys.length, mediaParts, levelKey);
   const canParallel = jobs.length > 1 && apiKeys.length >= 2;
   const collected = [];
+  const chunkResults = new Array(jobs.length).fill(null);
+  const chunkFailed = new Array(jobs.length).fill(false);
+  const workerCnt = canParallel ? Math.min(apiKeys.length, jobs.length, 4) : 1;
 
   if (canParallel) {
     const chunkProgress = new Array(jobs.length).fill(0);
-    const chunkResults = new Array(jobs.length).fill(null);
-    const workerCnt = Math.min(apiKeys.length, jobs.length, 3);
     let nextJobPtr = 0;
     let firstErr = null;
 
     const reportGenProgress = (model, tag) => {
-      const estDone = Math.min(targetCount, chunkProgress.reduce((a, b) => a + b, 0));
+      const estDone = chunkProgress.reduce((a, b) => a + b, 0);
       if (estDone > 0) {
-        onStatus(`⚡ ${model} (${workerCnt} Keys Parallel) • ${estDone}/${targetCount} Exam Qs ban rahe hain...`);
+        onStatus(`⚡ ${model} (${jobs.length}p • ${workerCnt} Keys) • ${Math.min(estDone, targetCount)}/${targetCount} Exam Qs ban rahe hain...`);
       } else {
         const t = tag ? ` (${tag})` : "";
-        onStatus(`🧠 ${model}${t} • ${workerCnt} Keys par ${targetCount} Qs ban rahe hain...`);
+        onStatus(`🧠 ${model}${t} • ${workerCnt} Keys par ${jobs.length} pages scan ho rahe hain...`);
       }
     };
 
@@ -568,7 +637,14 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           while (nextJobPtr < jobs.length) {
             const jIdx = nextJobPtr++;
             const job = jobs[jIdx];
-            const { systemPrompt, userPrompt } = buildGenerationPrompts(job.size, lang, levelKey, job.focus);
+            const { systemPrompt, userPrompt } = buildGenerationPrompts(
+              job.size,
+              lang,
+              levelKey,
+              job.focus,
+              false,
+              Boolean(job.adaptiveMax)
+            );
             try {
               const resObj = await callGeminiVisionBatch(
                 apiKeys,
@@ -582,6 +658,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
                   thinkingLevel: genThinkLevel,
                   thinkingBudget: genThinkBudget,
                   timeoutMs: 55000,
+                  isolateKey: true,
                   stream: true,
                   onStreamProgress: (cnt, model) => {
                     const capped = Math.min(cnt, job.size);
@@ -592,9 +669,10 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
               );
               lastUsedModel = resObj.usedModel || lastUsedModel;
               chunkResults[jIdx] = resObj.questions || [];
-              chunkProgress[jIdx] = Math.min(job.size, chunkResults[jIdx].length);
+              chunkProgress[jIdx] = chunkResults[jIdx].length;
               reportGenProgress(lastUsedModel, "");
             } catch (err) {
+              chunkFailed[jIdx] = true;
               if (!firstErr) firstErr = err;
             }
           }
@@ -602,57 +680,19 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
       )
     );
 
-    chunkResults.forEach((arr) => {
+    chunkResults.forEach((arr, jIdx) => {
       if (!Array.isArray(arr)) return;
       arr.forEach((q) => {
         if (!cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
+          q._srcPageIdx = jIdx;
           collected.push(q);
         }
       });
     });
 
     if (!collected.length && firstErr) throw firstErr;
-    if (collected.length && typeof onPartialReady === "function") onPartialReady(collected.slice());
-
-    const shortfall = targetCount - collected.length;
-    if (shortfall >= 2 && shortfall <= 20) {
-      const topMedia =
-        mediaParts.length <= 4
-          ? mediaParts
-          : [0, 1, 2, 3].map((idx) => mediaParts[Math.min(mediaParts.length - 1, Math.floor((idx * mediaParts.length) / 4))]);
-      const avoidLines = `\n\nALREADY GENERATED — DO NOT REPEAT ANY OF THESE FACTS OR TOPICS:\n${collected
-        .slice(-30)
-        .map((q, i) => `${i + 1}. ${q.text.slice(0, 80)}`)
-        .join("\n")}`;
-      const { systemPrompt, userPrompt } = buildGenerationPrompts(shortfall, lang, levelKey, avoidLines);
-      try {
-        onStatus(`⚡ ${lastUsedModel} • Bache hue ${shortfall} high-yield Qs poore kar raha hai (${collected.length}/${targetCount})...`);
-        const topRes = await callGeminiVisionBatch(
-          apiKeys,
-          topMedia,
-          systemPrompt,
-          userPrompt,
-          modelPref,
-          (model, tag) => onStatus(`⚡ ${model} (${tag}) • +${shortfall} Qs top-up...`),
-          workerCnt % Math.max(1, apiKeys.length),
-          {
-            thinkingLevel: genThinkLevel,
-            thinkingBudget: genThinkBudget,
-            timeoutMs: 55000,
-            stream: true,
-            onStreamProgress: (cnt, model) => {
-              const totalNow = Math.min(targetCount, collected.length + cnt);
-              onStatus(`⚡ ${model} • ${totalNow}/${targetCount} Qs ban rahe hain...`);
-            }
-          }
-        );
-        lastUsedModel = topRes.usedModel || lastUsedModel;
-        (topRes.questions || []).forEach((q) => {
-          if (collected.length < targetCount && !cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
-            collected.push(q);
-          }
-        });
-      } catch (_) {}
+    if (collected.length && typeof onPartialReady === "function") {
+      onPartialReady(cbtSelectBestExamQuestions(collected, targetCount));
     }
   } else {
     for (let b = 0; b < jobs.length; b++) {
@@ -664,7 +704,14 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
               .map((q, i) => `${i + 1}. ${q.text.slice(0, 80)}`)
               .join("\n")}`
           : "");
-      const { systemPrompt, userPrompt } = buildGenerationPrompts(batchSize, lang, levelKey, avoidLines);
+      const { systemPrompt, userPrompt } = buildGenerationPrompts(
+        batchSize,
+        lang,
+        levelKey,
+        avoidLines,
+        false,
+        Boolean(jobs[b].adaptiveMax)
+      );
 
       try {
         const resObj = await callGeminiVisionBatch(
@@ -682,6 +729,7 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
             thinkingLevel: genThinkLevel,
             thinkingBudget: genThinkBudget,
             timeoutMs: 55000,
+            isolateKey: true,
             stream: true,
             onStreamProgress: (cnt, model) => {
               const doneAll = Math.min(targetCount, collected.length + Math.min(cnt, batchSize));
@@ -694,20 +742,96 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
           }
         );
         lastUsedModel = resObj.usedModel || lastUsedModel;
-        (resObj.questions || []).forEach((q) => {
+        chunkResults[b] = resObj.questions || [];
+        chunkResults[b].forEach((q) => {
           if (!cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
+            q._srcPageIdx = b;
             collected.push(q);
           }
         });
-        if (collected.length && typeof onPartialReady === "function") onPartialReady(collected.slice());
+        if (collected.length && typeof onPartialReady === "function") {
+          onPartialReady(cbtSelectBestExamQuestions(collected, targetCount));
+        }
       } catch (batchErr) {
+        chunkFailed[b] = true;
         if (collected.length > 0) break;
         throw batchErr;
       }
     }
   }
 
-  return { questions: collected.slice(0, targetCount), usedModel: lastUsedModel };
+  // Universal Auto Top-Up: If combined unique Qs < targetCount, use a SPARE key to fill the shortfall!
+  const shortfall = targetCount - collected.length;
+  if (collected.length > 0 && shortfall >= 1) {
+    const topUpAsk = Math.min(shortfall, 25);
+    const seenMediaData = new Set();
+    let topMedia = [];
+    const pushUniqueMedia = (arr) => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach((m) => {
+        if (!m || !m.data || topMedia.length >= 4) return;
+        const sig = String(m.data).slice(0, 64);
+        if (!seenMediaData.has(sig)) {
+          seenMediaData.add(sig);
+          topMedia.push(m);
+        }
+      });
+    };
+
+    // 1st priority: any page whose worker failed
+    jobs.forEach((job, jIdx) => {
+      if (chunkFailed[jIdx]) pushUniqueMedia(job.media);
+    });
+    // 2nd priority: densest pages (pages that yielded the most genuine exam questions)
+    if (!topMedia.length) {
+      const denseJobs = jobs
+        .map((job, jIdx) => ({ job, yieldCnt: (chunkResults[jIdx] || []).length }))
+        .sort((a, b) => b.yieldCnt - a.yieldCnt)
+        .slice(0, Math.min(3, jobs.length));
+      denseJobs.forEach((d) => pushUniqueMedia(d.job.media));
+    }
+    if (!topMedia.length) pushUniqueMedia(mediaParts.slice(0, 4));
+
+    const avoidLines = `\n\nALREADY GENERATED (${collected.length} Qs) — DO NOT REPEAT ANY OF THESE FACTS OR TOPICS:\n${collected
+      .slice(-35)
+      .map((q, i) => `${i + 1}. ${q.text.slice(0, 80)}`)
+      .join("\n")}`;
+    const { systemPrompt, userPrompt } = buildGenerationPrompts(topUpAsk, lang, levelKey, avoidLines, false, false);
+    const spareKeyIdx = workerCnt < apiKeys.length ? workerCnt : 0;
+    try {
+      onStatus(`⚡ Spare K${spareKeyIdx + 1} • Bache hue ${topUpAsk} high-yield Qs poore kar raha hai (${collected.length}/${targetCount})...`);
+      const topRes = await callGeminiVisionBatch(
+        apiKeys,
+        topMedia,
+        systemPrompt,
+        userPrompt,
+        modelPref,
+        (model, tag) => onStatus(`⚡ ${model} (${tag}) • +${topUpAsk} Qs top-up...`),
+        spareKeyIdx,
+        {
+          thinkingLevel: genThinkLevel,
+          thinkingBudget: genThinkBudget,
+          timeoutMs: 55000,
+          isolateKey: true,
+          stream: true,
+          onStreamProgress: (cnt, model) => {
+            const totalNow = Math.min(targetCount, collected.length + cnt);
+            onStatus(`⚡ ${model} • ${totalNow}/${targetCount} Qs ban rahe hain...`);
+          }
+        }
+      );
+      lastUsedModel = topRes.usedModel || lastUsedModel;
+      (topRes.questions || []).forEach((q) => {
+        if (collected.length < targetCount && !cbtP2IsNearDuplicateQ(q, seenExact, seenTokens)) {
+          collected.push(q);
+        }
+      });
+    } catch (_) {}
+  }
+
+  // If multiple keys together produced MORE than targetCount, pick the BEST N exam questions!
+  const bestFinal = cbtSelectBestExamQuestions(collected, targetCount);
+  return { questions: bestFinal, usedModel: lastUsedModel };
 }
 
 /* --- 2A. GROUP / ADMIN TEST BUILDER AI GENERATOR --- */
@@ -2374,10 +2498,10 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
 
     outEl.innerHTML = `
       <div class="vault-ans-box" style="margin-top:7px;font-size:11.5px;line-height:1.55;">
-        <div><b>⚡ Engine v4.8:</b> TCS RRB/SSC Exam-Setter + Diagram Engine (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
+        <div><b>⚡ Engine v4.9:</b> 1-Page-Per-Key Isolated + Diagram Engine (${apiKeys.length} ${apiKeys.length > 1 ? "Keys" : "Key"})</div>
         <div><b>🔑 Keys:</b> ${keysBadgeHtml}</div>
         ${rowsHtml}
-        <div class="muted" style="font-size:10.5px;margin-top:4px;">Priority: 4-Hydrogen → 3.8-Flash → 3.6-Flash (Lite & 3.7 alias removed).</div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px;">Per-Key Isolation ON: 4-Hydrogen → 3.8-Flash → 3.6-Flash (1 key ka 503 dusri keys ko affect nahi karega).</div>
       </div>`;
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
