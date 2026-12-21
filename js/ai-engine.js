@@ -1,3 +1,4 @@
+
 /* =========================================================
    UNIFIED AI ENGINE v4.9 (js/ai-engine.js) — Per-Key Isolated Top-3 Elite
    - Strictly 3 REAL Non-Deprecated Elite Models ONLY:
@@ -559,6 +560,9 @@ async function cbtCallGeminiUnified({
   onStreamProgress = null,
   onModelSwitch = null
 }) {
+  if (!Array.isArray(apiKeys) || !apiKeys.length) {
+    throw new Error("Koi valid Gemini API key nahi mili.");
+  }
   const { tier1, judge, searchFree } = await getLiveGeminiModels(apiKeys);
 
   const resolvedLevel = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
@@ -782,6 +786,21 @@ async function cbtCallGeminiUnified({
       if (!uri || seenUris.has(uri)) return;
       seenUris.add(uri);
       groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
+    });
+    const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
+    const parts = (cand && cand.content && cand.content.parts) || [];
+    const nonThoughtOut = parts
+      .filter((p) => p && p.text && !p.thought)
+      .map((p) => p.text)
+      .join("");
+    const allOut = parts
+      .filter((p) => p && p.text)
+      .map((p) => p.text)
+      .join("");
+    const rawOut = (nonThoughtOut || allOut).trim();
+    return { rawOut, finReason, groundingSources, webSearchQueries };
+  };
+
   const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false, maxKeysToTry = 0) => {
     if (!Array.isArray(modelList) || !modelList.length) return null;
 
