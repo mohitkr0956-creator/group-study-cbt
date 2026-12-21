@@ -389,6 +389,21 @@ function cbtGetExamLanePrompts(slots, levelKey = "ssc") {
       "\n\nEXAM LANE 1 OF 2 (STRICT — NO OVERLAP): Focus ONLY on crisp TCS RRB/SSC Direct & Application MCQs from Tables, Formulas, SI/Derived Units, Dimensional Formulas, Powers of 10 / Micro-Numericals, Exact Dates/Articles, and Match-the-Pairs. Skip chapter intro.",
       "\n\nEXAM LANE 2 OF 2 (STRICT — NO OVERLAP): Focus ONLY on TCS Exam-Trap & Elimination MCQs: Negative ('कौन-सा गलत / NOT / सही सुमेलित नहीं है'), Odd-One-Out, Exceptions, and 1–2 concise high-yield 2-Statement checks. Skip chapter intro."
     ];
+  }
+
+  const threeLanes = [
+    "\n\nEXAM LANE 1 OF 3 (STRICT — NO OVERLAP): Focus ONLY on Tables, SI/Derived Units, Dimensional Formulas, Powers of 10, Exact Dates, Articles, and Core Direct TCS MCQs. Skip chapter intro.",
+    "\n\nEXAM LANE 2 OF 3 (STRICT — NO OVERLAP): Focus ONLY on TCS Exam-Traps, Negative/Incorrect-Pair MCQs ('कौन-सा गलत / NOT'), Odd-One-Out, and Exceptions. Skip chapter intro.",
+    "\n\nEXAM LANE 3 OF 3 (STRICT — NO OVERLAP): Focus ONLY on Match-the-Pairs (सूची-I / सूची-II), Formula Applications / Micro-Numericals, and Concise 2-Statement Conceptual Checks. Skip chapter intro."
+  ];
+  return threeLanes.slice(0, Math.max(1, slots));
+}
+
+function cbtPlanParallelGenJobs(targetCount, keyCount, mediaParts, levelKey = "ssc") {
+  const k = Math.max(1, Number(keyCount) || 1);
+  const pages = Array.isArray(mediaParts) ? mediaParts : [];
+  const allImagePages = pages.length > 0 && pages.every((p) => p && p.mimeType !== "application/pdf");
+
   // 1A) 2 PHOTOS + HIGH TARGET (35–50 Qs) + 4+ KEYS:
   // Split into 4 parallel workers (2 distinct Exam Lanes per page) so 50 Qs finish in 1 fast round!
   if (allImagePages && pages.length === 2 && targetCount >= 35 && k >= 4) {
