@@ -1,5 +1,5 @@
 
-/* GapShap CBT AI v5.0 | classic script, load before phase2-patch.js.
+/* GapShap CBT AI v5.1 | classic script, load before phase2-patch.js.
    Requests are isolated by actual key, including after key reordering.
    Configuration is a strict allowlist. Model listing is diagnostic only. */
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
@@ -1006,7 +1006,10 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     userPrompt,
     modelPref: modelPref || "smart",
     useJudgeTier: false,
-    responseSchema: opts?.validateGenerated ? CBT_AI_SCHEMAS.generated : CBT_AI_SCHEMAS.mcqArray,
+    // Keep shared schemas immutable. A fill request may use fewer slots when the page is exhausted.
+    responseSchema: !opts?.validateGenerated ? CBT_AI_SCHEMAS.mcqArray :
+      Number.isSafeInteger(opts.maxNewQuestions) && opts.maxNewQuestions > 0 ?
+        { ...CBT_AI_SCHEMAS.generated, maxItems: opts.maxNewQuestions } : CBT_AI_SCHEMAS.generated,
     thinkingLevel: tLevel,
     thinkingBudget: tBudget,
     temperature: 0.4,
