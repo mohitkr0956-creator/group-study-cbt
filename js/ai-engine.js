@@ -1,80 +1,69 @@
 
-/* =========================================================
-   UNIFIED AI ENGINE v4.9 (js/ai-engine.js) — Per-Key Isolated Top-3 Elite
-   - Strictly 3 REAL Non-Deprecated Elite Models ONLY:
-     gemini-4-hydrogen (#1) -> gemini-3.8-flash (#2) -> gemini-3.6-flash (#3)
-   - PER-KEY ISOLATION: A 503 / 429 / Timeout on Key 1 NEVER blocks Key 2–5!
-     Each key switches models independently (4-hydrogen -> 3.8-flash -> 3.6-flash),
-     borrowing a spare idle key ONLY if all 3 models fail on its own key.
-   - Safe 55s header timeout + clean JSON streaming (includeThoughts: false)
-   - In-Flight Key Lock + Auto Client-Side PDF.js Page Splitter (up to 12 pages)
-   - Scales smoothly up to 5 Free API Keys
-========================================================= */
-
+/* GapShap CBT AI v5.0 | classic script, load before phase2-patch.js.
+   Requests are isolated by actual key, including after key reordering.
+   Configuration is a strict allowlist. Model listing is diagnostic only. */
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
 const CBT_AI_MODELS_SESS_KEY = "cbt_ai_models_cache_v49";
 const CBT_AI_MODEL_CB_SESS_KEY = "cbt_ai_model_cb_v49";
-
-// Live model discovery cache & health maps
+const CBT_AI_TOP3 = Object.freeze(["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"]);
 let aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
-let aiLiveModelsByKey = {};       // key -> Set(modelNames)
-let aiKeyModelSupport = {};       // model -> Set(keyIdx)
 let aiLastGoodMainModel = "";
 let aiGlobalKeyCursor = 0;
-let aiModelCooldown = {};         // model -> timestamp ms (real HTTP 503/500 circuit breaker ONLY)
-let aiModelKeyCooldown = {};      // `${model}::${keyIdx}` -> timestamp ms (per-key 429 RPM)
-let aiModelKeyDailyDead = {};     // `${model}::${keyIdx}` -> true (per-key daily dead)
-let aiInFlightPairs = {};         // `${model}::${keyIdx}` -> active count (prevents cross-worker 429)
-let aiThinkLevelModels = {};      // dynamic override map
-let aiNoThinkCfgModels = {};      // model -> true if thinkingConfig rejected completely
-let aiNoIncludeThoughts = {};     // model -> true if includeThoughts rejected
-let aiNoSchemaModels = {};        // model -> true if responseSchema rejected
-let aiNoSearchModels = {};        // `${model}::${keyIdx}` -> true if google_search rejected
+let aiModelCooldown = {}; // premium.js resets this legacy slot on key save. Requests use per-key state.
 let aiPdfJsLoadPromise = null;
+const cbtAiKeyState = new Map();
+const cbtAiBusyKeys = new Set();
+const cbtAiListed = new Map();
 
-function cbtLoadModelCircuitBreaker() {
-  try {
-    const raw = sessionStorage.getItem(CBT_AI_MODEL_CB_SESS_KEY);
-    if (!raw) return;
-    const obj = JSON.parse(raw);
-    const now = Date.now();
-    if (obj && typeof obj === "object") {
-      Object.entries(obj).forEach(([m, ts]) => {
-        if (Number(ts) > now) aiModelCooldown[m] = Number(ts);
-      });
-    }
-  } catch (_) {}
+function cbtAiKeys(keys) {
+  return [...new Set((Array.isArray(keys) ? keys : [keys]).map(k => String(k || "").trim()).filter(Boolean))];
 }
-
-function cbtSaveModelCircuitBreaker() {
-  try {
-    const now = Date.now();
-    const active = {};
-    Object.entries(aiModelCooldown || {}).forEach(([m, ts]) => {
-      if (Number(ts) > now) active[m] = Number(ts);
-    });
-    sessionStorage.setItem(CBT_AI_MODEL_CB_SESS_KEY, JSON.stringify(active));
-  } catch (_) {}
+function cbtAiState(key) {
+  if (!cbtAiKeyState.has(key)) {
+    cbtAiKeyState.set(key, { cooldown: {}, cause: {}, blockedUntil: 0, blockedCode: "", features: {} });
+  }
+  return cbtAiKeyState.get(key);
 }
-
-function cbtTripModelCircuitBreaker(model, durationMs = 90000) {
-  if (!model) return;
-  aiModelCooldown[model] = Date.now() + durationMs;
-  cbtSaveModelCircuitBreaker();
-}
-
 function cbtClearAiHealthCache() {
-  aiModelCooldown = {};
-  aiModelKeyCooldown = {};
-  aiModelKeyDailyDead = {};
-  aiInFlightPairs = {};
+  cbtAiKeyState.clear();
+  cbtAiListed.clear();
+  aiLastGoodMainModel = "";
+  aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [], searchFree: [] };
+  // Do not drop locks held by running requests.
   try {
     sessionStorage.removeItem(CBT_AI_MODEL_CB_SESS_KEY);
-    sessionStorage.removeItem(CBT_AI_MODELS_SESS_KEY);
+    sessionStorage.removeItem(CBT_AI_MODELS_SESS_KEY); // v4.9 embedded raw keys in the cache signature
   } catch (_) {}
 }
+cbtClearAiHealthCache();
 
-cbtLoadModelCircuitBreaker();
+function cbtAiTimeout() {
+  return Object.assign(new Error("AI time limit reached"), { name: "AbortError", code: "TIMEOUT" });
+}
+
+// Also handles a stalled stream or a fetch implementation that ignores abort.
+async function cbtAiUntil(promise, deadline, controller) {
+  const ms = deadline - Date.now();
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(cbtAiTimeout());
+        if (controller) controller.abort();
+      }, Math.max(0, ms));
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function cbtAiNotify(fn, ...args) {
+  if (typeof fn === "function") {
+    try { fn(...args); } catch (_) { /* Rendering cannot turn a successful call into a retry. */ }
+  }
+}
+function cbtAiError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 /* =========================================================
    1. STRICT JSON SCHEMAS (OPENAPI / GEMINI STRUCTURED OUTPUT)
@@ -160,166 +149,76 @@ const CBT_AI_SCHEMAS = {
   }
 };
 
-/* =========================================================
-   2. LIVE MULTI-KEY MODEL DISCOVERY (STRICTLY TOP-3 REAL MODELS)
-   - Priority: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.6-flash
-   - BLOCKED: gemini-3.7-flash (deprecated alias!), 3-flash-preview, all Lite
-========================================================= */
+// Generated rows carry an option-by-option check for negative stems. OCR keeps its original schema.
+CBT_AI_SCHEMAS.generated = JSON.parse(JSON.stringify(CBT_AI_SCHEMAS.mcqArray));
+CBT_AI_SCHEMAS.generated.items.properties.optionTruth = { type: "STRING" };
+CBT_AI_SCHEMAS.generated.items.required.push("optionTruth", "priority");
+
+/* Explicit diagnostics. Listing models is not a prerequisite to sending a page. */
 function cbtIsPaidOnlyGeminiModel(name) {
   return /(4-neon|4-carbon|4-argon|3\.1-pro|3-pro|pro-preview)/i.test(String(name || ""));
 }
-
 function cbtIsBlockedWeakGeminiModel(name) {
-  const n = String(name || "");
-  if (/^gemini-(1\.|2\.0|2\.5-pro|3\.0|3\.1|3\.5|3\.7|3-flash)/i.test(n)) return true;
-  if (/^gemini-2\.5-flash(?!-lite)/i.test(n)) return true;
-  if (n.includes("lite") && n !== "gemini-2.5-flash-lite") return true;
-  return false;
+  return !CBT_AI_TOP3.includes(String(name || "").replace(/^models\//, ""));
 }
-
 async function cbtFetchModelsForSingleKey(apiKey) {
   if (!apiKey) return [];
-  if (aiLiveModelsByKey[apiKey]) return Array.from(aiLiveModelsByKey[apiKey]);
-
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
-  if (!res.ok) return [];
-  const data = await res.json();
-  const rawModels = Array.isArray(data.models) ? data.models : [];
-
-  const usable = rawModels
-    .filter((m) => {
-      const name = (m.name || "").replace(/^models\//, "");
-      const methods = m.supportedGenerationMethods || [];
-      if (!methods.includes("generateContent")) return false;
-      if (!name.startsWith("gemini-")) return false;
-      if (/(embedding|imagen|veo|tts|audio|live|robotics|computer-use|aqa|image|nano|transcribe|omni|decision|argon|lyria|genie)/i.test(name)) {
-        return false;
-      }
-      if (cbtIsPaidOnlyGeminiModel(name) || cbtIsBlockedWeakGeminiModel(name)) return false;
-      return name.includes("hydrogen") || name.includes("flash");
-    })
-    .map((m) => (m.name || "").replace(/^models\//, ""));
-
-  const unique = Array.from(new Set(usable));
-  aiLiveModelsByKey[apiKey] = new Set(unique);
-  return unique;
+  const cached = cbtAiListed.get(apiKey);
+  if (cached && cached.until > Date.now()) return cached.models.slice();
+  const ctrl = new AbortController();
+  const until = Date.now() + 5000;
+  const names = new Set();
+  let token = "";
+  do {
+    if (Date.now() >= until) throw cbtAiTimeout();
+    const url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000" +
+      (token ? "&pageToken=" + encodeURIComponent(token) : "");
+    const res = await cbtAiUntil(fetch(url, { headers: { "x-goog-api-key": apiKey }, signal: ctrl.signal }), until, ctrl);
+    if (!res.ok) {
+      ctrl.abort();
+      throw cbtAiError("LIST", "HTTP " + res.status);
+    }
+    const body = await cbtAiUntil(res.json(), until, ctrl);
+    for (const m of body.models || []) {
+      if ((m.supportedGenerationMethods || []).includes("generateContent")) names.add(String(m.name).replace(/^models\//, ""));
+    }
+    token = body.nextPageToken;
+  } while (token && !CBT_AI_TOP3.every(m => names.has(m)));
+  const models = CBT_AI_TOP3.filter(m => names.has(m));
+  cbtAiListed.set(apiKey, { models, until: Date.now() + 300000 });
+  return models.slice();
+}
+async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
+  const keys = cbtAiKeys(apiKeyOrKeys);
+  if (opts.force) keys.forEach(key => cbtAiListed.delete(key));
+  const perKey = await Promise.all(keys.map(async key => {
+    try { return await cbtFetchModelsForSingleKey(key); } catch (_) { return null; }
+  }));
+  const available = CBT_AI_TOP3.filter(m => perKey.some(list => list && list.includes(m)));
+  const order = available.length ? available : CBT_AI_TOP3.slice();
+  aiLiveModelsCache = { key: "top3", tier1: order, judge: order.slice(), tier2: [], searchFree: [], perKey };
+  return aiLiveModelsCache;
 }
 
-async function getLiveGeminiModels(apiKeyOrKeys, opts = {}) {
-  const keys = Array.isArray(apiKeyOrKeys)
-    ? apiKeyOrKeys.map((k) => String(k || "").trim()).filter(Boolean)
-    : apiKeyOrKeys
-    ? [String(apiKeyOrKeys).trim()]
-    : [];
-
-  const cacheSig = `free_v49_top3::${keys.join("|")}`;
-
-  if (!aiLiveModelsCache.key || opts.force) {
-    aiLiveModelsByKey = {};
-    aiKeyModelSupport = {};
+// Only closed top-level objects can be recovered. Ignore braces inside escaped strings.
+function cbtAiClosedRows(text) {
+  const rows = [];
+  let depth = 0, quote = false, escape = false, start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') quote = false;
+      continue;
+    }
+    if (ch === '"') quote = true;
+    if (ch === "{" && depth++ === 0) start = i;
+    if (ch === "}" && depth > 0 && --depth === 0) {
+      try { rows.push(JSON.parse(text.slice(start, i + 1))); } catch (_) {}
+    }
   }
-
-  if (
-    !opts.force &&
-    aiLiveModelsCache.key === cacheSig &&
-    aiLiveModelsCache.tier1.length
-  ) {
-    return aiLiveModelsCache;
-  }
-
-  if (!opts.force && keys.length) {
-    try {
-      const rawSess = sessionStorage.getItem(CBT_AI_MODELS_SESS_KEY);
-      if (rawSess) {
-        const parsed = JSON.parse(rawSess);
-        if (parsed && parsed.key === cacheSig && Date.now() - (parsed.savedAt || 0) < 30 * 60 * 1000) {
-          aiLiveModelsCache = {
-            key: parsed.key,
-            tier1: (parsed.tier1 || []).filter((n) => !cbtIsBlockedWeakGeminiModel(n)),
-            judge: (parsed.judge || []).filter((n) => !cbtIsBlockedWeakGeminiModel(n)),
-            tier2: [],
-            searchFree: parsed.searchFree || []
-          };
-          if (aiLiveModelsCache.tier1.length) return aiLiveModelsCache;
-        }
-      }
-    } catch (_) {}
-  }
-
-  const fallback = {
-    key: cacheSig,
-    tier1: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    judge: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash"],
-    tier2: [],
-    searchFree: []
-  };
-
-  if (!keys.length) return fallback;
-
-  try {
-    const perKeyLists = await Promise.all(
-      keys.map((k) => cbtFetchModelsForSingleKey(k).catch(() => []))
-    );
-
-    aiKeyModelSupport = {};
-    const allDiscovered = new Set();
-    perKeyLists.forEach((list, kIdx) => {
-      list.forEach((mName) => {
-        allDiscovered.add(mName);
-        if (!aiKeyModelSupport[mName]) aiKeyModelSupport[mName] = new Set();
-        aiKeyModelSupport[mName].add(kIdx);
-      });
-    });
-
-    const unique = Array.from(allDiscovered);
-    if (!unique.length) return fallback;
-
-    const allowedForTier = unique.filter((n) => !cbtIsPaidOnlyGeminiModel(n) && !cbtIsBlockedWeakGeminiModel(n));
-
-    // STRICT TOP-3 ELITE PRIORITY: 4-Hydrogen (#1) -> 3.8-Flash (#2) -> 3.6-Flash (#3)
-    const tier1 = allowedForTier
-      .filter((n) => !n.includes("lite"))
-      .sort((a, b) => {
-        const rank = (x) => {
-          let s = 0;
-          if (x === "gemini-4-hydrogen") s += 320;
-          else if (x.includes("4-hydrogen")) s += 310;
-          else if (/^gemini-4/i.test(x)) s += 295;
-          else if (x === "gemini-3.9-flash") s += 280;
-          else if (x === "gemini-3.8-flash") s += 260;
-          else if (x.includes("3.8-flash")) s += 250;
-          else if (x === "gemini-3.6-flash") s += 230;
-          else if (x.includes("3.6-flash")) s += 220;
-          else s += 100;
-          if (x.includes("exp")) s -= 12;
-          return s;
-        };
-        return rank(b) - rank(a);
-      })
-      .slice(0, 3);
-
-    const judge = tier1.slice();
-    const searchFree = unique.filter((n) => n === "gemini-2.5-flash-lite");
-
-    aiLiveModelsCache = {
-      key: cacheSig,
-      tier1: tier1.length ? tier1 : fallback.tier1,
-      judge: judge.length ? judge : fallback.judge,
-      tier2: [],
-      searchFree
-    };
-
-    try {
-      sessionStorage.setItem(
-        CBT_AI_MODELS_SESS_KEY,
-        JSON.stringify({ ...aiLiveModelsCache, savedAt: Date.now() })
-      );
-    } catch (_) {}
-
-    return aiLiveModelsCache;
-  } catch (_) {
-    return fallback;
-  }
+  return rows;
 }
 
 /* =========================================================
@@ -365,11 +264,7 @@ function cbtUnwrapJsonArray(rawText) {
     } catch (__) {}
   }
 
-  if (typeof recoverPartialJsonObjects === "function") {
-    const rec = recoverPartialJsonObjects(cleaned);
-    if (Array.isArray(rec) && rec.length) return rec;
-  }
-  return [];
+  return cbtAiClosedRows(cleaned);
 }
 
 /* =========================================================
@@ -429,28 +324,30 @@ async function cbtRenderPdfToPageJpegs(file, opts = {}) {
   }
 
   const parts = [];
-  for (let p = 1; p <= renderCount; p++) {
-    if (onProgress) onProgress(`📄 PDF Page ${p}/${renderCount} taiyaar ho raha hai...`);
-    const page = await pdfDoc.getPage(p);
-    const vp0 = page.getViewport({ scale: 1 });
-    const baseMax = Math.max(vp0.width || 1, vp0.height || 1);
-    const scale = Math.min(1.8, maxDim / baseMax);
-    const vp = page.getViewport({ scale });
+  try {
+    for (let p = 1; p <= renderCount; p++) {
+      if (onProgress) onProgress(`📄 PDF Page ${p}/${renderCount} taiyaar ho raha hai...`);
+      if (opts.deadlineMs && Date.now() >= opts.deadlineMs) throw cbtAiTimeout();
+      const page = await pdfDoc.getPage(p);
+      const vp0 = page.getViewport({ scale: 1 });
+      const baseMax = Math.max(vp0.width || 1, vp0.height || 1);
+      const scale = Math.min(1.8, maxDim / baseMax);
+      const vp = page.getViewport({ scale });
 
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(vp.width));
-    canvas.height = Math.max(1, Math.round(vp.height));
-    const ctx = canvas.getContext("2d");
-    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+      const ctx = canvas.getContext("2d");
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-    const dataUrl = canvas.toDataURL("image/jpeg", quality);
-    parts.push({ mimeType: "image/jpeg", data: dataUrl.split(",")[1], pageNum: p });
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      parts.push({ mimeType: "image/jpeg", data: dataUrl.split(",")[1], pageNum: p });
 
-    canvas.width = 0;
-    canvas.height = 0;
-  }
+      canvas.width = 0;
+      canvas.height = 0;
+    }
 
-  try { await pdfDoc.destroy(); } catch (_) {}
+  } finally { try { await pdfDoc.destroy(); } catch (_) {} }
   return parts;
 }
 
@@ -489,6 +386,7 @@ async function prepareMediaPartsForAi(files, opts = {}) {
   const outParts = [];
 
   for (let i = 0; i < list.length; i++) {
+    if (opts.deadlineMs && Date.now() >= opts.deadlineMs) throw cbtAiTimeout();
     const f = list[i];
     if (!f) continue;
     const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name || "");
@@ -498,10 +396,12 @@ async function prepareMediaPartsForAi(files, opts = {}) {
           maxDim,
           quality,
           maxPdfPages: opts.maxPdfPages || 12,
+          deadlineMs: opts.deadlineMs,
           onProgress: opts.onProgress
         });
         outParts.push(...renderedPages);
       } catch (pdfErr) {
+        if (pdfErr.name === "AbortError" || (opts.deadlineMs && Date.now() >= opts.deadlineMs)) throw pdfErr;
         if (f.size <= 12 * 1024 * 1024) {
           outParts.push(await readPdfAsBase64ForAi(f));
         } else {
@@ -539,525 +439,219 @@ function cbtGetThinkingForTier1Model(model, baseLevel) {
   return lvl;
 }
 
-async function cbtCallGeminiUnified({
-  apiKeys,
-  mediaParts = [],
-  systemPrompt,
-  userPrompt,
-  modelPref = "smart",
-  useJudgeTier = false,
-  preferLite = false,
-  useGoogleSearch = false,
-  responseSchema = null,
-  thinkingLevel = "",
-  thinkingBudget = 1024,
-  temperature = 0.15,
-  maxOutputTokens = 65536,
-  timeoutMs = 55000,
-  keyStartOffset = -1,
-  isolateKey = true,
-  stream = true,
-  onStreamProgress = null,
-  onModelSwitch = null
-}) {
-  if (!Array.isArray(apiKeys) || !apiKeys.length) {
-    throw new Error("Koi valid Gemini API key nahi mili.");
+async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onProgress, trace) {
+  let rawOut = "", finReason = "", streamError = null;
+  const groundingSources = [], webSearchQueries = [];
+  let reported = 0;
+  function accept(obj) {
+    if (obj && obj.error) {
+      const code = Number(obj.error.code) || 500;
+      throw cbtAiError("HTTP_" + code, "HTTP " + code);
+    }
+    if (obj?.promptFeedback?.blockReason) throw cbtAiError("BLOCKED", "Content blocked");
+    const cand = obj?.candidates?.[0];
+    if (!cand) return;
+    if (cand.finishReason) finReason = cand.finishReason;
+    if (finReason && !["STOP", "MAX_TOKENS", "FINISH_REASON_UNSPECIFIED"].includes(finReason)) {
+      throw cbtAiError("BLOCKED", "Incomplete or blocked response");
+    }
+    for (const ch of cand.groundingMetadata?.groundingChunks || []) {
+      const uri = String(ch?.web?.uri || "").trim();
+      if (/^https?:\/\//i.test(uri) && !groundingSources.some(x => x.uri === uri)) {
+        groundingSources.push({ title: String(ch.web.title || "Google Source"), uri });
+      }
+    }
+    for (const query of cand.groundingMetadata?.webSearchQueries || []) {
+      if (query && !webSearchQueries.includes(query)) webSearchQueries.push(query);
+    }
+    let added = "";
+    for (const p of cand.content?.parts || []) {
+      if (p?.text && !p.thought) added += p.text;
+    }
+    if (!added) return;
+    if (!rawOut) trace.firstTextMs = Date.now() - trace.start;
+    const suffix = rawOut.slice(-20);
+    rawOut += added;
+    // Count newly emitted field names, even if split across network chunks.
+    const count = s => (s.match(/"(?:text|idx)"\s*:/g) || []).length;
+    const delta = count(suffix + added) - count(suffix);
+    if (delta > 0) cbtAiNotify(onProgress, reported += delta, model, "writing");
   }
-  const { tier1, judge, searchFree } = await getLiveGeminiModels(apiKeys);
-
-  const resolvedLevel = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
-
-  // STRICT TOP-3 REAL MODELS: 4-Hydrogen -> 3.8-Flash -> 3.6-Flash
-  const primaryPool = (useJudgeTier || useGoogleSearch) ? judge : tier1;
-  const mainOrdered = primaryPool.slice();
-
-  const hasExplicitKey = typeof keyStartOffset === "number" && keyStartOffset >= 0;
-  const startOff = hasExplicitKey
-    ? keyStartOffset % Math.max(1, apiKeys.length)
-    : aiGlobalKeyCursor++ % Math.max(1, apiKeys.length);
-  const baseKeyOrder = apiKeys.map((_, i) => (i + startOff) % apiKeys.length);
-
-  // Global cooldown is ONLY tripped on 404 (model doesn't exist), NEVER on 503/429/Timeout
-  const isModelMissingGlobal = (model) => Boolean(aiModelCooldown[model] && aiModelCooldown[model] > Date.now());
-
-  const isPairHealthy = (model, kIdx) => {
-    const pk = `${model}::${kIdx}`;
-    if (aiModelKeyDailyDead[pk]) return false;
-    if (aiModelKeyCooldown[pk] && aiModelKeyCooldown[pk] > Date.now()) return false;
-    if (model === "gemini-2.5-flash-lite" && aiKeyModelSupport[model] && !aiKeyModelSupport[model].has(kIdx)) {
-      return false;
-    }
-    return true;
-  };
-
-  const waitWithCountdown = async (totalSec, reasonLabel, nextModel) => {
-    const secs = Math.max(2, Math.round(totalSec));
-    for (let left = secs; left > 0; left--) {
-      if (typeof onModelSwitch === "function") {
-        onModelSwitch(nextModel || "gemini", `${reasonLabel} • ${left}s`);
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  };
-
-  let saw429 = false;
-  let sawMinute429 = false;
-  let saw503 = false;
-  let sawTimeout = false;
-  let sawMaxTokens = false;
-  let skippedByCooldown = 0;
-  let suggestedWaitSec = 0;
-  const attemptLogs = [];
-
-  const sendRequest = async (model, apiKey, useThinkCap, useSchema, useSearch, includeThoughtsOpt = true) => {
-    const isGemini4 = /^gemini-4/i.test(model);
-    const isGemini3 = /^gemini-3/i.test(model);
-    const isGemini25 = /^gemini-2\.5/i.test(model);
-
-    const safeMaxOut = Math.min(65536, Math.max(Number(maxOutputTokens) || 65536, isGemini4 ? 65536 : 32768));
-    const genCfg = { maxOutputTokens: safeMaxOut };
-
-    // Omit temperature on Gemini 3 & 4 (prevents thinking loops)
-    if (!isGemini4 && !isGemini3 && typeof temperature === "number") {
-      genCfg.temperature = temperature;
-    }
-
-    if (useSchema && responseSchema && !aiNoSchemaModels[model]) {
-      genCfg.responseMimeType = "application/json";
-      genCfg.responseSchema = responseSchema;
-    } else if (!useSearch) {
-      genCfg.responseMimeType = "application/json";
-    }
-
-    const useStreamNow = Boolean(stream && typeof TextDecoder !== "undefined");
-
-    if (useThinkCap && !aiNoThinkCfgModels[model]) {
-      if (isGemini4 || isGemini3 || aiThinkLevelModels[model]) {
-        const lvl = cbtGetThinkingForTier1Model(model, resolvedLevel);
-        if (lvl) {
-          genCfg.thinkingConfig = { thinkingLevel: lvl };
-          // Keep includeThoughts: false so 4G bandwidth only streams clean JSON (much faster!)
-          if (includeThoughtsOpt && !aiNoIncludeThoughts[model]) {
-            genCfg.thinkingConfig.includeThoughts = false;
-          }
-        }
-      } else if (isGemini25 && thinkingBudget > 0) {
-        genCfg.thinkingConfig = { thinkingBudget };
-      }
-    }
-
-    const reqParts = [
-      ...mediaParts.map((p) => ({ inline_data: { mime_type: p.mimeType, data: p.data } })),
-      { text: userPrompt }
-    ];
-
-    const bodyPayload = {
-      system_instruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ parts: reqParts }],
-      generationConfig: genCfg
+  if (streamed && res.body?.getReader && !/application\/json/i.test(res.headers?.get?.("content-type") || "")) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "", doneSignal = false;
+    const line = s => {
+      if (!s.startsWith("data:")) return;
+      s = s.slice(5).trim();
+      if (s === "[DONE]") { doneSignal = true; return; }
+      if (s) accept(JSON.parse(s));
     };
-
-    if (useSearch) {
-      bodyPayload.tools = [{ google_search: {} }];
-    }
-
-    const controller = new AbortController();
-    // Safe timeout (55s–75s): NEVER kills healthy 4-Hydrogen/3.8-Flash mid-thinking,
-    // while genuine 503/429 still returns immediately in 1–3s!
-    const headerTimeout = Math.max(Number(timeoutMs) || 55000, useJudgeTier ? 70000 : 55000);
-
-    const tId = setTimeout(() => controller.abort(), headerTimeout);
     try {
-      const endpoint = useStreamNow ? "streamGenerateContent?alt=sse&" : "generateContent?";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${endpoint}key=${encodeURIComponent(apiKey)}`;
-      const res = await fetch(url, {
-        method: "POST",
-        signal: controller.signal,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(bodyPayload)
-      });
-      clearTimeout(tId);
-      res._cbtStreamed = useStreamNow;
-      res._cbtAbortCtrl = controller;
-      return res;
+      while (!doneSignal) {
+        if (Date.now() >= deadline) throw cbtAiTimeout();
+        const n = await cbtAiUntil(reader.read(), Math.min(deadline, Date.now() + idleMs), ctrl);
+        buf += n.done ? decoder.decode() : decoder.decode(n.value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || "";
+        for (const s of lines) line(s.trim());
+        if (n.done) { line(buf.trim()); break; }
+        if (["STOP", "MAX_TOKENS"].includes(finReason) && rawOut) break;
+      }
     } catch (err) {
-      clearTimeout(tId);
-      throw err;
+      if (err.code === "BLOCKED" || !rawOut.trim()) throw err;
+      streamError = err.code || "STREAM";
+    } finally {
+      try { reader.cancel().catch(() => {}); } catch (_) {}
     }
-  };
+  } else {
+    const obj = await cbtAiUntil(res.json(), deadline, ctrl);
+    if (Array.isArray(obj)) obj.forEach(accept);
+    else accept(obj);
+  }
+  const searchGrounded = groundingSources.length > 0 || webSearchQueries.length > 0;
+  return { rawOut: rawOut.trim(), finishReason: finReason, streamError, groundingSources: groundingSources.slice(0, 6), webSearchQueries, searchGrounded };
+}
 
-  const readGeminiSuccessResponse = async (res, model) => {
-    if (res._cbtStreamed && res.body && typeof res.body.getReader === "function") {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let sseBuf = "";
-      let nonThoughtOut = "";
-      let allOut = "";
-      let finReason = "";
-      const seenUris = new Set();
-      const groundingSources = [];
-      const webSearchQueries = [];
-      let lastReportedCnt = 0;
+function cbtAiRetryDelay(res, body) {
+  const header = res.headers?.get?.("Retry-After");
+  const retry = (body?.error?.details || []).find?.(d => d?.retryDelay)?.retryDelay;
+  const secs = String(retry || body?.error?.message || "").match(/(?:retry in\s+|^)([\d.]+)s/i);
+  const headerMs = !header ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return Math.max(15000, headerMs || 0, Number(secs?.[1] || 0) * 1000 || 0);
+}
 
-      const ctrl = res._cbtAbortCtrl;
-      let idleTimer = null;
-      const hardTimer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 125000) : null;
-
-      // 50s idle guard: enough for model thinking before first JSON chunk, aborts truly frozen sockets
-      const bumpIdle = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        if (ctrl) idleTimer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 50000);
-      };
-      bumpIdle();
-
-      const processPayloadLine = (jsonLine) => {
-        if (!jsonLine || jsonLine === "[DONE]") return;
-        let obj;
-        try { obj = JSON.parse(jsonLine); } catch (_) { return; }
-        const cand = obj && obj.candidates && obj.candidates[0];
-        if (!cand) return;
-        if (cand.finishReason) finReason = cand.finishReason;
-
-        const chunks = (cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
-        chunks.forEach((ch) => {
-          const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
-          if (!uri || seenUris.has(uri)) return;
-          seenUris.add(uri);
-          groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
-        });
-        const wq = (cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
-        wq.forEach((q) => { if (q && !webSearchQueries.includes(q)) webSearchQueries.push(q); });
-
-        const parts = (cand.content && cand.content.parts) || [];
-        parts.forEach((p) => {
-          if (!p || !p.text) return;
-          if (!p.thought) nonThoughtOut += p.text;
-          allOut += p.text;
-        });
-
-        if (typeof onStreamProgress === "function" && nonThoughtOut) {
-          const matches = nonThoughtOut.match(/"text"\s*:/g) || nonThoughtOut.match(/"idx"\s*:/g);
-          const estCnt = matches ? matches.length : 0;
-          if (estCnt > lastReportedCnt) {
-            lastReportedCnt = estCnt;
-            onStreamProgress(estCnt, model, "writing");
-          }
-        }
-      };
-
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          bumpIdle();
-          sseBuf += decoder.decode(value, { stream: true });
-          const lines = sseBuf.split(/\r?\n/);
-          sseBuf = lines.pop() || "";
-          for (let i = 0; i < lines.length; i++) {
-            const ln = lines[i].trim();
-            if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
-          }
-        }
-        sseBuf += decoder.decode();
-        sseBuf.split(/\r?\n/).forEach((l) => {
-          const ln = l.trim();
-          if (ln.startsWith("data:")) processPayloadLine(ln.slice(5).trim());
-        });
-      } catch (streamErr) {
-        const partialRaw = nonThoughtOut.trim();
-        if (!partialRaw) throw streamErr;
-      } finally {
-        if (idleTimer) clearTimeout(idleTimer);
-        if (hardTimer) clearTimeout(hardTimer);
-      }
-
-      const rawOut = (nonThoughtOut || allOut).trim();
-      return { rawOut, finReason, groundingSources, webSearchQueries };
-    }
-
-    const json = await res.json();
-    const cand = json.candidates && json.candidates[0];
-    const finReason = (cand && cand.finishReason) || "";
-    const rawChunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
-    const seenUris = new Set();
-    const groundingSources = [];
-    rawChunks.forEach((ch) => {
-      const uri = ch && ch.web && ch.web.uri ? String(ch.web.uri).trim() : "";
-      if (!uri || seenUris.has(uri)) return;
-      seenUris.add(uri);
-      groundingSources.push({ title: String((ch.web && ch.web.title) || "Google Source").trim(), uri });
-    });
-    const webSearchQueries = (cand && cand.groundingMetadata && cand.groundingMetadata.webSearchQueries) || [];
-    const parts = (cand && cand.content && cand.content.parts) || [];
-    const nonThoughtOut = parts
-      .filter((p) => p && p.text && !p.thought)
-      .map((p) => p.text)
-      .join("");
-    const allOut = parts
-      .filter((p) => p && p.text)
-      .map((p) => p.text)
-      .join("");
-    const rawOut = (nonThoughtOut || allOut).trim();
-    return { rawOut, finReason, groundingSources, webSearchQueries };
-  };
-
-  const tryModelsPass = async (modelList, passTag, skipCooldownCheck = false, allowSearchInPass = false, maxKeysToTry = 0) => {
-    if (!Array.isArray(modelList) || !modelList.length) return null;
-
-    // Per-Key Isolated Mode:
-    // Own Key tries ALL models first (4-Hydrogen -> 3.8 -> 3.6) so a 503/429 on Key 1
-    // NEVER blocks Key 2–5! Only if all 3 fail on Own Key, dynamically pick a currently-IDLE spare key.
-    const ownKey = baseKeyOrder[0];
-    const remainingOtherKeys = baseKeyOrder.slice(1);
-    const keyLimit = maxKeysToTry > 0 ? Math.min(maxKeysToTry, baseKeyOrder.length) : baseKeyOrder.length;
-    const isKeyBusyNow = (kIdx) => modelList.some((m) => (aiInFlightPairs[`${m}::${kIdx}`] || 0) > 0);
-
-    let keysTriedCount = 0;
-    let currentKey = ownKey;
-    let modelPtr = 0;
-    const flatPairs = !isolateKey
-      ? modelList.flatMap((model) => baseKeyOrder.slice(0, keyLimit).map((kIdx) => ({ model, kIdx })))
-      : null;
-    let flatPtr = 0;
-
-    while (true) {
-      let model, kIdx;
-      if (isolateKey) {
-        if (modelPtr >= modelList.length) {
-          keysTriedCount++;
-          if (keysTriedCount >= keyLimit || !remainingOtherKeys.length) break;
-          // Pick a truly IDLE spare key right now (never collides with active K2/K3 workers)
-          const idleIdx = remainingOtherKeys.findIndex((k) => !isKeyBusyNow(k));
-          const pickIdx = idleIdx !== -1 ? idleIdx : 0;
-          currentKey = remainingOtherKeys.splice(pickIdx, 1)[0];
-          modelPtr = 0;
-        }
-        model = modelList[modelPtr++];
-        kIdx = currentKey;
-      } else {
-        if (flatPtr >= flatPairs.length) break;
-        ({ model, kIdx } = flatPairs[flatPtr++]);
-      }
-
-      const pk = `${model}::${kIdx}`;
-
-      if (!skipCooldownCheck && isModelMissingGlobal(model)) {
-        skippedByCooldown++;
+async function cbtCallGeminiUnified({
+  apiKeys, mediaParts = [], systemPrompt, userPrompt, modelPref = "smart",
+  useJudgeTier = false, preferLite = false, useGoogleSearch = false, responseSchema = null,
+  thinkingLevel = "", thinkingBudget = 1024, temperature = 0.15, maxOutputTokens = 65536,
+  timeoutMs = 55000, keyStartOffset = -1, isolateKey = true, stream = true,
+  onStreamProgress = null, onModelSwitch = null, deadlineMs = 0, idleMs = 50000,
+  onAttempt = null, stage = "batch", page = 0
+}) {
+  // modelPref, preferLite, isolateKey & temperature are legacy arguments.
+  // No caller can widen the allowlist or borrow another worker's key.
+  const keys = cbtAiKeys(apiKeys);
+  if (!keys.length) throw cbtAiError("NO_KEY", "Koi valid Gemini API key nahi mili.");
+  const keyIdx = (Number.isInteger(keyStartOffset) && keyStartOffset >= 0 ? keyStartOffset : aiGlobalKeyCursor++) % keys.length;
+  const key = keys[keyIdx];
+  const state = cbtAiState(key);
+  const started = Date.now();
+  const deadline = Number(deadlineMs) || started + (useJudgeTier ? 135000 : 110000);
+  const headerMs = Math.max(1, Number(timeoutMs) || 55000);
+  const streamNow = Boolean(stream && typeof TextDecoder !== "undefined");
+  const level = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
+  const reqParts = [...mediaParts.map(p => ({ inline_data: { mime_type: p.mimeType, data: p.data } })), { text: userPrompt }];
+  if (cbtAiBusyKeys.has(key)) throw cbtAiError("KEY_BUSY", "K" + (keyIdx + 1) + " already in use.");
+  if (state.blockedUntil > started) throw cbtAiError(state.blockedCode, state.blockedCode === "HTTP_429" ? "429 quota • retry later" : "API key unavailable");
+  cbtAiBusyKeys.add(key);
+  let last = "", lastLabel = "", repairs = 0;
+  try {
+    for (const model of CBT_AI_TOP3) {
+      if (Date.now() >= deadline) { last = "TIMEOUT"; break; }
+      if (state.cooldown[model] > Date.now()) {
+        if (!last) last = state.cause[model] || "COOLDOWN";
         continue;
       }
-      if (aiModelKeyDailyDead[pk]) continue;
-      if (!skipCooldownCheck && !isPairHealthy(model, kIdx)) {
-        skippedByCooldown++;
-        continue;
-      }
-
-      const apiKey = apiKeys[kIdx];
-      const wantSearch = Boolean(allowSearchInPass && !aiNoSearchModels[pk]);
-      const initialSchema = Boolean(responseSchema && !aiNoSchemaModels[model] && !wantSearch);
-
-      if (typeof onModelSwitch === "function") {
-        const keyNote = apiKeys.length > 1 ? ` K${kIdx + 1}` : "";
-        const searchNote = wantSearch ? " 🌐" : "";
-        const failNote = attemptLogs.length ? ` • ${attemptLogs[attemptLogs.length - 1].replace(/^gemini-/, "")}` : "";
-        onModelSwitch(model, `${passTag}${searchNote}${keyNote}${failNote}`);
-      }
-
-      aiInFlightPairs[pk] = (aiInFlightPairs[pk] || 0) + 1;
-      try {
-        let activeSearch = wantSearch;
-        let activeSchema = initialSchema;
-        let res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, true);
-
-        if (!res.ok && res.status === 400) {
-          const chkErr = await res.clone().json().catch(() => ({}));
-          const chkMsg = (chkErr.error && chkErr.error.message) || "";
-
-          if (/includeThoughts|include_thoughts/i.test(chkMsg) && !aiNoIncludeThoughts[model]) {
-            aiNoIncludeThoughts[model] = true;
-            res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
-          }
-          if (!res.ok && res.status === 400) {
-            const e2 = await res.clone().json().catch(() => ({}));
-            const m2 = (e2.error && e2.error.message) || "";
-            if (/think|budget|level/i.test(m2) && !aiNoThinkCfgModels[model]) {
-              if (!aiThinkLevelModels[model] && !/^gemini-2\.5/i.test(model)) {
-                aiThinkLevelModels[model] = true;
-                res = await sendRequest(model, apiKey, true, activeSchema, activeSearch, false);
-              }
-              if (!res.ok && res.status === 400) {
-                aiNoThinkCfgModels[model] = true;
-                res = await sendRequest(model, apiKey, false, activeSchema, activeSearch, false);
-              }
-            }
-          }
-          if (!res.ok && res.status === 400 && activeSearch) {
-            aiNoSearchModels[pk] = true;
-            activeSearch = false;
-            if (model !== "gemini-2.5-flash-lite") {
-              activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
-              res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
-            }
-          }
-          if (!res.ok && res.status === 400 && activeSchema) {
-            aiNoSchemaModels[model] = true;
-            activeSchema = false;
-            res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], false, activeSearch, false);
-          }
-          if (!res.ok && res.status === 400 && !/api[\s_-]?key/i.test(chkMsg)) {
-            res = await sendRequest(model, apiKey, false, false, false, false);
-          }
+      const flags = state.features[model] || (state.features[model] = {});
+      // Only one documented-parameter repair per logical batch, never a repeated busy attempt.
+      for (;;) {
+        if (Date.now() >= deadline) { last = "TIMEOUT"; break; }
+        const search = Boolean(useGoogleSearch && !flags.noSearch);
+        const cfg = { maxOutputTokens: Math.min(65536, Math.max(1, Math.floor(Number(maxOutputTokens) || 65536))) };
+        if (!search) {
+          cfg.responseMimeType = "application/json";
+          if (responseSchema && !flags.noSchema) cfg.responseSchema = responseSchema;
         }
+        if (level && !flags.noThink) {
+          cfg.thinkingConfig = { thinkingLevel: cbtGetThinkingForTier1Model(model, level) };
+          if (!flags.noInclude) cfg.thinkingConfig.includeThoughts = false;
+        }
+        const payload = {
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ parts: reqParts }], generationConfig: cfg,
+          ...(search ? { tools: [{ google_search: {} }] } : {})
+        };
+        const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":" +
+          (streamNow ? "streamGenerateContent?alt=sse" : "generateContent");
+        const ctrl = new AbortController();
+        const trace = { stage, page, keyNo: keyIdx + 1, model, start: Date.now(), status: 0 };
+        const tag = (useJudgeTier ? "Judge" : "AI") + " K" + (keyIdx + 1) + (lastLabel ? " • " + lastLabel : "");
+        cbtAiNotify(onModelSwitch, model, tag);
+        try {
+          const body = JSON.stringify(payload);
+          if (Date.now() >= deadline) throw cbtAiTimeout();
+          const res = await cbtAiUntil(fetch(url, {
+            method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+            signal: ctrl.signal, body
+          }), Math.min(deadline, Date.now() + headerMs), ctrl);
+          trace.headerMs = Date.now() - trace.start;
+          trace.status = res.status;
+          if (res.ok) {
+            const reply = await cbtAiReadReply(res, ctrl, deadline, idleMs, streamNow, model, onStreamProgress, trace);
+            const items = cbtUnwrapJsonArray(reply.rawOut);
+            if (items.length && !reply.streamError && !/[\]}]$/.test(reply.rawOut.replace(/```/g, "").trim())) reply.streamError = "STREAM";
+            if (!items.length && !/^\[\s*\]$/.test(reply.rawOut)) {
+              throw cbtAiError(reply.streamError || (reply.finishReason === "MAX_TOKENS" ? "MAX_TOKENS" : "EMPTY"), "No complete rows");
+            }
+            trace.rows = items.length;
+            trace.outcome = reply.streamError || reply.finishReason || "OK";
+            if (!useJudgeTier) aiLastGoodMainModel = model;
+            return { ...reply, items, usedModel: model, usedKeyIdx: keyIdx, searchFallbackOffline: Boolean(useGoogleSearch && !reply.searchGrounded) };
+          }
 
-        if (!res.ok && activeSearch && (res.status === 429 || res.status === 403)) {
-          aiNoSearchModels[pk] = true;
-          activeSearch = false;
-          if (model === "gemini-2.5-flash-lite") {
-            attemptLogs.push(`${model} K${kIdx + 1}: Search N/A`);
+          // A 503 can have a stalled error body. Its status is sufficient for immediate fallback.
+          let info = {};
+          if (res.status === 400 || res.status === 429) {
+            try { info = await cbtAiUntil(res.json(), Math.min(deadline, Date.now() + 1200), ctrl); } catch (_) {}
+          }
+          const msg = String(info?.error?.message || "");
+          if (res.status === 400 && /api[\s_-]?key/i.test(msg)) throw cbtAiError("BAD_KEY", "Invalid key");
+          if (res.status === 400 && repairs < 1) {
+            if (search && /search|tool|grounding/i.test(msg)) flags.noSearch = true;
+            else if (cfg.thinkingConfig && /include_?thoughts/i.test(msg)) flags.noInclude = true;
+            else if (cfg.thinkingConfig && /thinking|budget/i.test(msg)) flags.noThink = true;
+            else if (cfg.responseSchema && /schema/i.test(msg)) flags.noSchema = true;
+            else throw cbtAiError("HTTP_400", "Bad request");
+            repairs++;
+            trace.outcome = "CONFIG";
             continue;
           }
-          activeSchema = Boolean(responseSchema && !aiNoSchemaModels[model]);
-          res = await sendRequest(model, apiKey, !aiNoThinkCfgModels[model], activeSchema, false, false);
-        }
-
-        if (res.ok) {
-          const { rawOut, finReason, groundingSources, webSearchQueries } = await readGeminiSuccessResponse(res, model);
-          if (finReason === "MAX_TOKENS") sawMaxTokens = true;
-          const searchGrounded = Boolean(groundingSources.length > 0 || webSearchQueries.length > 0);
-          const items = cbtUnwrapJsonArray(rawOut);
-
-          if (items.length > 0 || rawOut === "[]") {
-            if (!useJudgeTier) aiLastGoodMainModel = model;
-            delete aiModelKeyCooldown[pk];
-            return {
-              items,
-              rawOut,
-              usedModel: model,
-              usedKeyIdx: kIdx,
-              finishReason: finReason,
-              groundingSources: groundingSources.slice(0, 6),
-              webSearchQueries,
-              searchGrounded,
-              searchFallbackOffline: Boolean(useGoogleSearch && !searchGrounded)
-            };
+          if (res.status === 429) state.blockedUntil = Date.now() + cbtAiRetryDelay(res, info);
+          throw cbtAiError("HTTP_" + res.status, "HTTP " + res.status);
+        } catch (err) {
+          last = err?.name === "AbortError" ? "TIMEOUT" : typeof err?.code === "string" ? err.code : "NETWORK";
+          trace.outcome = last;
+          lastLabel = model.replace(/^gemini-/, "") + " " + last.replace("HTTP_", "HTTP ");
+          if (["HTTP_429", "BAD_KEY", "HTTP_401"].includes(last)) {
+            state.blockedCode = last;
+            state.blockedUntil = Math.max(state.blockedUntil, Date.now() + 15000);
           }
-
-          attemptLogs.push(`${model} K${kIdx + 1}: Empty`);
-          aiModelKeyCooldown[pk] = Date.now() + 15000;
-          continue;
-        }
-
-        const errData = await res.json().catch(() => ({}));
-        const rawMsg = (errData.error && errData.error.message) || "";
-
-        if (res.status === 400 && /api[\s_-]?key/i.test(rawMsg)) {
-          aiModelKeyDailyDead[pk] = true;
-          attemptLogs.push(`K${kIdx + 1}: Invalid Key`);
-          continue;
-        }
-
-        if (res.status === 403) {
-          aiModelKeyDailyDead[pk] = true;
-          const label = /free tier|billing|paid|restricted|permission/i.test(rawMsg)
-            ? "Restricted"
-            : "403";
-          attemptLogs.push(`${model} K${kIdx + 1}: ${label}`);
-          continue;
-        }
-
-        if (res.status === 429) {
-          saw429 = true;
-          const isDaily = /perday|daily|requestsperday|limit:\s*0/i.test(rawMsg);
-          if (isDaily) {
-            aiModelKeyDailyDead[pk] = true;
-            attemptLogs.push(`${model} K${kIdx + 1}: 429 Daily`);
-          } else {
-            sawMinute429 = true;
-            const mWait = rawMsg.match(/retry in\s+([\d.]+)s/i);
-            const parsedWait = mWait ? Math.ceil(parseFloat(mWait[1])) : 15;
-            const coolSec = Math.min(30, Math.max(8, parsedWait));
-            aiModelKeyCooldown[pk] = Date.now() + coolSec * 1000;
-            attemptLogs.push(`${model} K${kIdx + 1}: 429 RPM`);
-            if (parsedWait > 0 && (suggestedWaitSec === 0 || parsedWait < suggestedWaitSec)) {
-              suggestedWaitSec = parsedWait;
-            }
+          if (["HTTP_503", "HTTP_500", "HTTP_502", "HTTP_504", "HTTP_404", "TIMEOUT", "HTTP_403"].includes(last)) {
+            state.cooldown[model] = Date.now() + (last === "HTTP_404" ? 300000 : 15000);
+            state.cause[model] = last;
           }
-          continue;
+          break;
+        } finally {
+          ctrl.abort();
+          trace.durationMs = Date.now() - trace.start;
+          cbtAiNotify(onAttempt, trace);
         }
-
-        // STRICT PER-KEY ISOLATION: 503/500/504 ONLY cools down THIS (model::kIdx) pair!
-        // Other keys are 100% unaffected and keep trying their preferred model.
-        if (res.status === 503 || res.status === 500 || res.status === 504) {
-          saw503 = true;
-          attemptLogs.push(`${model} K${kIdx + 1}: 503 Busy`);
-          aiModelKeyCooldown[pk] = Date.now() + 45000;
-          continue;
-        }
-
-        if (res.status === 404) {
-          attemptLogs.push(`${model}: 404`);
-          cbtTripModelCircuitBreaker(model, 300000);
-          continue;
-        }
-
-        const errDetail = res.status === 400 && rawMsg ? ` (${rawMsg.slice(0, 50)})` : "";
-        attemptLogs.push(`${model} K${kIdx + 1}: HTTP ${res.status}${errDetail}`);
-        aiModelKeyCooldown[pk] = Date.now() + 15000;
-        continue;
-      } catch (err) {
-        if (err && err.name === "AbortError") {
-          sawTimeout = true;
-          attemptLogs.push(`${model} K${kIdx + 1}: Timeout`);
-          aiModelKeyCooldown[pk] = Date.now() + 25000;
-          continue;
-        } else {
-          attemptLogs.push(`${model} K${kIdx + 1}: ${(err && err.message) || "NetErr"}`);
-          aiModelKeyCooldown[pk] = Date.now() + 15000;
-          continue;
-        }
-      } finally {
-        aiInFlightPairs[pk] = Math.max(0, (aiInFlightPairs[pk] || 1) - 1);
       }
+      if (["HTTP_429", "BAD_KEY", "HTTP_401", "HTTP_400", "BLOCKED", "NETWORK"].includes(last)) break;
     }
-    return null;
-  };
-
-  let result = null;
-
-  if (useGoogleSearch && searchFree.length) {
-    result = await tryModelsPass(searchFree, "Free Web Search", false, true);
-    if (result) return result;
+  } finally {
+    cbtAiBusyKeys.delete(key);
   }
-
-  // Strictly Top-3 Real Elite Models ONLY (4-Hydrogen -> 3.8-Flash -> 3.6-Flash)
-  result = await tryModelsPass(
-    mainOrdered,
-    useJudgeTier ? "Judge AI" : "Tier-1 AI",
-    false,
-    false
-  );
-  if (result) return result;
-
-  if (sawMinute429 || saw503 || skippedByCooldown > 0) {
-    const waitSec = sawMinute429 ? Math.min(12, Math.max(4, (suggestedWaitSec || 5) + 1)) : 4;
-    await waitWithCountdown(waitSec, sawMinute429 ? "⏳ Limit cool-down" : "⏳ Quick retry", mainOrdered[0]);
-    result = await tryModelsPass(mainOrdered, useJudgeTier ? "Judge Retry" : "Tier-1 Retry", true, false, 2);
-    if (result) return result;
-  }
-
-  const diag = attemptLogs.length ? ` [${attemptLogs.slice(-4).join(" | ")}]` : "";
-  const errObj = new Error(
-    saw503
-      ? `Google Free Servers overloaded (503)${diag}. 20s baad retry karo ya Pro App use karo.`
-      : sawTimeout
-      ? `Request timed out${diag}`
-      : sawMaxTokens
-      ? `Output truncated at MAX_TOKENS${diag}`
-      : saw429
-      ? `Free API rate limit reached${diag}. 15–20s me retry karo.`
-      : `AI did not respond${diag}`
-  );
-  errObj.isRetryableSplit = Boolean(sawTimeout || sawMaxTokens);
-  throw errObj;
+  if (Date.now() >= deadline) last = "TIMEOUT";
+  const reason = {
+    HTTP_503: "HTTP 503 • Gemini busy", TIMEOUT: "AI time limit reached", HTTP_429: "HTTP 429 • quota limit",
+    HTTP_404: "HTTP 404 • model unavailable", HTTP_403: "HTTP 403 • access denied",
+    BAD_KEY: "Invalid API key", NETWORK: "Network error", BLOCKED: "Response blocked", EMPTY: "No complete JSON returned"
+  }[last] || last.replace("_", " ") || "AI unavailable";
+  const error = cbtAiError(last, reason + " (K" + (keyIdx + 1) + ")");
+  error.isRetryableSplit = ["TIMEOUT", "MAX_TOKENS"].includes(last);
+  throw error;
 }
 
 /* =========================================================
@@ -1112,7 +706,7 @@ async function cbtRunParallelBatches({
       } catch (err) {
         const errMsg = String((err && err.message) || "");
         const isRateLimit = /429|limit|quota|503/i.test(errMsg);
-        if (!isRateLimit && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
+        if (!isRateLimit && (!err.code || err.code === "MAX_TOKENS") && bisectBatchFn && job.items.length > 2 && job.depth < 2) {
           const mid = Math.ceil(job.items.length / 2);
           queue.unshift(
             { items: job.items.slice(mid), batchIdx: job.batchIdx, depth: job.depth + 1 },
@@ -1131,7 +725,7 @@ async function cbtRunParallelBatches({
     const rem = queue.shift();
     if (rem && Array.isArray(rem.items)) failedItems.push(...rem.items);
   }
-  if (firstFatalErr && completedJobs === 0) throw firstFatalErr;
+  if (firstFatalErr && completedJobs === 0) { firstFatalErr.failedItems = failedItems; throw firstFatalErr; }
   return { completedJobs, partialError: firstFatalErr, failedItems };
 }
 
@@ -1345,6 +939,63 @@ function cbtLoadProAuditSession() {
 /* =========================================================
    8. BACKWARD-COMPATIBLE WRAPPERS FOR premium.js & pyq.js
 ========================================================= */
+function cbtAiAnswer(value) {
+  if (typeof cbtAnswer === "function") {
+    const clean = cbtAnswer(value);
+    if (clean) return clean;
+  }
+  const match = String(value ?? "").trim().match(/^(?:(?:option|विकल्प)\s*[:.-]?\s*)?\(?([A-D])\)?[.]?$/i);
+  return match ? match[1].toUpperCase() : "";
+}
+
+function cbtAiBadFormatting(s) {
+  return /\\(?:[a-zA-Z]+|[()[\]{}])|\$\$?[^$\n]+\$|(?:पाठ्य\s*पुस्तक|किताब|पुस्तक|(?:दिए गए|इस|उपरोक्त)\s*(?:पृष्ठ|पेज|पाठ|अध्याय))\s*के\s*अनुसार|ऊपर दिए गए पाठ|according to (?:the |this )?(?:textbook|book|page|passage|chapter)|(?:\boption|विकल्प)\s*[:.-]?\s*\(?[a-d]\b/i.test(String(s || ""));
+}
+
+function cbtAiNotes(raw) {
+  const s = String(raw || "").replace(/\\n/g, "\n").replace(/\s*•\s*/g, "\n• ").trim();
+  if (!s || cbtAiBadFormatting(s)) return "";
+  const lines = s.split(/\n+/).map(v => v.trim()).filter(Boolean);
+  if (lines.length < 2 || lines.length > 3 || !lines.every(v => /^(?:[•●▪*-]|\d[.)])\s*\S/.test(v))) return "";
+  const notes = lines.map(v => v.replace(/^(?:[•●▪*-]|\d[.)])\s*/, "").trim());
+  if (notes.some(v => v.length < 5) || new Set(notes).size !== notes.length) return "";
+  return notes.map(v => "• " + v).join("\n");
+}
+
+// App audit calls pass the expected row IDs. Never guess which question a broken row belongs to.
+function cbtAiAuditRows(rows, opts) {
+  if (!Array.isArray(opts.expectedIndices)) return rows;
+  const allowed = new Set(opts.expectedIndices);
+  const indexed = new Map();
+  const notesOnly = opts.responseSchema === CBT_AI_SCHEMAS.shortLineOnly;
+  const judge = opts.responseSchema === CBT_AI_SCHEMAS.pass2Judge;
+  for (const row of rows) {
+    const idx = /^\d+$/.test(String(row?.idx)) ? Number(row.idx) : -1;
+    if (!allowed.has(idx)) continue;
+    if (indexed.has(idx)) { indexed.set(idx, null); continue; }
+    const explanation = cbtAiNotes(row.explanation || row.trick || row.exp);
+    const correct = cbtAiAnswer(row.correct ?? row.answer ?? row.ans);
+    const value = { ...row, idx, correct, explanation, answer: correct, ans: correct, trick: "", exp: "" };
+    let valid = Boolean(explanation);
+    if (!notesOnly) {
+      const conf = Number(row.confidence);
+      const code = String(judge ? row.verdict : row.status).trim().toLowerCase();
+      valid = /^\d{1,3}$/.test(String(row.confidence)) && conf <= 100 &&
+        (judge ? ["old_correct", "ai_correct", "bad_question", "bad_options", "outdated"] :
+          ["ok", "bad_question", "bad_options", "outdated", "verify_web"]).includes(code) &&
+        (code !== "ai_correct" || Boolean(correct)) &&
+        (code !== "ok" || Boolean(correct) || opts.diagramIndices?.includes(idx));
+      if (judge && (conf < 90 || (code === "old_correct" && correct && opts.savedAnswers?.[idx] && opts.savedAnswers[idx] !== correct))) valid = false;
+    }
+    indexed.set(idx, valid ? value : null);
+  }
+  const safe = [...indexed.values()].filter(Boolean);
+  if (judge && safe.length !== allowed.size) {
+    throw cbtAiError("JUDGE_PENDING", "Judge response incomplete or uncertain. Review pending.");
+  }
+  return safe;
+}
+
 async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
   const tLevel = (opts && opts.thinkingLevel) || "LOW";
   const tBudget = opts && typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : (tLevel === "LOW" ? 1024 : tLevel === "HIGH" ? 4096 : 2048);
@@ -1355,13 +1006,18 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     userPrompt,
     modelPref: modelPref || "smart",
     useJudgeTier: false,
-    responseSchema: CBT_AI_SCHEMAS.mcqArray,
+    responseSchema: opts?.validateGenerated ? CBT_AI_SCHEMAS.generated : CBT_AI_SCHEMAS.mcqArray,
     thinkingLevel: tLevel,
     thinkingBudget: tBudget,
     temperature: 0.4,
     maxOutputTokens: 65536,
     timeoutMs: (opts && opts.timeoutMs) || 55000,
     keyStartOffset,
+    deadlineMs: opts?.deadlineMs,
+    idleMs: opts?.idleMs,
+    onAttempt: opts?.onAttempt,
+    stage: opts?.stage,
+    page: opts?.page,
     isolateKey: opts && opts.isolateKey === false ? false : true,
     stream: opts && opts.stream === false ? false : true,
     onStreamProgress: (opts && opts.onStreamProgress) || null,
@@ -1370,22 +1026,22 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
 
   const questions = (res.items || [])
     .map((item) => {
+      if (!item || typeof item !== "object") return null;
       const text = String(item.text || item.question || item.q || "").trim();
       const o = item.options || item.opts || {};
-      const A = String(o.A || item.A || "").trim();
-      const B = String(o.B || item.B || "").trim();
-      const C = String(o.C || item.C || "").trim();
-      const D = String(o.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || item.ans || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-D]/g, "")
-        .slice(0, 1);
+      const A = String(o.A ?? item.A ?? "").trim();
+      const B = String(o.B ?? item.B ?? "").trim();
+      const C = String(o.C ?? item.C ?? "").trim();
+      const D = String(o.D ?? item.D ?? "").trim();
+      const answers = [item.correct, item.answer, item.ans].filter(v => v != null).map(cbtAiAnswer);
+      const correct = answers[0];
+      if (answers.some(k => k !== correct)) return null;
+      if ([o.A ?? item.A, o.B ?? item.B, o.C ?? item.C, o.D ?? item.D].some(v => typeof v !== "string" && !Number.isFinite(v))) return null;
       const explanation = String(item.explanation || item.trick || item.exp || "").trim();
       const topic = String(item.topic || "").trim();
       const examTag = String(item.examTag || "").trim();
-      const rawPri = parseInt(item.priority, 10);
-      const examPriority = !isNaN(rawPri) && rawPri >= 1 && rawPri <= 10 ? rawPri : 0;
+      const rawPri = Number(item.priority);
+      const examPriority = Number.isInteger(rawPri) && rawPri >= 1 && rawPri <= 10 ? rawPri : 0;
 
       if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
       return {
@@ -1396,13 +1052,15 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
         ...(topic ? { topic } : {}),
         ...(examTag ? { examTag } : {}),
         ...(explanation ? { explanation } : {}),
+        ...(opts?.validateGenerated ? { _optionTruth: String(item.optionTruth || "").trim().toUpperCase() } : {}),
         ...(examPriority ? { _examPriority: examPriority } : {}),
         _checked: true
       };
     })
     .filter(Boolean);
 
-  return { questions, usedModel: res.usedModel, usedKeyIdx: res.usedKeyIdx };
+  return { questions, usedModel: res.usedModel, usedKeyIdx: res.usedKeyIdx,
+    finishReason: res.finishReason, streamError: res.streamError, rawCount: res.items.length };
 }
 
 async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
@@ -1422,13 +1080,18 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     maxOutputTokens: opts.maxOutputTokens || 65536,
     timeoutMs: opts.timeoutMs || 55000,
     keyStartOffset,
+    deadlineMs: opts?.deadlineMs,
+    idleMs: opts?.idleMs,
+    onAttempt: opts?.onAttempt,
+    stage: opts?.stage,
+    page: opts?.page,
     isolateKey: opts && opts.isolateKey === false ? false : true,
     stream: opts.stream === false ? false : true,
     onStreamProgress: opts.onStreamProgress || null,
     onModelSwitch
   });
   return {
-    items: res.items,
+    items: cbtAiAuditRows(res.items, opts),
     usedModel: res.usedModel,
     usedKeyIdx: res.usedKeyIdx,
     finishReason: res.finishReason,
