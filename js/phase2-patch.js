@@ -1,7 +1,7 @@
 
-/* GapShap CBT v5.2 | load after core-patch.js, with ai-engine.js v5.2.
+/* GapShap CBT v5.3 | load after core-patch.js, with ai-engine.js v5.3.
    One source per job, one active job per key, up to five workers.
-   No run-wide timer. Interrupted work stays in the open form. Only the final set is delivered. */
+   No run-wide timer. Local recovery of checked questions when storage is available. Only the final set is delivered. */
 /* =========================================================
    0. CORE HELPERS + ANTI-FLUFF EXAM FILTER + TESTBOOK NOTES
 ========================================================= */
@@ -545,14 +545,94 @@ async function cbtAiProbeTop3(key, list) {
 }
 
 function cbtAiReadyLabel(n, target, meta, model, seconds) {
-  const count = meta?.mode === "generate" ? n + "/" + target : String(n);
+  if (meta?.mode === "generate") return n + "/" + target + " सवाल तैयार";
+  const count = String(n);
   const info = meta?.partial ? " • " + cbtAiRunReason(meta.reason) : "";
   return (meta?.partial ? "⚠️ " : "✅ ") + count + " सवाल तैयार" + info +
     " • " + seconds + "s • " + (model || "AI");
 }
 
-// A checkpoint belongs to one open form, one signed-in session and its original files.
-// No question text, API key, prompt or photo is written to browser storage or diagnostics.
+// The in-memory draft always works. The optional local store holds only checked
+// questions and anonymous worker/page positions. Never write images or API keys.
+let cbtAiLocalDb = null;
+function cbtAiOpenDrafts() {
+  if (cbtAiLocalDb) return cbtAiLocalDb;
+  cbtAiLocalDb = new Promise((resolve, reject) => {
+    const req = window.indexedDB.open("gapshap-quiz-drafts",1);
+    req.onupgradeneeded = () => req.result.createObjectStore("sets").createIndex("expiry","expiry");
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => { db.close(); cbtAiLocalDb = null; };
+      resolve(db);
+      try {
+        const store = db.transaction("sets","readwrite").objectStore("sets");
+        const cursor = store.index("expiry").openCursor(window.IDBKeyRange.upperBound(Date.now()));
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (row) { row.delete(); row.continue(); }
+        };
+      } catch (_) {}
+    };
+  }).catch(() => { cbtAiLocalDb = null; return null; });
+  return cbtAiLocalDb;
+}
+
+async function cbtAiLocalDraft(uid, params, files, signal) {
+  if (!uid || !window.indexedDB || !window.crypto?.subtle || !files.every(f=>typeof f.arrayBuffer === "function")) return null;
+  const hash = async bytes => Array.from(new Uint8Array(await window.crypto.subtle.digest("SHA-256",bytes)),
+    b=>b.toString(16).padStart(2,"0")).join("");
+  const digests = [];
+  for (const f of files) {
+    if (signal?.aborted) return null;
+    digests.push(await hash(await f.arrayBuffer()));
+  }
+  const id = await hash(new TextEncoder().encode(JSON.stringify([uid,params,digests])));
+  const db = await cbtAiOpenDrafts();
+  if (!db || signal?.aborted) return null;
+  const saved = await new Promise((resolve,reject) => {
+    const req = db.transaction("sets").objectStore("sets").get(id);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return {db,id,saved:saved?.expiry > Date.now() ? saved : null};
+}
+
+function cbtAiStoreDraft(local, draft) {
+  if (!local) return;
+  try {
+    const tx = local.db.transaction("sets","readwrite");
+    const store = tx.objectStore("sets");
+    if (draft) {
+      store.put({rows:draft.rows,models:draft.models,pages:draft.pages,expiry:Date.now()+86400000},local.id);
+      if (draft.previousId && draft.previousId !== local.id) store.delete(draft.previousId);
+    } else store.delete(local.id);
+    tx.onabort = () => { /* Memory checkpoint remains available if storage is full. */ };
+  } catch (_) {}
+}
+function cbtAiClearDraft(owner) {
+  const draft = cbtAiDrafts.get(owner);
+  cbtAiStoreDraft(draft?.local, null);
+  cbtAiDrafts.delete(owner);
+}
+
+function cbtAiRestoreDraft(saved, files, lang) {
+  if (!Array.isArray(saved?.rows) || !Array.isArray(saved.pages) || !Array.isArray(saved.models)) return null;
+  const rows = [];
+  for (const q of saved.rows) {
+    if (!q || typeof q.text !== "string" || typeof q.explanation !== "string") continue;
+    const clean = cbtAiVisionQuestion({text:q.text,options:q.options,correct:q.correct,explanation:q.explanation,
+      topic:q.topic, priority:q._examPriority, optionTruth:q._optionTruth,examTag:q.examTag},{validateGenerated:true});
+    if (clean && !cbtAiQualityIssue(clean,lang)) rows.push(clean);
+  }
+  if (!rows.length) return null;
+  const pages = saved.pages.map(p=>({
+    tried:!!p?.tried, score:Math.min(50,Math.max(1,Number(p?.score)||1)),
+    key:Number.isInteger(p?.key) && p.key >= 0 ? p.key : Infinity, exhausted:false
+  }));
+  return {files,rows,pages,models:saved.models.filter(m=>CBT_AI_TOP3.includes(m))};
+}
+
 const cbtAiDrafts = new WeakMap();
 const cbtAiActive = new WeakSet();
 
@@ -571,7 +651,7 @@ async function cbtRunTurboVisionGeneration(options) {
 async function cbtAiBuildOneSet({
   apiKeys, files, mode, targetCount, lang, levelKey, modelPref,
   existingSignatures = null, includeExamTag = false, onStatus = () => {},
-  startedAt = Date.now(), signal = null, scope = "", form = null, onWait = null
+  startedAt = Date.now(), signal = null, scope = "", form = null, onWait = null, onCount = null
 }, owner) {
   const limits = CBT_AI_RUN_LIMITS;
   const start = Math.min(Date.now(), Number(startedAt) || Date.now());
@@ -585,8 +665,23 @@ async function cbtAiBuildOneSet({
   const snapshot = Array.from(files);
   const session = typeof cbtSession === "function" ? cbtSession() : null;
   const identity = JSON.stringify([session?.uid,session?.epoch,scope,mode,targetCount,lang,levelKey,modelPref]);
-  const old = cbtAiDrafts.get(owner);
-  const resume = !isExtract && old?.identity === identity && old.files.every((f,i) => f === snapshot[i]);
+  let old = cbtAiDrafts.get(owner);
+  let resume = !isExtract && old?.identity === identity && old.files.every((f,i) => f === snapshot[i]);
+  let local = null;
+  if (form && !isExtract && session?.uid) {
+    const same = resume && old.files.length === snapshot.length;
+    try {
+      local = (same && old.local) || await cbtAiUntil(
+        cbtAiLocalDraft(session.uid,[scope,mode,targetCount,lang,levelKey,modelPref],snapshot,signal),
+        Date.now()+4000,null,signal);
+      if (!resume && local?.saved) {
+        old = cbtAiRestoreDraft(local.saved,snapshot,lang);
+        resume = !!old;
+        if (resume) cbtAiDrafts.set(owner,{...old,identity,local});
+      }
+      if (local) local.saved = null;
+    } catch (_) { /* Storage is optional. Never block generation on a failed local read. */ }
+  }
   if (!resume) cbtAiDrafts.delete(owner);
   const excluded = new Set(existingSignatures || []);
   let pool = resume ? cbtAiRankDistinct(old.rows, excluded) : [];
@@ -611,10 +706,23 @@ async function cbtAiBuildOneSet({
   const reject = (reason,count=1) => { stats.rejected[reason] = (stats.rejected[reason] || 0) + count; };
   const prepStart = Date.now();
   let jobs = [], states = [], lastFailure = "";
+  const active = new Map();
+  let cancelPeers = null;
+  let lastCount = -1;
+  const reportCount = () => {
+    const n = Math.min(pool.length,targetCount);
+    if (!isExtract && !signal?.aborted && n !== lastCount) {
+      lastCount = n;
+      cbtAiNotify(onCount,n,targetCount);
+    }
+  };
   const checkpoint = () => {
     if (isExtract || !pool.length || !jobs.length) return;
-    cbtAiDrafts.set(owner, {identity, files:snapshot, rows:pool.slice(), models:[...models],
-      pages:jobs.map(j => ({tried:j.tried, score:j.score, key:j.key, exhausted:j.exhausted}))});
+    const draft = {identity, files:snapshot, rows:pool.slice(), models:[...models], local,
+      previousId:resume ? old.local?.id : null,
+      pages:jobs.map(j => ({tried:j.tried, score:j.score, key:j.key, exhausted:j.exhausted}))};
+    cbtAiDrafts.set(owner,draft);
+    cbtAiStoreDraft(local,draft);
   };
   function addRows(rows) {
     if (!rows.length) return 0;
@@ -656,32 +764,76 @@ async function cbtAiBuildOneSet({
     const {systemPrompt,userPrompt} = extractPrompt || buildGenerationPrompts(size,lang,levelKey,focus,false,true,top);
     const trace = stats.yields[pageIdx];
     const before = Date.now();
+    job.started = before;
+    job.lastData = 0;
+    const task = new AbortController();
+    active.set(job,task);
+    const cancel = () => task.abort();
+    signal?.addEventListener("abort",cancel,{once:true});
+    let gained = 0, valid = 0;
+    const seen = new Set(), addedHere = new Set();
+    function acceptRows(questions, model) {
+      if (signal?.aborted || task.signal.aborted) return true;
+      check();
+      const rows = [];
+      for (const q of questions) {
+        if (isExtract) { delete q._examPriority; rows.push(q); continue; }
+        // The final JSON also contains all streamed rows. Validate each representation once.
+        const fingerprint = JSON.stringify([q.text,q.options,q.correct,q.explanation,q._optionTruth,q._examPriority,q.topic,q.examTag]);
+        if (seen.has(fingerprint)) continue;
+        seen.add(fingerprint);
+        const issue = cbtAiQualityIssue(q,lang);
+        if (issue) { reject(issue); continue; }
+        rows.push(q);
+        addedHere.add(q);
+      }
+      if (rows.length && model) models.add(model);
+      valid += rows.length;
+      trace.valid += rows.length;
+      if (isExtract) {
+        job.rows = rows;
+        gained += rows.length;
+        return false;
+      }
+      if (rows.length) {
+        gained += addRows(rows);
+        job.tried = true;
+        job.score = Math.max(1,top ? gained : valid);
+        checkpoint();
+        reportCount();
+      }
+      if (pool.length < targetCount) return false;
+      // Cancel only in-flight work for this set, never the form or audit controller.
+      // Include any other replies already queued in this turn in the same Best-N decision.
+      if (cancelPeers === null && active.size > 1) {
+        cancelPeers = setTimeout(() => {
+          cancelPeers = null;
+          if (pool.length >= targetCount) for (const peer of active.values()) peer.abort();
+        },0);
+      }
+      return true;
+    }
     try {
       const res = await callGeminiVisionBatch(keys,job.media,systemPrompt,userPrompt,modelPref,
         (model,tag) => report(label+" • "+model+" ("+tag+")"),key,{
-          validateGenerated:!isExtract, maxNewQuestions:top ? size : undefined, signal, continuation:job.continuation,
+          validateGenerated:!isExtract, maxNewQuestions:top ? size : undefined, signal:task.signal, continuation:job.continuation,
           thinkingLevel:!isExtract && levelKey === "hard" ? "MEDIUM" : "LOW",
           timeoutMs:limits.headerMs, idleMs:limits.idleMs, stream:true, isolateKey:true,
           onAttempt:record, stage:top ? "top-up" : isExtract ? "ocr" : "page", page:pageIdx+1,
-          onStreamProgress: (n, model) => report(label+" • "+model+(isExtract ? " • "+n+" पढ़े गए…" : " • सवाल बन रहे हैं…"))
+          onRows:isExtract ? null : acceptRows,
+          onStreamProgress: (n,model) => {
+            job.lastData = Date.now();
+            if (isExtract) report(label+" • "+model+" • "+n+" पढ़े गए…");
+          }
         });
+      if (task.signal.aborted && !signal?.aborted && pool.length >= targetCount) return;
+      check();
       if (res.rawCount > res.questions.length) reject("invalid",res.rawCount - res.questions.length);
-      const rows = [];
-      for (const q of res.questions) {
-        const issue = isExtract ? "" : cbtAiQualityIssue(q,lang);
-        if (issue) { reject(issue); continue; }
-        delete q._optionTruth;
-        if (isExtract) delete q._examPriority;
-        rows.push(q);
-      }
-      if (res.usedModel && rows.length) models.add(res.usedModel);
+      acceptRows(res.questions,res.usedModel);
       job.passes++;
       job.tried = true;
-      trace.valid += rows.length;
       trace.error = res.streamError || "";
-      const gained = isExtract ? rows.length : addRows(rows);
-      if (isExtract) job.rows = rows;
-      job.score = Math.max(1, top ? gained : rows.length);
+      job.score = Math.max(1,top ? gained : valid);
       job.dry = gained ? 0 : job.dry + 1;
       if (res.streamError) {
         // Closed, validated rows survived. Follow server pushback before asking for the gap.
@@ -703,7 +855,14 @@ async function cbtAiBuildOneSet({
       if (!isExtract) report("लक्ष्य " + targetCount + " • " + jobs.filter(j=>j.tried).length + "/" + jobs.length +
         " पेज जाँचे • दोहराव और उत्तर जाँचे जा रहे हैं…");
     } catch (error) {
+      if (task.signal.aborted && !signal?.aborted && pool.length >= targetCount) return;
       if (error.code === "STOPPED" || signal?.aborted) throw cbtAiStopped();
+      if (error.code === "BLOCKED" && addedHere.size) {
+        pool = pool.filter(q=>!addedHere.has(q));
+        if (pool.length) checkpoint();
+        else cbtAiClearDraft(owner);
+        reportCount();
+      }
       if (error instanceof ReferenceError || error instanceof SyntaxError || error instanceof TypeError) throw error;
       const code = error.code || "NETWORK";
       trace.error = code;
@@ -717,12 +876,62 @@ async function cbtAiBuildOneSet({
         job.exhausted = true;
       } else defer(state, error);
     } finally {
+      active.delete(job);
+      signal?.removeEventListener("abort",cancel);
       trace.elapsedMs += Date.now() - before;
     }
   }
 
+  // A productive key can help its own page while a peer is silent. Only one
+  // spare request runs at once. Active streams get a longer quiet interval.
+  async function runWave(tasks, avoid) {
+    const settled = new AbortController();
+    const done = Promise.allSettled(tasks.map(t=>runJob(t,avoid))).finally(()=>settled.abort());
+    if (!isExtract && tasks.length > 1) {
+      const stopWaiting = () => settled.abort();
+      signal?.addEventListener("abort",stopWaiting,{once:true});
+      try {
+        while (!settled.signal.aborted && pool.length < targetCount) {
+          const now = Date.now();
+          const due = Math.max(...[...active.keys()].map(j => j.lastData ? j.lastData+35000 : j.started+12000));
+          if (due > now) {
+            await cbtAiSleep(due-now,settled.signal);
+            continue;
+          }
+          if (!active.size) break;
+          const spare = tasks.map(t=>t.job).filter(j=>!active.has(j) && j.tried && !j.dry && !j.exhausted &&
+            !states[j.key].paused && states[j.key].at <= now).sort((a,b)=>b.score-a.score)[0];
+          if (!spare) {
+            await cbtAiSleep(1500,settled.signal);
+            continue;
+          }
+          const size = Math.min(targetCount-pool.length,spare.ceiling,limits.fillSize);
+          const stems = pool.map(q=>q.text.replace(/\s+/g," ").slice(0,180)).join("\n");
+          const previous = pool.length;
+          stats.beforeTopUp ??= previous;
+          await runJob({job:spare,size,top:true},stems);
+          const gained = Math.max(0,Math.min(pool.length,targetCount)-previous);
+          stats.assistCalls = (stats.assistCalls || 0) + 1;
+          stats.assistAsked = (stats.assistAsked || 0) + size;
+          if (!gained || pool.length >= targetCount) break;
+          await cbtAiSleep(3000,settled.signal);
+        }
+      } catch (error) {
+        if (error.code !== "STOPPED" || !settled.signal.aborted) {
+          for (const peer of active.values()) peer.abort();
+          await done;
+          throw error;
+        }
+      } finally {
+        signal?.removeEventListener("abort",stopWaiting);
+      }
+    }
+    return done;
+  }
+
   try {
     check();
+    reportCount();
     if (pool.length < targetCount) {
       report(pool.length ? "पिछले सही सवाल सुरक्षित हैं • पेज तैयार हो रहे हैं…" : "⏳ फोटो / PDF तैयार हो रही है…");
       const until = Date.now() + limits.prepMs;
@@ -755,7 +964,7 @@ async function cbtAiBuildOneSet({
       const missing = targetCount - pool.length;
       const available = viable.filter(j => states[j.key].at <= now);
       const untried = available.filter(j => !j.tried);
-      if (!isExtract && missing <= 0 && !untried.some(j=>!states[j.key].failures && !stats.resumed)) break;
+      if (!isExtract && missing <= 0) break;
       if (!viable.length) break;
       let tasks = [];
       if (untried.length) {
@@ -811,7 +1020,7 @@ async function cbtAiBuildOneSet({
       const initialSize = pool.length, started = Date.now();
       const avoid = topUp ? pool.map(q=>q.text.replace(/\s+/g," ").slice(0,180)).join("\n") : "";
       if (topUp && stats.beforeTopUp == null) stats.beforeTopUp = initialSize;
-      const outcome = await Promise.allSettled(tasks.map(t=>runJob(t,avoid)));
+      const outcome = await runWave(tasks,avoid);
       const took = Date.now()-started;
       if (topUp) {
         const asked = tasks.reduce((sum,t)=>sum+t.size,0);
@@ -865,6 +1074,7 @@ async function cbtAiBuildOneSet({
     cbtAiNotify(onStatus,err.message);
     throw Object.assign(err,{meta:stats});
   } finally {
+    if (cancelPeers !== null) clearTimeout(cancelPeers);
     stats.prepMs ??= Date.now()-prepStart;
     stats.elapsedMs = Date.now()-start;
     window.cbtLastAiRun = stats;
@@ -875,6 +1085,19 @@ async function cbtAiBuildOneSet({
 // The host used to advertise "25 + 25". Show a single target in each AI picker.
 function cbtAiLabelTarget(id) {
   const list = document.getElementById(id);
+  if (list && id !== "audit-model" && !list.dataset.cbtCountBound) {
+    list.dataset.cbtCountBound = "1";
+    const prefix = id === "ai-q-count" ? "ai" : id === "pq-q-count" ? "pq" : "ps-ai";
+    const statusId = prefix === "ps-ai" ? "ps-ai-status" : prefix + "-progress-note";
+    list.addEventListener("input", () => {
+      const note = document.getElementById(statusId);
+      if (note?.dataset.cbtTarget && note.dataset.cbtTarget !== list.value &&
+          !document.getElementById(prefix+"-stop-gen")) {
+        note.classList.add("hidden");
+        note.replaceChildren();
+      }
+    });
+  }
   if (id !== "audit-model" && list?.options) for (const opt of list.options) opt.textContent = opt.value + " सवाल • एक सेट";
   const prefId = id === "ai-q-count" ? "ai-model-pref" : id === "pq-q-count" ? "pq-model-pref" : "ps-ai-model-pref";
   const ids = id === "ps-ai-count" ? [prefId,"ps-exp-model-pref"] : id === "audit-model" ? ["audit-model"] : [prefId];
@@ -887,6 +1110,13 @@ function cbtAiLabelTarget(id) {
     }
     pref.disabled = true;
     pref.title = "हर key पर यही क्रम";
+    if (name === prefId && id !== "audit-model") {
+      const field = pref.closest(".form-group");
+      if (field) {
+        field.style.display = "none";
+        if (field.previousElementSibling) field.previousElementSibling.style.gridColumn = "1 / -1";
+      }
+    }
   }
   const help = id === "ai-q-count" ? document.querySelector("#ai-key-box > p.muted") : null;
   if (help) help.textContent = "Keys को कॉमा से अलग करें। हर पेज एक ही key पर रहता है। अधिकतम 5 पेज साथ चल सकते हैं।";
@@ -1031,6 +1261,13 @@ async function cbtAiGenerateForm(kind) {
   const start = Date.now();
   const control = new AbortController();
   let clock, waitingCode = "", waitingUntil = 0, committing = false;
+  let readyCount = 0;
+  const countLabel = () => readyCount + "/" + targetCount + " सवाल तैयार";
+  const keyBox = get(prefix + "-key-box");
+  const header = keyBox?.previousElementSibling;
+  const hiddenDuringRun = generate ? [btn,keyBox,header?.classList.contains("ai-header-bar") ? header : null]
+    .filter(Boolean).map(el=>[el,el.style.display]) : [];
+  for (const [el] of hiddenDuringRun) el.style.display = "none";
   const stop = document.createElement("button");
   stop.type = "button";
   stop.className = "btn btn-sm btn-outline";
@@ -1052,20 +1289,32 @@ async function cbtAiGenerateForm(kind) {
   }
   note.classList.remove("hidden");
   note.setAttribute("role", "status");
+  note.dataset.cbtTarget = generate ? String(targetCount) : "";
   let statusText = "AI कनेक्शन जाँचा जा रहा है…";
   const status = document.createElement("div");
   status.style.cssText = "font-size:13px;line-height:1.6;margin:4px 0;overflow-wrap:anywhere";
-  note.replaceChildren(status,stop);
+  if (generate) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px";
+    status.style.cssText = "font-weight:700;font-size:16px;font-variant-numeric:tabular-nums;line-height:1.5";
+    row.append(status,stop);
+    note.replaceChildren(row);
+  } else note.replaceChildren(status,stop);
   const update = () => {
     if (!committing && !matches()) control.abort();
+    if (generate) {
+      if (status.isConnected && status.textContent !== countLabel()) status.textContent = countLabel();
+      return;
+    }
     const text = waitingCode ? cbtAiWaitLabel(waitingCode,waitingUntil) : statusText;
     if (status.isConnected) status.textContent = text + " (" + Math.floor((Date.now()-start)/1000) + "s)";
   };
-  const onStatus = text => { statusText = text; update(); };
+  const onCount = n => { readyCount = n; update(); };
+  const onStatus = text => { if (!generate) { statusText = text; update(); } };
   const onWait = (code,at) => { waitingCode=code; waitingUntil=at; update(); };
   const changed = () => {
     if (matches()) return false;
-    if (note.isConnected) note.textContent = "सेटिंग या पेज बदल गए। इस रन से कुछ सेव नहीं हुआ।";
+    if (note.isConnected) note.textContent = "सेटिंग या पेज बदल गए। फिर से शुरू करें।";
     return true;
   };
   try {
@@ -1082,7 +1331,7 @@ async function cbtAiGenerateForm(kind) {
     const {questions, usedModel, meta} = await cbtRunTurboVisionGeneration({
       apiKeys, files, mode, targetCount, lang:lang || "Hindi", levelKey:levelKey || "ssc",
       modelPref:modelPref || "smart", existingSignatures:signatures, includeExamTag:studio, startedAt:start,
-      form:btn, scope:[kind,sub,topic,destination?.id,section], signal:control.signal, onStatus,onWait
+      form:btn, scope:[kind,sub,topic,destination?.id,section], signal:control.signal, onStatus,onWait:generate ? null : onWait,onCount
     });
     if (changed()) return;
     if (control.signal.aborted) throw cbtAiStopped();
@@ -1116,29 +1365,44 @@ async function cbtAiGenerateForm(kind) {
     } else {
       onStatus("☁️ प्राइवेट क्विज़ सेव हो रहा है…");
       await saveGeneratedPersonalQuiz(finalQs, "AI (" + (usedModel || "Gemini") + ")");
-      if (!cbtValid(owner) || !note.isConnected) return;
+      if (!cbtValid(owner) || !note.isConnected) { cbtAiClearDraft(btn); return; }
     }
-    cbtAiDrafts.delete(btn);
+    cbtAiClearDraft(btn);
     const seconds = Math.max(1, Math.round((Date.now()-start)/1000));
     const label = cbtAiReadyLabel(finalQs.length, targetCount, meta, usedModel, seconds);
     if (out) {
       out.classList.remove("hidden");
+      out.dataset.cbtTarget = generate ? String(targetCount) : "";
       out.innerHTML = '<div class="chip ready" style="width:100%;text-align:center;">' +
-        esc(label + (group ? " • नीचे Save दबाएँ।" : "")) + "</div>";
-      cbtAiShowTiming(out, meta);
+        esc(label + (group && !generate ? " • नीचे Save दबाएँ।" : "")) + "</div>";
+      if (!generate) cbtAiShowTiming(out, meta);
     }
-    if (studio) showToast(label, meta.partial ? "warn" : "success");
+    if (studio && !generate) showToast(label, meta.partial ? "warn" : "success");
     haptic(22);
   } catch (error) {
     if (!note.isConnected || !cbtValid(owner)) return;
     if (!committing && changed()) return;
     if (error instanceof ReferenceError || error instanceof TypeError || error instanceof SyntaxError) console.error(error);
+    if (generate) {
+      const reason = error.code;
+      let action = "";
+      if (reason === "QUALITY" || reason === "BLOCKED" || reason === "EMPTY" || reason === "NO_PAGE") {
+        action = "इसी विषय का एक और साफ़ पेज जोड़ें।";
+      } else if (["NO_KEY","BAD_KEY","NO_QUOTA","HTTP_401","HTTP_403","HTTP_404","HTTP_400"].includes(reason)) {
+        action = "AI सेटिंग जाँचें।";
+      } else if (reason !== "STOPPED") {
+        action = committing ? "सेट सेव नहीं हुआ। दोबारा कोशिश करें।" : "पेज जाँचकर दोबारा कोशिश करें।";
+      }
+      note.textContent = countLabel() + (action ? " • " + action : "");
+      return;
+    }
     const msg = error.name === "AbortError" ? "API key समय पर नहीं मिली। नेटवर्क जाँचें।" : error.message || "AI से सेट नहीं बन सका।";
     note.innerHTML = '<div class="bulk-error-box">' + esc(msg) + "</div>";
     cbtAiShowTiming(note, error.meta);
     if (error.code !== "STOPPED" && (group || studio)) get(studio ? "ps-pro-fallback" : "ai-pro-fallback")?.classList.remove("hidden");
     showToast(msg, "warn");
   } finally {
+    for (const [el,display] of hiddenDuringRun) el.style.display = display;
     window.removeEventListener("pagehide",leave);
     clearInterval(clock);
     stop.remove();
@@ -2577,7 +2841,7 @@ window.cbtRunLiveModelDiagnostic = async function (outBoxId) {
       const text = list === null ? "Listing failed / timeout" : list.length ? list.join(" → ") : "No selected model listed";
       return "<div><b>K" + (i+1) + "</b> " + escRaw(text) + "</div>";
     });
-    outEl.innerHTML = '<div class="vault-ans-box"><b>AI v5.2 • Model list</b>' + rows.join("") +
+    outEl.innerHTML = '<div class="vault-ans-box"><b>AI v5.3 • Model list</b>' + rows.join("") +
       '<div class="muted">K1 live probe • ' + escRaw(probes.join(" / ") || "No listed model") + '</div></div>';
   } catch (err) {
     outEl.innerHTML = `<div class="bulk-error-box" style="margin-top:6px;">Check failed: ${escRaw((err && err.message) || "Network error")}</div>`;
