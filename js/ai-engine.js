@@ -1,5 +1,5 @@
 
-/* GapShap CBT AI v5.2 | classic script, load before phase2-patch.js.
+/* GapShap CBT AI v5.3 | classic script, load before phase2-patch.js.
    Requests are isolated by actual key, including after key reordering.
    Configuration is a strict allowlist. Model listing is diagnostic only. */
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
@@ -537,7 +537,53 @@ function cbtGetThinkingForTier1Model(model, baseLevel) {
   return lvl;
 }
 
-async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onProgress, trace) {
+// Consume only complete objects in the root JSON array. Quote, escape and nesting
+// state carry over between SSE packets, even if a JSON string spans many packets.
+function cbtAiStreamRows() {
+  let i = 0, opened = false, ended = false, start = -1;
+  let braces = 0, arrays = 0, quote = false, escape = false;
+  return text => {
+    const rows = [];
+    if (ended) return rows;
+    if (!opened) {
+      const first = text.indexOf("[");
+      if (first < 0) return rows;
+      if (!/^(?:\x60{3}(?:json)?)?$/i.test(text.slice(0,first).trim())) {
+        ended = true;
+        return rows; // Legacy object wrappers are handled by the final decoder.
+      }
+      opened = true;
+      arrays = 1;
+      i = first + 1;
+    }
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        if (escape) escape = false;
+        else if (c === "\\") escape = true;
+        else if (c === '"') quote = false;
+      } else if (c === '"') quote = true;
+      else if (c === "[") arrays++;
+      else if (c === "]") {
+        if (--arrays === 0) { ended = true; break; }
+      } else if (c === "{") {
+        if (!braces && arrays === 1) start = i;
+        braces++;
+      } else if (c === "}" && braces && !--braces && start !== -1) {
+        if (arrays === 1) {
+          try { rows.push(JSON.parse(text.slice(start,i+1))); } catch (_) {}
+        }
+        start = -1;
+      }
+    }
+    return rows;
+  };
+}
+
+async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onProgress, trace, onRows) {
+  const scan = typeof onRows === "function" ? cbtAiStreamRows() : null;
+  let enough = false;
+  if (scan) cbtAiNotify(onProgress,0,model,"connected");
   let rawOut = "", finReason = "", streamError = null;
   const groundingSources = [], webSearchQueries = [];
   let reported = 0, streamRetryMs = 0;
@@ -574,7 +620,7 @@ async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onPr
     // Count newly emitted field names, even if split across network chunks.
     const count = s => (s.match(/"(?:text|idx)"\s*:/g) || []).length;
     const delta = count(suffix + added) - count(suffix);
-    if (delta > 0) cbtAiNotify(onProgress, reported += delta, model, "writing");
+    if (delta > 0 || scan) cbtAiNotify(onProgress, reported += delta, model, "writing");
   }
   if (streamed && res.body?.getReader && !/application\/json/i.test(res.headers?.get?.("content-type") || "")) {
     const reader = res.body.getReader();
@@ -595,6 +641,11 @@ async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onPr
         buf = lines.pop() || "";
         for (const s of lines) line(s.trim());
         if (n.done) { line(buf.trim()); break; }
+        // Process all SSE events in this read first, including any safety decision.
+        if (scan && !doneSignal && !["STOP","MAX_TOKENS"].includes(finReason)) {
+          const batch = scan(rawOut);
+          if (batch.length && onRows(batch,model)) { enough = true; break; }
+        }
         if (["STOP", "MAX_TOKENS"].includes(finReason) && rawOut) break;
       }
     } catch (err) {
@@ -610,7 +661,7 @@ async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onPr
     else accept(obj);
   }
   const searchGrounded = groundingSources.length > 0 || webSearchQueries.length > 0;
-  return { rawOut: rawOut.trim(), finishReason: finReason, streamError, streamRetryMs, groundingSources: groundingSources.slice(0, 6), webSearchQueries, searchGrounded };
+  return { rawOut: rawOut.trim(), finishReason: enough ? "TARGET" : finReason, streamError, streamRetryMs, groundingSources: groundingSources.slice(0, 6), webSearchQueries, searchGrounded };
 }
 
 async function cbtCallGeminiUnified({
@@ -619,7 +670,7 @@ async function cbtCallGeminiUnified({
   thinkingLevel = "", thinkingBudget = 1024, temperature = 0.15, maxOutputTokens = 65536,
   timeoutMs = 55000, keyStartOffset = -1, isolateKey = true, stream = true,
   onStreamProgress = null, onModelSwitch = null, deadlineMs = 0, idleMs = 50000,
-  onAttempt = null, stage = "batch", page = 0, signal = null, continuation = null
+  onAttempt = null, stage = "batch", page = 0, signal = null, continuation = null, onRows = null
 }) {
   // modelPref, preferLite, isolateKey & temperature are legacy arguments.
   // No caller can widen the allowlist or borrow another worker's key.
@@ -684,9 +735,9 @@ async function cbtCallGeminiUnified({
           trace.headerMs = Date.now() - trace.start;
           trace.status = res.status;
           if (res.ok) {
-            const reply = await cbtAiReadReply(res, ctrl, deadline, idleMs, streamNow, model, onStreamProgress, trace);
+            const reply = await cbtAiReadReply(res, ctrl, deadline, idleMs, streamNow, model, onStreamProgress, trace, onRows);
             const items = cbtUnwrapJsonArray(reply.rawOut);
-            if (items.length && !reply.streamError && !/[\]}]$/.test(reply.rawOut.replace(/```/g, "").trim())) reply.streamError = "STREAM";
+            if (items.length && reply.finishReason !== "TARGET" && !reply.streamError && !/[\]}]$/.test(reply.rawOut.replace(/```/g, "").trim())) reply.streamError = "STREAM";
             if (!items.length && !/^\[\s*\]$/.test(reply.rawOut)) {
               throw Object.assign(cbtAiError(reply.streamError || (reply.finishReason === "MAX_TOKENS" ? "MAX_TOKENS" : "EMPTY"), "No complete rows"), {retryMs:reply.streamRetryMs});
             }
@@ -1114,6 +1165,39 @@ function cbtAiAuditRows(rows, opts) {
   return safe;
 }
 
+function cbtAiVisionQuestion(item, opts) {
+  if (!item || typeof item !== "object") return null;
+  const text = String(item.text || item.question || item.q || "").trim();
+  const o = item.options || item.opts || {};
+  const A = String(o.A ?? item.A ?? "").trim();
+  const B = String(o.B ?? item.B ?? "").trim();
+  const C = String(o.C ?? item.C ?? "").trim();
+  const D = String(o.D ?? item.D ?? "").trim();
+  const answers = [item.correct, item.answer, item.ans].filter(v => v != null).map(cbtAiAnswer);
+  const correct = answers[0];
+  if (answers.some(k => k !== correct)) return null;
+  if ([o.A ?? item.A, o.B ?? item.B, o.C ?? item.C, o.D ?? item.D].some(v => typeof v !== "string" && !Number.isFinite(v))) return null;
+  const explanation = String(item.explanation || item.trick || item.exp || "").trim();
+  const topic = String(item.topic || "").trim();
+  const examTag = String(item.examTag || "").trim();
+  const rawPri = Number(item.priority);
+  const examPriority = Number.isInteger(rawPri) && rawPri >= 1 && rawPri <= 10 ? rawPri : 0;
+
+  if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
+  return {
+    id: uid("q"),
+    text,
+    options: { A, B, C, D },
+    correct,
+    ...(topic ? { topic } : {}),
+    ...(examTag ? { examTag } : {}),
+    ...(explanation ? { explanation } : {}),
+    ...(opts?.validateGenerated ? { _optionTruth: String(item.optionTruth || "").trim().toUpperCase() } : {}),
+    ...(examPriority ? { _examPriority: examPriority } : {}),
+    _checked: true
+  };
+}
+
 async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
   const tLevel = (opts && opts.thinkingLevel) || "LOW";
   const tBudget = opts && typeof opts.thinkingBudget === "number" ? opts.thinkingBudget : (tLevel === "LOW" ? 1024 : tLevel === "HIGH" ? 4096 : 2048);
@@ -1124,6 +1208,8 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     userPrompt,
     modelPref: modelPref || "smart",
     useJudgeTier: false,
+    onRows: opts?.validateGenerated && typeof opts.onRows === "function" ?
+      (items,model) => opts.onRows(items.map(item=>cbtAiVisionQuestion(item,opts)).filter(Boolean),model) : null,
     // Keep shared schemas immutable. A fill request may use fewer slots when the page is exhausted.
     responseSchema: !opts?.validateGenerated ? CBT_AI_SCHEMAS.mcqArray :
       Number.isSafeInteger(opts.maxNewQuestions) && opts.maxNewQuestions > 0 ?
@@ -1147,40 +1233,7 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     onModelSwitch
   });
 
-  const questions = (res.items || [])
-    .map((item) => {
-      if (!item || typeof item !== "object") return null;
-      const text = String(item.text || item.question || item.q || "").trim();
-      const o = item.options || item.opts || {};
-      const A = String(o.A ?? item.A ?? "").trim();
-      const B = String(o.B ?? item.B ?? "").trim();
-      const C = String(o.C ?? item.C ?? "").trim();
-      const D = String(o.D ?? item.D ?? "").trim();
-      const answers = [item.correct, item.answer, item.ans].filter(v => v != null).map(cbtAiAnswer);
-      const correct = answers[0];
-      if (answers.some(k => k !== correct)) return null;
-      if ([o.A ?? item.A, o.B ?? item.B, o.C ?? item.C, o.D ?? item.D].some(v => typeof v !== "string" && !Number.isFinite(v))) return null;
-      const explanation = String(item.explanation || item.trick || item.exp || "").trim();
-      const topic = String(item.topic || "").trim();
-      const examTag = String(item.examTag || "").trim();
-      const rawPri = Number(item.priority);
-      const examPriority = Number.isInteger(rawPri) && rawPri >= 1 && rawPri <= 10 ? rawPri : 0;
-
-      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
-      return {
-        id: uid("q"),
-        text,
-        options: { A, B, C, D },
-        correct,
-        ...(topic ? { topic } : {}),
-        ...(examTag ? { examTag } : {}),
-        ...(explanation ? { explanation } : {}),
-        ...(opts?.validateGenerated ? { _optionTruth: String(item.optionTruth || "").trim().toUpperCase() } : {}),
-        ...(examPriority ? { _examPriority: examPriority } : {}),
-        _checked: true
-      };
-    })
-    .filter(Boolean);
+  const questions = (res.items || []).map(item=>cbtAiVisionQuestion(item,opts)).filter(Boolean);
 
   return { questions, usedModel: res.usedModel, usedKeyIdx: res.usedKeyIdx,
     finishReason: res.finishReason, streamError: res.streamError, rawCount: res.items.length };
