@@ -1,5 +1,5 @@
 
-/* GapShap CBT AI v5.1 | classic script, load before phase2-patch.js.
+/* GapShap CBT AI v5.2 | classic script, load before phase2-patch.js.
    Requests are isolated by actual key, including after key reordering.
    Configuration is a strict allowlist. Model listing is diagnostic only. */
 const CBT_AI_PRO_SESSION_KEY = "cbt_pro_audit_session_v2";
@@ -41,21 +41,116 @@ function cbtAiTimeout() {
   return Object.assign(new Error("AI time limit reached"), { name: "AbortError", code: "TIMEOUT" });
 }
 
-// Also handles a stalled stream or a fetch implementation that ignores abort.
-async function cbtAiUntil(promise, deadline, controller) {
-  const ms = deadline - Date.now();
+function cbtAiStopped() {
+  return cbtAiError("STOPPED", "AI का काम रोक दिया गया। कोई अधूरा सेट सेव नहीं हुआ।");
+}
+
+// A live stream may keep running. Only an idle read or a stalled request needs a watchdog.
+async function cbtAiUntil(promise, deadline, controller, signal = controller?.cbtParentSignal) {
   let timer;
+  const abort = () => { if (controller) controller.abort(); };
+  let cancel;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        reject(cbtAiTimeout());
-        if (controller) controller.abort();
-      }, Math.max(0, ms));
+      cancel = () => { reject(cbtAiStopped()); abort(); };
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener("abort", cancel, {once:true});
+      if (Number.isFinite(deadline)) {
+        timer = setTimeout(() => { reject(cbtAiTimeout()); abort(); }, Math.max(0, deadline - Date.now()));
+      }
     })]);
   } finally {
-    clearTimeout(timer);
+    if (timer != null) clearTimeout(timer);
+    if (cancel) signal?.removeEventListener("abort", cancel);
   }
 }
+
+function cbtAiSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(cbtAiStopped());
+    const cancel = () => { clearTimeout(timer); reject(cbtAiStopped()); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    }, Math.min(2147483647, Math.max(1, Math.ceil(ms))));
+    signal?.addEventListener("abort", cancel, {once:true});
+  });
+}
+
+function cbtAiRetryable(code) {
+  return /^(?:HTTP_(?:408|429|500|502|503|504)|TIMEOUT|STREAM|NETWORK|KEY_BUSY|EMPTY)$/.test(code);
+}
+
+function cbtAiRetryDelay(res, body) {
+  const header = String(res?.headers?.get?.("Retry-After") || "").trim();
+  const details = Array.isArray(body?.error?.details) ? body.error.details : [];
+  const retry = details.find(d => d?.retryDelay)?.retryDelay;
+  const message = String(body?.error?.message || "");
+  const secs = String(retry || message).match(/(?:retry in\s+|^)(\d+(?:\.\d+)?)\s*s/i);
+  const headerMs = !header ? 0 : /^\d+(\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  const structured = Number(retry?.seconds || 0) * 1000 + Number(retry?.nanos || 0) / 1e6;
+  return Math.ceil(Math.max(0, Number.isFinite(headerMs) ? headerMs : 0,
+    Number.isFinite(structured) ? structured : 0, Number(secs?.[1] || 0) * 1000));
+}
+
+// The documented daily reset uses Pacific civil time. Compute local midnight
+// using the zone database, including weeks with a daylight-saving transition.
+function cbtAiDailyReset(now) {
+  try {
+    const pacific = new Intl.DateTimeFormat("en-US", {
+      timeZone:"America/Los_Angeles",year:"numeric",month:"numeric",day:"numeric",
+      hour:"numeric",minute:"numeric",second:"numeric",hourCycle:"h23"
+    });
+    const civil = instant => {
+      const p = Object.fromEntries(pacific.formatToParts(instant).map(t => [t.type,Number(t.value)]));
+      return Date.UTC(p.year,p.month-1,p.day,p.hour%24,p.minute,p.second);
+    };
+    const midnight = (Math.floor(civil(now)/86400000)+1)*86400000;
+    let guess = midnight + 8*3600000;
+    for (let i=0; i<2; i++) guess += midnight - civil(guess);
+    if (Number.isFinite(guess) && guess > now) return guess + 5000;
+  } catch (_) { /* Older browsers may lack the Pacific zone. */ }
+  return now + 86400000;
+}
+
+function cbtAiSetHold(state,code,retryMs) {
+  state.blockedCode = code;
+  const now = Date.now(), defaultMs = code === "HTTP_429" ? 30000 : 15000;
+  state.blockedUntil = Math.max(state.blockedUntil, now + (retryMs || defaultMs),
+    code === "DAILY_QUOTA" ? cbtAiDailyReset(now) : 0);
+}
+
+
+function cbtAiQuotaCode(info) {
+  const msg = String(info?.error?.message || "");
+  const details = Array.isArray(info?.error?.details) ? info.error.details : [];
+  const violations = details.flatMap(d => Array.isArray(d?.violations) ? d.violations : []);
+  const metrics = violations.map(x => [x.quotaId,x.quotaMetric,x.description].join(" ")).join(" ");
+  if (/\blimit\s*[:=]\s*0(?:[^\d.]|$)/i.test(msg) || violations.some(v => String(v.quotaValue) === "0")) return "NO_QUOTA";
+  if (/per[\s_-]*day|daily|requests?\/day|\bRPD\b/i.test(metrics + " " + msg)) return "DAILY_QUOTA";
+  return "HTTP_429";
+}
+
+// Return an absolute time. Retry-After is a lower bound, including when the tab is suspended.
+function cbtAiNextTry(key, error, failures) {
+  const now = Date.now(), state = cbtAiState(key);
+  const base = error.code === "KEY_BUSY" ? 1200 : error.code === "HTTP_429" ? 10000 : 4000;
+  const delay = Math.min(180000, base * 2 ** Math.min(8, Math.max(0, failures - 1)));
+  const earliest = error.code === "HTTP_429" || error.code === "KEY_BUSY" ? 0 : Math.min(...CBT_AI_TOP3.map(m => state.cooldown[m] || 0));
+  return Math.max(now + delay, state.blockedUntil, earliest, error.retryAt || 0) + Math.floor(Math.random() * 900);
+}
+
+function cbtAiWaitLabel(code, at) {
+  if (code === "DAILY_QUOTA") {
+    const mins = Math.max(1,Math.ceil((at-Date.now())/60000));
+    return "429 • दैनिक कोटा समाप्त • " + Math.floor(mins/60) + " घंटे " + mins%60 + " मिनट बाद अपने आप कोशिश होगी";
+  }
+  const why = code === "HTTP_429" ? "429 • quota" : code === "HTTP_503" ? "503 • सर्वर व्यस्त" :
+    code === "TIMEOUT" ? "जवाब रुक गया" : code === "NETWORK" ? "नेटवर्क" : code.replace("HTTP_", "HTTP ");
+  return why + " • " + Math.max(1, Math.ceil((at - Date.now()) / 1000)) + "s में अपने आप दोबारा कोशिश";
+}
+
+
 function cbtAiNotify(fn, ...args) {
   if (typeof fn === "function") {
     try { fn(...args); } catch (_) { /* Rendering cannot turn a successful call into a retry. */ }
@@ -327,6 +422,7 @@ async function cbtRenderPdfToPageJpegs(file, opts = {}) {
   try {
     for (let p = 1; p <= renderCount; p++) {
       if (onProgress) onProgress(`📄 PDF Page ${p}/${renderCount} taiyaar ho raha hai...`);
+      if (opts.signal?.aborted) throw cbtAiStopped();
       if (opts.deadlineMs && Date.now() >= opts.deadlineMs) throw cbtAiTimeout();
       const page = await pdfDoc.getPage(p);
       const vp0 = page.getViewport({ scale: 1 });
@@ -386,6 +482,7 @@ async function prepareMediaPartsForAi(files, opts = {}) {
   const outParts = [];
 
   for (let i = 0; i < list.length; i++) {
+    if (opts.signal?.aborted) throw cbtAiStopped();
     if (opts.deadlineMs && Date.now() >= opts.deadlineMs) throw cbtAiTimeout();
     const f = list[i];
     if (!f) continue;
@@ -396,11 +493,12 @@ async function prepareMediaPartsForAi(files, opts = {}) {
           maxDim,
           quality,
           maxPdfPages: opts.maxPdfPages || 12,
-          deadlineMs: opts.deadlineMs,
+          deadlineMs: opts.deadlineMs, signal:opts.signal,
           onProgress: opts.onProgress
         });
         outParts.push(...renderedPages);
       } catch (pdfErr) {
+        if (opts.signal?.aborted) throw cbtAiStopped();
         if (pdfErr.name === "AbortError" || (opts.deadlineMs && Date.now() >= opts.deadlineMs)) throw pdfErr;
         if (f.size <= 12 * 1024 * 1024) {
           outParts.push(await readPdfAsBase64ForAi(f));
@@ -442,11 +540,12 @@ function cbtGetThinkingForTier1Model(model, baseLevel) {
 async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onProgress, trace) {
   let rawOut = "", finReason = "", streamError = null;
   const groundingSources = [], webSearchQueries = [];
-  let reported = 0;
+  let reported = 0, streamRetryMs = 0;
   function accept(obj) {
     if (obj && obj.error) {
       const code = Number(obj.error.code) || 500;
-      throw cbtAiError("HTTP_" + code, "HTTP " + code);
+      const kind = code === 429 ? cbtAiQuotaCode(obj) : "HTTP_" + code;
+      throw Object.assign(cbtAiError(kind, "HTTP " + code), {retryMs:cbtAiRetryDelay(res, obj)});
     }
     if (obj?.promptFeedback?.blockReason) throw cbtAiError("BLOCKED", "Content blocked");
     const cand = obj?.candidates?.[0];
@@ -499,26 +598,19 @@ async function cbtAiReadReply(res, ctrl, deadline, idleMs, streamed, model, onPr
         if (["STOP", "MAX_TOKENS"].includes(finReason) && rawOut) break;
       }
     } catch (err) {
-      if (err.code === "BLOCKED" || !rawOut.trim()) throw err;
+      if (err.code === "BLOCKED" || err.code === "STOPPED" || !rawOut.trim()) throw err;
+      streamRetryMs = err.retryMs || 0;
       streamError = err.code || "STREAM";
     } finally {
       try { reader.cancel().catch(() => {}); } catch (_) {}
     }
   } else {
-    const obj = await cbtAiUntil(res.json(), deadline, ctrl);
+    const obj = await cbtAiUntil(res.json(), Math.min(deadline, Date.now() + Math.max(90000, idleMs)), ctrl);
     if (Array.isArray(obj)) obj.forEach(accept);
     else accept(obj);
   }
   const searchGrounded = groundingSources.length > 0 || webSearchQueries.length > 0;
-  return { rawOut: rawOut.trim(), finishReason: finReason, streamError, groundingSources: groundingSources.slice(0, 6), webSearchQueries, searchGrounded };
-}
-
-function cbtAiRetryDelay(res, body) {
-  const header = res.headers?.get?.("Retry-After");
-  const retry = (body?.error?.details || []).find?.(d => d?.retryDelay)?.retryDelay;
-  const secs = String(retry || body?.error?.message || "").match(/(?:retry in\s+|^)([\d.]+)s/i);
-  const headerMs = !header ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-  return Math.max(15000, headerMs || 0, Number(secs?.[1] || 0) * 1000 || 0);
+  return { rawOut: rawOut.trim(), finishReason: finReason, streamError, streamRetryMs, groundingSources: groundingSources.slice(0, 6), webSearchQueries, searchGrounded };
 }
 
 async function cbtCallGeminiUnified({
@@ -527,7 +619,7 @@ async function cbtCallGeminiUnified({
   thinkingLevel = "", thinkingBudget = 1024, temperature = 0.15, maxOutputTokens = 65536,
   timeoutMs = 55000, keyStartOffset = -1, isolateKey = true, stream = true,
   onStreamProgress = null, onModelSwitch = null, deadlineMs = 0, idleMs = 50000,
-  onAttempt = null, stage = "batch", page = 0
+  onAttempt = null, stage = "batch", page = 0, signal = null, continuation = null
 }) {
   // modelPref, preferLite, isolateKey & temperature are legacy arguments.
   // No caller can widen the allowlist or borrow another worker's key.
@@ -537,7 +629,11 @@ async function cbtCallGeminiUnified({
   const key = keys[keyIdx];
   const state = cbtAiState(key);
   const started = Date.now();
-  const deadline = Number(deadlineMs) || started + (useJudgeTier ? 135000 : 110000);
+  const deadline = Number(deadlineMs) || Infinity;
+  if (signal?.aborted) throw cbtAiStopped();
+  // Fresh requests always start at Hydrogen. A rate-limited attempt resumes where it stopped.
+  const first = continuation?.next === 1 || continuation?.next === 2 ? continuation.next : 0;
+  const order = CBT_AI_TOP3.slice(first);
   const headerMs = Math.max(1, Number(timeoutMs) || 55000);
   const streamNow = Boolean(stream && typeof TextDecoder !== "undefined");
   const level = cbtResolveThinkingLevel(thinkingLevel, thinkingBudget);
@@ -545,14 +641,12 @@ async function cbtCallGeminiUnified({
   if (cbtAiBusyKeys.has(key)) throw cbtAiError("KEY_BUSY", "K" + (keyIdx + 1) + " already in use.");
   if (state.blockedUntil > started) throw cbtAiError(state.blockedCode, state.blockedCode === "HTTP_429" ? "429 quota • retry later" : "API key unavailable");
   cbtAiBusyKeys.add(key);
-  let last = "", lastLabel = "", repairs = 0;
+  let last = "", lastLabel = "", repairs = 0, transient = "";
   try {
-    for (const model of CBT_AI_TOP3) {
+    for (const model of order) {
+      if (signal?.aborted) throw cbtAiStopped();
       if (Date.now() >= deadline) { last = "TIMEOUT"; break; }
-      if (state.cooldown[model] > Date.now()) {
-        if (!last) last = state.cause[model] || "COOLDOWN";
-        continue;
-      }
+      // Cooldowns from older requests never reorder a new page's model chain.
       const flags = state.features[model] || (state.features[model] = {});
       // Only one documented-parameter repair per logical batch, never a repeated busy attempt.
       for (;;) {
@@ -575,11 +669,13 @@ async function cbtCallGeminiUnified({
         const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":" +
           (streamNow ? "streamGenerateContent?alt=sse" : "generateContent");
         const ctrl = new AbortController();
+        ctrl.cbtParentSignal = signal;
         const trace = { stage, page, keyNo: keyIdx + 1, model, start: Date.now(), status: 0 };
         const tag = (useJudgeTier ? "Judge" : "AI") + " K" + (keyIdx + 1) + (lastLabel ? " • " + lastLabel : "");
         cbtAiNotify(onModelSwitch, model, tag);
         try {
           const body = JSON.stringify(payload);
+          if (signal?.aborted) throw cbtAiStopped();
           if (Date.now() >= deadline) throw cbtAiTimeout();
           const res = await cbtAiUntil(fetch(url, {
             method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": key },
@@ -592,8 +688,12 @@ async function cbtCallGeminiUnified({
             const items = cbtUnwrapJsonArray(reply.rawOut);
             if (items.length && !reply.streamError && !/[\]}]$/.test(reply.rawOut.replace(/```/g, "").trim())) reply.streamError = "STREAM";
             if (!items.length && !/^\[\s*\]$/.test(reply.rawOut)) {
-              throw cbtAiError(reply.streamError || (reply.finishReason === "MAX_TOKENS" ? "MAX_TOKENS" : "EMPTY"), "No complete rows");
+              throw Object.assign(cbtAiError(reply.streamError || (reply.finishReason === "MAX_TOKENS" ? "MAX_TOKENS" : "EMPTY"), "No complete rows"), {retryMs:reply.streamRetryMs});
             }
+            if (["HTTP_429","NO_QUOTA","DAILY_QUOTA"].includes(reply.streamError) || reply.streamRetryMs) {
+              cbtAiSetHold(state,reply.streamError,reply.streamRetryMs);
+            }
+            if (continuation) continuation.next = reply.streamError ? (CBT_AI_TOP3.indexOf(model)+1)%3 : 0;
             trace.rows = items.length;
             trace.outcome = reply.streamError || reply.finishReason || "OK";
             if (!useJudgeTier) aiLastGoodMainModel = model;
@@ -617,15 +717,22 @@ async function cbtCallGeminiUnified({
             trace.outcome = "CONFIG";
             continue;
           }
-          if (res.status === 429) state.blockedUntil = Date.now() + cbtAiRetryDelay(res, info);
-          throw cbtAiError("HTTP_" + res.status, "HTTP " + res.status);
+          const code = res.status === 429 ? cbtAiQuotaCode(info) : "HTTP_" + res.status;
+          throw Object.assign(cbtAiError(code, "HTTP " + res.status), {retryMs:cbtAiRetryDelay(res, info)});
         } catch (err) {
+          if (signal?.aborted || err?.code === "STOPPED") {
+            trace.outcome = "STOPPED";
+            throw cbtAiStopped();
+          }
           last = err?.name === "AbortError" ? "TIMEOUT" : typeof err?.code === "string" ? err.code : "NETWORK";
+          if (continuation) continuation.next = (CBT_AI_TOP3.indexOf(model)+1)%3;
           trace.outcome = last;
+          if (cbtAiRetryable(last)) transient = last;
           lastLabel = model.replace(/^gemini-/, "") + " " + last.replace("HTTP_", "HTTP ");
-          if (["HTTP_429", "BAD_KEY", "HTTP_401"].includes(last)) {
-            state.blockedCode = last;
-            state.blockedUntil = Math.max(state.blockedUntil, Date.now() + 15000);
+          if (["HTTP_429", "BAD_KEY", "HTTP_401", "DAILY_QUOTA", "NO_QUOTA"].includes(last) ||
+              (cbtAiRetryable(last) && err.retryMs > 0)) {
+            cbtAiSetHold(state,last,err.retryMs);
+            trace.retryAfterMs = state.blockedUntil - Date.now();
           }
           if (["HTTP_503", "HTTP_500", "HTTP_502", "HTTP_504", "HTTP_404", "TIMEOUT", "HTTP_403"].includes(last)) {
             state.cooldown[model] = Date.now() + (last === "HTTP_404" ? 300000 : 15000);
@@ -638,13 +745,15 @@ async function cbtCallGeminiUnified({
           cbtAiNotify(onAttempt, trace);
         }
       }
-      if (["HTTP_429", "BAD_KEY", "HTTP_401", "HTTP_400", "BLOCKED", "NETWORK"].includes(last)) break;
+      if (state.blockedUntil > Date.now() || ["NO_QUOTA", "DAILY_QUOTA", "HTTP_429", "BAD_KEY", "HTTP_401", "HTTP_400", "BLOCKED", "NETWORK"].includes(last)) break;
     }
   } finally {
     cbtAiBusyKeys.delete(key);
   }
   if (Date.now() >= deadline) last = "TIMEOUT";
+  if (transient && ["HTTP_404","HTTP_403"].includes(last)) last = transient;
   const reason = {
+    DAILY_QUOTA: "429 • दैनिक कोटा समाप्त", NO_QUOTA: "429 • इस प्रोजेक्ट के लिए कोटा उपलब्ध नहीं है",
     HTTP_503: "HTTP 503 • Gemini busy", TIMEOUT: "AI time limit reached", HTTP_429: "HTTP 429 • quota limit",
     HTTP_404: "HTTP 404 • model unavailable", HTTP_403: "HTTP 403 • access denied",
     BAD_KEY: "Invalid API key", NETWORK: "Network error", BLOCKED: "Response blocked", EMPTY: "No complete JSON returned"
@@ -700,6 +809,7 @@ async function cbtRunParallelBatches({
         if (workerDoneCount > 0 && paceMs > 0) {
           await new Promise((r) => setTimeout(r, paceMs));
         }
+        if (shouldAbort()) { failedItems.push(...job.items); break; }
         await processBatch(job.items, job.batchIdx, wIdx);
         workerDoneCount++;
         completedJobs++;
@@ -716,6 +826,8 @@ async function cbtRunParallelBatches({
         }
         failedItems.push(...job.items);
         if (!firstFatalErr) firstFatalErr = err;
+        if (["DAILY_QUOTA","NO_QUOTA","BAD_KEY","HTTP_401","HTTP_403","HTTP_404","STOPPED"].includes(err.code) ||
+            cbtAiRetryable(err.code)) break;
       }
     }
   };
@@ -970,11 +1082,13 @@ function cbtAiAuditRows(rows, opts) {
   const notesOnly = opts.responseSchema === CBT_AI_SCHEMAS.shortLineOnly;
   const judge = opts.responseSchema === CBT_AI_SCHEMAS.pass2Judge;
   for (const row of rows) {
-    const idx = /^\d+$/.test(String(row?.idx)) ? Number(row.idx) : -1;
+    const idx = ["string","number"].includes(typeof row?.idx) && /^\d+$/.test(String(row.idx)) ? Number(row.idx) : -1;
     if (!allowed.has(idx)) continue;
     if (indexed.has(idx)) { indexed.set(idx, null); continue; }
     const explanation = cbtAiNotes(row.explanation || row.trick || row.exp);
-    const correct = cbtAiAnswer(row.correct ?? row.answer ?? row.ans);
+    const answers = [row.correct,row.answer,row.ans].filter(x => x != null && x !== "").map(cbtAiAnswer);
+    const correct = answers[0] || "";
+    if (!notesOnly && answers.some(x => !x || x !== correct)) { indexed.set(idx, null); continue; }
     const value = { ...row, idx, correct, explanation, answer: correct, ans: correct, trick: "", exp: "" };
     let valid = Boolean(explanation);
     if (!notesOnly) {
@@ -985,6 +1099,10 @@ function cbtAiAuditRows(rows, opts) {
           ["ok", "bad_question", "bad_options", "outdated", "verify_web"]).includes(code) &&
         (code !== "ai_correct" || Boolean(correct)) &&
         (code !== "ok" || Boolean(correct) || opts.diagramIndices?.includes(idx));
+      // A confident agreement which requested missing notes is incomplete without valid notes.
+      // The comparison is local. Neither the saved key nor hints about it enter the blind prompt.
+      if (!judge && code === "ok" && correct && opts.notesFor?.get(idx) === correct && conf >= 90 && !explanation) valid = false;
+      if (judge && code === "ai_correct" && opts.savedAnswers?.[idx] === correct) valid = false;
       if (judge && (conf < 90 || (code === "old_correct" && correct && opts.savedAnswers?.[idx] && opts.savedAnswers[idx] !== correct))) valid = false;
     }
     indexed.set(idx, valid ? value : null);
@@ -1017,6 +1135,8 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     timeoutMs: (opts && opts.timeoutMs) || 55000,
     keyStartOffset,
     deadlineMs: opts?.deadlineMs,
+    signal: opts?.signal,
+    continuation: opts?.continuation,
     idleMs: opts?.idleMs,
     onAttempt: opts?.onAttempt,
     stage: opts?.stage,
@@ -1066,7 +1186,61 @@ async function callGeminiVisionBatch(apiKeys, mediaParts, systemPrompt, userProm
     finishReason: res.finishReason, streamError: res.streamError, rawCount: res.items.length };
 }
 
+// Audit batches retry the same key. Only absent row IDs are requested again.
+// Keep the legacy raw text API single-shot for callers without an audit schema.
 async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
+  if (!Array.isArray(opts.expectedIndices)) {
+    return cbtAiTextOnce(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset, opts);
+  }
+  const keys = cbtAiKeys(apiKeys);
+  if (!keys.length) throw cbtAiError("NO_KEY", "API key missing");
+  const worker = (keyStartOffset >= 0 ? keyStartOffset : aiGlobalKeyCursor++) % keys.length;
+  const judge = opts.responseSchema === CBT_AI_SCHEMAS.pass2Judge;
+  const continuation = {next:0};
+  const session = typeof cbtSession === "function" ? cbtSession() : null;
+  const check = () => {
+    if (opts.signal?.aborted || opts.shouldAbort?.() || (session && typeof cbtValid === "function" && !cbtValid(session))) {
+      throw cbtAiStopped();
+    }
+  };
+  const completed = new Map();
+  let prompt = userPrompt, ids = opts.expectedIndices.slice(), result;
+  for (let pass = 0; pass < 2; pass++) {
+    let current;
+    for (let attempt = 0; ; attempt++) {
+      check();
+      try {
+        current = await cbtAiTextOnce(keys, systemPrompt, prompt, modelPref, onModelSwitch, worker, {
+          ...opts, expectedIndices:ids, continuation
+        });
+        check();
+        break;
+      } catch (e) {
+        check();
+        if (!cbtAiRetryable(e.code) || attempt >= 4 || opts.deadlineMs) {
+          if (pass && result) return {...result, items:[...completed.values()]};
+          throw e;
+        }
+        const at = cbtAiNextTry(keys[worker], e, attempt + 1);
+        cbtAiNotify(onModelSwitch, "K" + (worker+1), cbtAiWaitLabel(e.code, at));
+        do {
+          await cbtAiSleep(Math.min(opts.shouldAbort ? 2000 : 60000, at-Date.now()), opts.signal);
+          check();
+        } while (Date.now() < at);
+      }
+    }
+    result = current;
+    for (const item of current.items) completed.set(item.idx, item);
+    ids = ids.filter(idx => !completed.has(idx));
+    if (judge || !ids.length || !opts.retryPrompt || pass) break;
+    prompt = opts.retryPrompt(new Set(ids));
+    if (!prompt) break;
+  }
+  return {...result, items:[...completed.values()]};
+}
+
+
+async function cbtAiTextOnce(apiKeys, systemPrompt, userPrompt, modelPref, onModelSwitch, keyStartOffset = -1, opts = {}) {
   const res = await cbtCallGeminiUnified({
     apiKeys,
     mediaParts: [],
@@ -1084,6 +1258,8 @@ async function callGeminiTextJsonBatch(apiKeys, systemPrompt, userPrompt, modelP
     timeoutMs: opts.timeoutMs || 55000,
     keyStartOffset,
     deadlineMs: opts?.deadlineMs,
+    signal: opts?.signal,
+    continuation: opts?.continuation,
     idleMs: opts?.idleMs,
     onAttempt: opts?.onAttempt,
     stage: opts?.stage,
