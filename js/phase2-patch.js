@@ -1,5 +1,5 @@
 
-/* GapShap CBT v5.3 | load after core-patch.js, with ai-engine.js v5.3.
+/* GapShap CBT v5.3.1 | load after core-patch.js, with ai-engine.js v5.3.
    One source per job, one active job per key, up to five workers.
    No run-wide timer. Local recovery of checked questions when storage is available. Only the final set is delivered. */
 /* =========================================================
@@ -494,7 +494,7 @@ function cbtAiShowTiming(el, meta) {
   line("कुल " + sec(meta.elapsedMs) + " • तैयारी " + sec(meta.prepMs) +
     " • पेज " + sec(meta.mainMs) + " • Top-up " + sec(meta.topUpMs));
   if (meta.waitMs) line("अपने आप दोबारा कोशिश के लिए इंतज़ार " + sec(meta.waitMs));
-  if (meta.resumed) line("इसी स्क्रीन से सुरक्षित सवाल " + meta.resumed);
+  if (meta.resumed) line("पहले से सुरक्षित सवाल " + meta.resumed);
   if (meta.callCount > meta.attempts.length) line("अंतिम " + meta.attempts.length + " कॉल का ब्यौरा");
   for (const r of meta.rounds || []) line("Top-up • माँगे " + r.asked + " • नए मिले " + r.gained + " • " + r.calls + " कॉल");
   if (meta.mode === "generate") line("फ़िल्टर से हटे " + Object.values(meta.rejected).reduce((a,b) => a+b,0) +
@@ -545,8 +545,7 @@ async function cbtAiProbeTop3(key, list) {
 }
 
 function cbtAiReadyLabel(n, target, meta, model, seconds) {
-  if (meta?.mode === "generate") return n + "/" + target + " सवाल तैयार";
-  const count = String(n);
+  const count = meta?.mode === "generate" ? n + "/" + target : String(n);
   const info = meta?.partial ? " • " + cbtAiRunReason(meta.reason) : "";
   return (meta?.partial ? "⚠️ " : "✅ ") + count + " सवाल तैयार" + info +
     " • " + seconds + "s • " + (model || "AI");
@@ -707,6 +706,8 @@ async function cbtAiBuildOneSet({
   const prepStart = Date.now();
   let jobs = [], states = [], lastFailure = "";
   const active = new Map();
+  // These labels are local to this run. Only the public key position (K1, K2...) is shown.
+  const liveLabels = new Map(), lastPageByKey = new Map();
   let cancelPeers = null;
   let lastCount = -1;
   const reportCount = () => {
@@ -815,7 +816,15 @@ async function cbtAiBuildOneSet({
     }
     try {
       const res = await callGeminiVisionBatch(keys,job.media,systemPrompt,userPrompt,modelPref,
-        (model,tag) => report(label+" • "+model+" ("+tag+")"),key,{
+        (model,tag) => {
+          const info = label+" • "+model+" ("+tag+")";
+          if (isExtract) return report(info);
+          // A finished parallel page must not overwrite a peer that is still working.
+          liveLabels.delete(job);
+          liveLabels.set(job,info);
+          lastPageByKey.set(key,label+" • "+model+" (AI K"+(key+1)+")");
+          report(info);
+        },key,{
           validateGenerated:!isExtract, maxNewQuestions:top ? size : undefined, signal:task.signal, continuation:job.continuation,
           thinkingLevel:!isExtract && levelKey === "hard" ? "MEDIUM" : "LOW",
           timeoutMs:limits.headerMs, idleMs:limits.idleMs, stream:true, isolateKey:true,
@@ -877,6 +886,9 @@ async function cbtAiBuildOneSet({
       } else defer(state, error);
     } finally {
       active.delete(job);
+      if (liveLabels.delete(job) && liveLabels.size && pool.length < targetCount) {
+        report(Array.from(liveLabels.values()).pop());
+      }
       signal?.removeEventListener("abort",cancel);
       trace.elapsedMs += Date.now() - before;
     }
@@ -1000,7 +1012,8 @@ async function cbtAiBuildOneSet({
         if (!next || next.at <= now) break;
         const wait = {atMs:now-start,code:next.cause,keyNo:next.key+1,ms:0};
         append(stats.waits,wait);
-        cbtAiNotify(onWait,next.cause,next.at);
+        const waitingFor = isExtract ? "" : (lastPageByKey.get(next.key) || "K"+(next.key+1));
+        cbtAiNotify(onWait,next.cause,next.at,waitingFor);
         report(cbtAiWaitLabel(next.cause,next.at));
         try { await cbtAiSleep(next.at-now,signal); }
         finally {
@@ -1110,13 +1123,6 @@ function cbtAiLabelTarget(id) {
     }
     pref.disabled = true;
     pref.title = "हर key पर यही क्रम";
-    if (name === prefId && id !== "audit-model") {
-      const field = pref.closest(".form-group");
-      if (field) {
-        field.style.display = "none";
-        if (field.previousElementSibling) field.previousElementSibling.style.gridColumn = "1 / -1";
-      }
-    }
   }
   const help = id === "ai-q-count" ? document.querySelector("#ai-key-box > p.muted") : null;
   if (help) help.textContent = "Keys को कॉमा से अलग करें। हर पेज एक ही key पर रहता है। अधिकतम 5 पेज साथ चल सकते हैं।";
@@ -1263,11 +1269,7 @@ async function cbtAiGenerateForm(kind) {
   let clock, waitingCode = "", waitingUntil = 0, committing = false;
   let readyCount = 0;
   const countLabel = () => readyCount + "/" + targetCount + " सवाल तैयार";
-  const keyBox = get(prefix + "-key-box");
-  const header = keyBox?.previousElementSibling;
-  const hiddenDuringRun = generate ? [btn,keyBox,header?.classList.contains("ai-header-bar") ? header : null]
-    .filter(Boolean).map(el=>[el,el.style.display]) : [];
-  for (const [el] of hiddenDuringRun) el.style.display = "none";
+  let waitingFor = "";
   const stop = document.createElement("button");
   stop.type = "button";
   stop.className = "btn btn-sm btn-outline";
@@ -1293,25 +1295,24 @@ async function cbtAiGenerateForm(kind) {
   let statusText = "AI कनेक्शन जाँचा जा रहा है…";
   const status = document.createElement("div");
   status.style.cssText = "font-size:13px;line-height:1.6;margin:4px 0;overflow-wrap:anywhere";
-  if (generate) {
-    const row = document.createElement("div");
-    row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px";
-    status.style.cssText = "font-weight:700;font-size:16px;font-variant-numeric:tabular-nums;line-height:1.5";
-    row.append(status,stop);
-    note.replaceChildren(row);
+  const counter = generate ? document.createElement("div") : null;
+  if (counter) {
+    counter.className = "cbt-ai-ready-count";
+    counter.style.cssText = "font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.5";
+    status.className = "cbt-ai-live-status";
+    status.setAttribute("aria-live","off");
+    note.replaceChildren(counter,status,stop);
   } else note.replaceChildren(status,stop);
   const update = () => {
     if (!committing && !matches()) control.abort();
-    if (generate) {
-      if (status.isConnected && status.textContent !== countLabel()) status.textContent = countLabel();
-      return;
-    }
-    const text = waitingCode ? cbtAiWaitLabel(waitingCode,waitingUntil) : statusText;
-    if (status.isConnected) status.textContent = text + " (" + Math.floor((Date.now()-start)/1000) + "s)";
+    if (counter?.isConnected && counter.textContent !== countLabel()) counter.textContent = countLabel();
+    const text = waitingCode ? (waitingFor ? waitingFor+" • " : "") + cbtAiWaitLabel(waitingCode,waitingUntil) : statusText;
+    const line = text + " (" + Math.floor((Date.now()-start)/1000) + "s)";
+    if (status.isConnected && status.textContent !== line) status.textContent = line;
   };
   const onCount = n => { readyCount = n; update(); };
-  const onStatus = text => { if (!generate) { statusText = text; update(); } };
-  const onWait = (code,at) => { waitingCode=code; waitingUntil=at; update(); };
+  const onStatus = text => { statusText = text; update(); };
+  const onWait = (code,at,context="") => { waitingCode=code; waitingUntil=at; waitingFor=context; update(); };
   const changed = () => {
     if (matches()) return false;
     if (note.isConnected) note.textContent = "सेटिंग या पेज बदल गए। फिर से शुरू करें।";
@@ -1331,7 +1332,7 @@ async function cbtAiGenerateForm(kind) {
     const {questions, usedModel, meta} = await cbtRunTurboVisionGeneration({
       apiKeys, files, mode, targetCount, lang:lang || "Hindi", levelKey:levelKey || "ssc",
       modelPref:modelPref || "smart", existingSignatures:signatures, includeExamTag:studio, startedAt:start,
-      form:btn, scope:[kind,sub,topic,destination?.id,section], signal:control.signal, onStatus,onWait:generate ? null : onWait,onCount
+      form:btn, scope:[kind,sub,topic,destination?.id,section], signal:control.signal, onStatus,onWait,onCount
     });
     if (changed()) return;
     if (control.signal.aborted) throw cbtAiStopped();
@@ -1373,9 +1374,9 @@ async function cbtAiGenerateForm(kind) {
     if (out) {
       out.classList.remove("hidden");
       out.dataset.cbtTarget = generate ? String(targetCount) : "";
-      out.innerHTML = '<div class="chip ready" style="width:100%;text-align:center;">' +
-        esc(label + (group && !generate ? " • नीचे Save दबाएँ।" : "")) + "</div>";
-      if (!generate) cbtAiShowTiming(out, meta);
+      out.innerHTML = '<div class="chip ready" style="width:100%;text-align:center;white-space:normal;overflow-wrap:anywhere;">' +
+        esc(label + (group ? " • नीचे Save दबाएँ।" : "")) + "</div>";
+      cbtAiShowTiming(out, meta);
     }
     if (studio && !generate) showToast(label, meta.partial ? "warn" : "success");
     haptic(22);
@@ -1393,7 +1394,9 @@ async function cbtAiGenerateForm(kind) {
       } else if (reason !== "STOPPED") {
         action = committing ? "सेट सेव नहीं हुआ। दोबारा कोशिश करें।" : "पेज जाँचकर दोबारा कोशिश करें।";
       }
-      note.textContent = countLabel() + (action ? " • " + action : "");
+      const elapsed = Math.floor((Date.now()-start)/1000);
+      note.textContent = countLabel() + " (" + elapsed + "s)" + (action ? " • " + action : "");
+      cbtAiShowTiming(note,error.meta);
       return;
     }
     const msg = error.name === "AbortError" ? "API key समय पर नहीं मिली। नेटवर्क जाँचें।" : error.message || "AI से सेट नहीं बन सका।";
@@ -1402,7 +1405,6 @@ async function cbtAiGenerateForm(kind) {
     if (error.code !== "STOPPED" && (group || studio)) get(studio ? "ps-pro-fallback" : "ai-pro-fallback")?.classList.remove("hidden");
     showToast(msg, "warn");
   } finally {
-    for (const [el,display] of hiddenDuringRun) el.style.display = display;
     window.removeEventListener("pagehide",leave);
     clearInterval(clock);
     stop.remove();
