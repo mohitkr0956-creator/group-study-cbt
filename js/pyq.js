@@ -1189,7 +1189,7 @@ function renderPyqHeader() {
   return `
     <div class="exam-header">
       <div class="exam-title-wrap">
-        <div class="exam-sub-name">${tag}${esc(pyqActiveMeta.title)}</div>
+        <div class="exam-sub-name">${tag}${esc(pyqActiveMeta.type==="full"?"Full Mock":pyqActiveMeta.title)}</div>
         <div class="exam-sub-meta">+${pyqActiveMeta.marksPerQ} / -${pyqActiveMeta.negMark} • ${c.answered}/${c.total} Solved</div>
       </div>
       <div class="exam-right-controls">
@@ -1390,10 +1390,10 @@ function renderPyqExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${escJs(activeQ.id)}', '${k}')">
+      ${gsOptStart(activeQ,k)}<button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPyqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(activeQ.options[k])}</span>
-      </button>`
+        ${gsOptBody(activeQ,k)}
+      </button>${gsOptEnd(activeQ,k)}`
     )
     .join("");
 
@@ -1414,9 +1414,9 @@ function renderPyqExamScreen() {
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
-          ${activeQ.examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(activeQ.examTag)}</span></div>` : ""}
+          ${pyqActiveMeta.type!=="full" && activeQ.examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(activeQ.examTag)}</span></div>` : ""}
           <div class="q-text">${esc(activeQ.text)}</div>
-          ${optsHtml}
+          ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
           <div class="tap-hint">${isSectional ? "Tip: Tap any section tab above (Maths / Science / Reasoning / GK) to switch." : "Tip: Tap All Qs above to jump directly to any question number."}</div>
         </div>
       </div>
@@ -1915,7 +1915,7 @@ function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = 
       examStatus,
       isStar,
       timeSec: qTimes[q.id] || 0,
-      sourceLabel: q.section ? `<b>${esc(q.section)}</b>${q.examTag ? ` • ${esc(q.examTag)}` : ""}` : (q.examTag ? esc(q.examTag) : ""),
+      sourceLabel: meta.type==="full"?esc(q.section||""):q.section ? `<b>${esc(q.section)}</b>${q.examTag ? ` • ${esc(q.examTag)}` : ""}` : (q.examTag ? esc(q.examTag) : ""),
       marksBadgeText,
       leitnerEligible: false
     });
@@ -2232,17 +2232,19 @@ function renderPyqReadMode() {
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <span class="q-num-badge">Q${globalNum}</span>
             ${!meta.isMixed && q.section ? `<span class="badge badge-completed">${esc(q.section)}</span>` : ""}
-            ${q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
+            ${meta.type!=="full" && q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
           </div>
         </div>
         <div class="q-text" style="font-size:14.5px;margin-bottom:8px;">${esc(q.text)}</div>
+        ${gsFigure(q.img,"Question",true)}
+        ${q.optionImages?gsReadOptions(q,showAnswers):""}
         ${
           showAnswers
             ? `<div class="vault-ans-box" style="margin-top:4px;">
                  <div><b>✓ Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
                  ${q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(q.explanation) : `<b>💡 Exam Notes:</b> ${esc(q.explanation)}`}</div>` : ""}
                </div>`
-            : `<div class="meta-row" style="margin:0;">
+            : q.optionImages ? "" : `<div class="meta-row" style="margin:0;">
                  <span><b>A:</b> ${esc(q.options.A)}</span>
                  <span><b>B:</b> ${esc(q.options.B)}</span>
                  <span><b>C:</b> ${esc(q.options.C)}</span>

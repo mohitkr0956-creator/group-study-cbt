@@ -1916,10 +1916,10 @@ function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
         if (k === item.q.correct) cls += " opt-correct";
         else if (k === chosen && chosen !== item.q.correct) cls += " opt-wrong";
       }
-      return `<button type="button" class="${cls}" ${isPreview ? "" : `onclick="pickRevisionOpt('${escJs(item.uidKey)}', '${k}')"`}>
+      return `${gsOptStart(item.q,k)}<button type="button" class="${cls}" ${isPreview ? "" : `onclick="pickRevisionOpt('${escJs(item.uidKey)}', '${k}')"`}>
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(item.q.options[k])}</span>
-      </button>`;
+        ${gsOptBody(item.q,k)}
+      </button>${gsOptEnd(item.q,k)}`;
     })
     .join("");
 
@@ -1940,7 +1940,7 @@ function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
       </div>
       <div class="muted" style="font-size:12px;margin-bottom:8px;">${item.sourceBadge ? `${item.sourceBadge} • ` : ""}<b>${esc(item.subTitle)}</b></div>
       <div class="q-text" data-cbt-fmt="1">${qFmt}</div>
-      ${optsHtml}
+      ${gsFigure(item.q.img)}${gsOptLayout(item.q,optsHtml)}
       ${expHtml}
     </div>`;
 }
@@ -4374,10 +4374,10 @@ function renderPersonalExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${escJs(activeQ.id)}', '${k}')">
+      ${gsOptStart(activeQ,k)}<button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectPqAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(activeQ.options[k])}</span>
-      </button>`
+        ${gsOptBody(activeQ,k)}
+      </button>${gsOptEnd(activeQ,k)}`
     )
     .join("");
 
@@ -4409,7 +4409,7 @@ function renderPersonalExamScreen() {
             </button>
           </div>
           <div class="q-text">${esc(activeQ.text)}</div>
-          ${optsHtml}
+          ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
         </div>
       </div>
 

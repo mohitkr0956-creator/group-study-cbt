@@ -202,18 +202,10 @@ function openStudioEditQModal(qIdx) {
 
 function saveStudioEditQModal(qIdx) {
   if (!pyqStudio || !pyqStudio.questions[qIdx]) return;
-  const text = (document.getElementById("st-ed-text").value || "").trim();
-  const A = (document.getElementById("st-ed-a").value || "").trim();
-  const B = (document.getElementById("st-ed-b").value || "").trim();
-  const C = (document.getElementById("st-ed-c").value || "").trim();
-  const D = (document.getElementById("st-ed-d").value || "").trim();
-  const correct = document.getElementById("st-ed-ans").value;
-  const explanation = (document.getElementById("st-ed-exp").value || "").trim();
-
-  if (!text || !A || !B || !C || !D) {
-    showToast("Question aur chaaro options bharo!", "warn");
-    return;
-  }
+  const fresh=gsReadEditor("st-ed",pyqStudio.questions[qIdx]);if(!fresh)return;
+  const {text,options:{A,B,C,D},correct}=fresh;
+  const explanation = document.getElementById("st-ed-exp").value.trim();
+  gsApplyEditor(pyqStudio.questions[qIdx],fresh);
   const q = pyqStudio.questions[qIdx];
   q.text = text;
   q.options = { A, B, C, D };
@@ -221,7 +213,7 @@ function saveStudioEditQModal(qIdx) {
   if (explanation) q.explanation = explanation;
   else delete q.explanation;
   delete q._aiMismatch;
-  q._aiVerified = true;
+  q._aiVerified = !gsHasImages(q);
 
   closeModal();
   haptic(14);
@@ -920,19 +912,10 @@ function saveAuditEditQuestionModal(uidVal) {
   const qObj = bank && bank.find((q) => q.id === mm.qId);
   if (!qObj) return;
 
-  const text = (document.getElementById("au-ed-text").value || "").trim();
-  const A = (document.getElementById("au-ed-a").value || "").trim();
-  const B = (document.getElementById("au-ed-b").value || "").trim();
-  const C = (document.getElementById("au-ed-c").value || "").trim();
-  const D = (document.getElementById("au-ed-d").value || "").trim();
-  const correct = document.getElementById("au-ed-ans").value;
-  const explanation = (document.getElementById("au-ed-exp").value || "").trim();
-
-  if (!text || !A || !B || !C || !D) {
-    showToast("Question aur chaaro options bharo!", "warn");
-    return;
-  }
-
+  const fresh=gsReadEditor("au-ed",qObj);if(!fresh)return;
+  const {text,options:{A,B,C,D},correct}=fresh;
+  const explanation = document.getElementById("au-ed-exp").value.trim();
+  gsApplyEditor(qObj,fresh);
   qObj.text = text;
   qObj.options = { A, B, C, D };
   qObj.correct = correct;

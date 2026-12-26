@@ -3208,10 +3208,10 @@ function renderExamScreen() {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${escJs(activeQ.id)}', '${k}')">
+      ${gsOptStart(activeQ,k)}<button aria-pressed="${selected === k}" class="option-btn ${selected === k ? "selected" : ""}" onclick="selectAnswer('${escJs(activeQ.id)}', '${k}')">
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(activeQ.options[k])}</span>
-      </button>`
+        ${gsOptBody(activeQ,k)}
+      </button>${gsOptEnd(activeQ,k)}`
     )
     .join("");
 
@@ -3242,7 +3242,7 @@ function renderExamScreen() {
           </div>
 
           <div class="q-text">${esc(activeQ.text)}</div>
-          ${optsHtml}
+          ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
           <div class="tap-hint">${single ? "Tip: Tap All Qs above to jump directly to any question number." : "Tip: Tap the active member pill again to open the full question map."}</div>
         </div>
       </div>

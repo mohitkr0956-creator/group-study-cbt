@@ -213,6 +213,10 @@ function syncPyqStudioFormFields() {
 }
 
 function switchPyqStudioType(newType) {
+  if (newType===pyqStudio.type)return;
+  if (gsQueue().busy)return;
+  if(gsQueue().jobs.length && !confirm("Clear the file preview and switch?"))return;
+  gsQueues.delete(pyqStudio);
   syncPyqStudioFormFields();
   pyqStudio.type = newType;
   pyqBulkQueue = [];
@@ -235,6 +239,8 @@ function switchPyqStudioType(newType) {
 }
 
 function setPyqFullPattern(pattern) {
+  if(gsQueue().busy)return;
+  if(gsQueue().jobs.length && pattern!==pyqStudio.fullPattern)return showToast("Clear the file preview before switching pattern.","warn");
   haptic(8);
   syncPyqStudioFormFields();
   pyqStudio.fullPattern = pattern === "mixed" ? "mixed" : "sectional";
@@ -361,23 +367,15 @@ function renderPyqUploadStudio() {
         : "";
 
     uploaderBody = `
-      <p class="muted" style="font-size:12px;margin-bottom:8px;">
-        ${
-          isSectionalFull
-            ? `<b>.json</b> file select karo ya paste karo. (Agar JSON me <code>section</code> nahi likha, to sab <b>${esc(pyqStudio.activeSection)}</b> me add honge.)`
-            : isMixedFull
-            ? `<b>.json</b> file select karo ya paste karo — sabhi questions seedha ek hi <b>Mixed Paper</b> me (Q1 se aakhir tak) jud jayenge.`
-            : `<b>1 ya ek saath 10–20 .json files</b> select karo (ya multi-chapter JSON paste karo). File ka naam khud Chapter Name ban jayega aur 60+ Qs hone par 50-50 me khud split ho jayega!`
-        }
-      </p>
+      ${isFull ? gsControls() : '<p class="gs-batch-note">Select one or more chapter JSON files. Auto-split keeps the existing 60+ rule.</p>'}
       <div class="btn-row" style="margin:0 0 10px;">
         <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
-          📁 ${isFull ? "Select .json File" : "Select 1 ya Multi .json Files"}
-          <input type="file" accept=".json,application/json,text/plain" ${isFull ? "" : "multiple"} class="hidden" onchange="handlePyqJsonFilePicked(this)" />
+          📁 Select JSON files
+          <input type="file" accept=".json,application/json,text/plain" multiple class="hidden" onchange="handlePyqJsonFilePicked(this)" />
         </label>
         <button type="button" class="btn btn-outline btn-sm" onclick="copyPyqJsonTemplate()">📋 Copy Format</button>
       </div>
-      ${bulkQueueHtml}
+      ${isFull?`<div id="gs-batch-host">${gsBatchHtml()}</div>`:bulkQueueHtml}
       <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
 Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]'></textarea>
       <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ JSON Se Questions Add Karo</button>`;
@@ -650,6 +648,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
               A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
               ${hasFault ? ` <span class="badge badge-draft" style="margin-left:4px;">⚠️ Q/Opt Galti</span>` : hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${mmObj.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
             </div>
+            ${gsMiniOptions(q)}
             ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
           </div>`;
         })
@@ -849,7 +848,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
 }
 
 function exitPyqUploadStudio() {
-  if (pyqStudio && !pyqStudio.isEdit && (pyqStudio.questions.length > 0 || pyqBulkQueue.length > 0)) {
+  if (pyqStudio && !pyqStudio.isEdit && (pyqStudio.questions.length > 0 || pyqBulkQueue.length > 0 || gsQueue().jobs.some(j=>!j.done))) {
     if (!confirm("Abhi kuch questions publish nahi hue hain. Kya Studio band karna hai? (Draft clear ho jayega)")) {
       return;
     }
@@ -871,39 +870,9 @@ function exitPyqUploadStudio() {
 }
 
 function normalizeImportedPyqList(rawItems) {
-  const isSectionalFull = pyqStudio.type === "full" && pyqStudio.fullPattern !== "mixed";
-  return rawItems
-    .map((item) => {
-      const text = String(item.text || item.question || item.q || "").trim();
-      const opts = item.options || item.opts || {};
-      const A = String(opts.A || item.A || "").trim();
-      const B = String(opts.B || item.B || "").trim();
-      const C = String(opts.C || item.C || "").trim();
-      const D = String(opts.D || item.D || "").trim();
-      const correct = String(item.correct || item.answer || item.ans || "")
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-D]/g, "")
-        .slice(0, 1);
-
-      if (!text || !A || !B || !C || !D || !["A", "B", "C", "D"].includes(correct)) return null;
-      const obj = {
-        id: item.id || uid("pq"),
-        text,
-        options: { A, B, C, D },
-        correct
-      };
-      const expRaw = item.explanation || item.trick || item.exp || item.solution || item.sol || item.description || item.desc || item.definition || item.detail || item.details || item.note || "";
-      if (String(expRaw).trim()) obj.explanation = String(expRaw).trim();
-      if (item.examTag) obj.examTag = String(item.examTag).trim();
-      if (isSectionalFull) {
-        const secName = String(item.section || pyqStudio.activeSection || pyqStudio.sections[0]).trim();
-        obj.section = secName;
-        if (!pyqStudio.sections.includes(secName)) pyqStudio.sections.push(secName);
-      }
-      return obj;
-    })
-    .filter(Boolean);
+  const out=gsRows(rawItems,pyqStudio,false);
+  for(const q of out)if(q.section && !pyqStudio.sections.includes(q.section))pyqStudio.sections.push(q.section);
+  return out;
 }
 
 function cleanFileNameToTitle(fileName = "") {
@@ -923,7 +892,7 @@ function parseMultiChapterJsonPayload(rawText, fallbackTitle = "") {
     if (parsed && Array.isArray(parsed.chapters)) {
       const chapters = parsed.chapters
         .map((ch, idx) => {
-          const qs = normalizeImportedPyqList(Array.isArray(ch.questions) ? ch.questions : []);
+          const qs = gsRows(Array.isArray(ch.questions) ? ch.questions : []);
           if (!qs.length) return null;
           return {
             title: String(ch.title || ch.chapter || ch.name || `Chapter ${idx + 1}`).trim(),
@@ -939,7 +908,7 @@ function parseMultiChapterJsonPayload(rawText, fallbackTitle = "") {
     if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((x) => x && Array.isArray(x.questions))) {
       const chapters = parsed
         .map((ch, idx) => {
-          const qs = normalizeImportedPyqList(ch.questions);
+          const qs = gsRows(ch.questions);
           if (!qs.length) return null;
           return {
             title: String(ch.title || ch.chapter || ch.name || `Chapter ${idx + 1}`).trim(),
@@ -953,7 +922,7 @@ function parseMultiChapterJsonPayload(rawText, fallbackTitle = "") {
 
     // Format 3: { "title": "...", "questions": [...] } (single named chapter)
     if (parsed && Array.isArray(parsed.questions)) {
-      const qs = normalizeImportedPyqList(parsed.questions);
+      const qs = gsRows(parsed.questions);
       return {
         mode: "single",
         title: String(parsed.title || parsed.chapter || parsed.name || fallbackTitle || "").trim(),
@@ -968,17 +937,17 @@ function parseMultiChapterJsonPayload(rawText, fallbackTitle = "") {
         mode: "single",
         title: fallbackTitle,
         examTag: "",
-        questions: normalizeImportedPyqList(parsed)
+        questions: gsRows(parsed)
       };
     }
-  } catch (_) {}
+  } catch (err) { if(!(err instanceof SyntaxError))throw err; }
 
   const arr = extractJsonArrayFromAiText(cleaned);
   return {
     mode: "single",
     title: fallbackTitle,
     examTag: "",
-    questions: normalizeImportedPyqList(arr)
+    questions: gsRows(arr)
   };
 }
 
@@ -1010,6 +979,7 @@ async function handlePyqJsonFilePicked(inputEl) {
 
   const isFull = pyqStudio.type === "full";
 
+  if(isFull)return gsPick(files);
   // SINGLE FILE FLOW
   if (files.length === 1) {
     try {
@@ -1043,7 +1013,7 @@ async function handlePyqJsonFilePicked(inputEl) {
       showToast(`🔥 ${qs.length} questions "${pyqStudio.title || fallbackTitle}" me add ho gaye!`, "success");
       renderPyqUploadStudio();
     } catch (err) {
-      showToast("File read karne me dikkat aayi.", "warn");
+      showToast(err.message || "File read karne me dikkat aayi.", "warn");
     }
     return;
   }
@@ -1183,7 +1153,12 @@ function importPyqFromJsonText() {
   if (!raw) return showToast("Pehle JSON text paste karo!", "warn");
 
   const isFull = pyqStudio.type === "full";
-  const parsed = parseMultiChapterJsonPayload(raw, "");
+  if (isFull) {
+    if(gsQueue().jobs.length)return showToast("Clear or publish your file queue first.","warn");
+    try {gsAppend(pyqStudio,[gsFullParse(raw,"",pyqStudio)]);}catch(e){showToast(e.message,"warn");}
+    return;
+  }
+  let parsed;try{parsed=parseMultiChapterJsonPayload(raw,"");}catch(e){return showToast(e.message,"warn");}
 
   if (!isFull && !pyqStudio.isEdit && parsed.mode === "multi" && parsed.chapters.length > 0) {
     pyqBulkQueue.push(...parsed.chapters);
@@ -1355,7 +1330,8 @@ function importPyqStudioFromProApp() {
   const raw = ((document.getElementById("ps-pro-paste-in") && document.getElementById("ps-pro-paste-in").value) || "").trim();
   if (!raw) return showToast("Pehle Gemini App ka output yahan paste karo!", "warn");
 
-  let list = parseFlexibleJsonPayload(raw);
+  let list;
+  try{list=parseFlexibleJsonPayload(raw);}catch(e){return showToast(e.message,"warn");}
   if (!list.length && typeof parseBulkText === "function") {
     const bulk = parseBulkText(raw, "");
     list = normalizeImportedPyqList(bulk.valid);
@@ -1502,19 +1478,10 @@ Return ONLY a valid JSON array: [{"text":"...","options":{"A":"...","B":"...","C
 
 function addPyqManualQuestion() {
   syncPyqStudioFormFields();
-  const text = (document.getElementById("ps-m-text").value || "").trim();
-  const A = (document.getElementById("ps-m-a").value || "").trim();
-  const B = (document.getElementById("ps-m-b").value || "").trim();
-  const C = (document.getElementById("ps-m-c").value || "").trim();
-  const D = (document.getElementById("ps-m-d").value || "").trim();
-  const correct = document.getElementById("ps-m-ans").value;
-  const examTag = (document.getElementById("ps-m-tag").value || "").trim();
-  const explanation = (document.getElementById("ps-m-exp").value || "").trim();
-
-  if (!text || !A || !B || !C || !D) {
-    return showToast("Question aur chaaro options (A-D) bharo!", "warn");
-  }
-  const normalized = normalizeImportedPyqList([{ text, options: { A, B, C, D }, correct, examTag, explanation }]);
+  const q=gsReadEditor("ps-m");if(!q)return;
+  const examTag=document.getElementById("ps-m-tag").value.trim();
+  const explanation=document.getElementById("ps-m-exp").value.trim();
+  const normalized = normalizeImportedPyqList([{...q,examTag,explanation}]);
   pyqStudio.questions.push(...normalized);
   haptic(12);
   showToast(`Question #${pyqStudio.questions.length} added!`, "success");
@@ -1528,6 +1495,7 @@ function removePyqStudioQ(idx) {
 }
 
 async function publishPyqStudio(stayForNext = false) {
+  if(pyqStudio?.type==="full" && gsQueue().jobs.some(j=>!j.done && !j.invalid))return showToast("Use Publish mocks in the JSON file queue.","warn");
   syncPyqStudioFormFields();
   const isFull = pyqStudio.type === "full";
   const isMixedFull = isFull && pyqStudio.fullPattern === "mixed";

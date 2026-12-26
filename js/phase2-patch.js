@@ -229,14 +229,15 @@ window.sanitizePyqQuestionForSave = function (q) {
   if (q.explanation && String(q.explanation).trim()) clean.explanation = String(q.explanation).trim();
   if (q.examTag && String(q.examTag).trim()) clean.examTag = String(q.examTag).trim();
   if (q.section && String(q.section).trim()) clean.section = String(q.section).trim();
-  const safeImg = cbtSafeImgSrc(q.img);
-  if (safeImg) clean.img = safeImg;
+  for(const key of ["revisionLine","topic"])if(cbtScalar(q[key]))clean[key]=cbtScalar(q[key]);
+  Object.assign(clean,gsMediaFields(q));
   return clean;
 };
 
 if (typeof window.cbtQuestion === "function" && !window.cbtQuestion.__cbtImgWrapped) {
   const origCbtQuestion = window.cbtQuestion;
   window.cbtQuestion = function (item) {
+    if (item?.optionImages || item?.optionImgs) return gsQuestion(item);
     const q = origCbtQuestion.call(this, item);
     if (item && typeof item === "object") {
       const safeImg = cbtSafeImgSrc(item.img || item.image || item.figure || item.diagram);
@@ -247,8 +248,13 @@ if (typeof window.cbtQuestion === "function" && !window.cbtQuestion.__cbtImgWrap
   window.cbtQuestion.__cbtImgWrapped = true;
 }
 
-window.savePyqToCloud = async function (metaObj, questionsArr) {
+window.savePyqToCloud = async function (metaObj, questionsArr, options={}) {
+  const owner=cbtSession();
+  if(!cbtValid(owner) || currentUser.role!=="admin")throw Error("Admin session required");
+  if(!Array.isArray(questionsArr)||!questionsArr.length||new Set(questionsArr.map(q=>q.id)).size!==questionsArr.length)throw Error("Empty bank or duplicate question IDs");
+  if(options.createOnly && typeof fs.runTransaction!=="function")throw Error("Transaction required to prevent duplicate upload");
   const cleanQuestions = (Array.isArray(questionsArr) ? questionsArr : []).map(window.sanitizePyqQuestionForSave);
+  if(metaObj.type==="full")for(const q of cleanQuestions)delete q.examTag;
   const bankDoc = {
     id: metaObj.id,
     updatedAt: Date.now(),
@@ -260,7 +266,7 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
   const maxSafeBytes = 900 * 1024;
   if (estBytes > maxSafeBytes) {
     const estKb = Math.round(estBytes / 1024);
-    const msg = `⚠️ "${metaObj.title || "PYQ"}" ~${estKb} KB ho gaya hai (900 KB free limit se zyada!). Auto-Split ON karo ya is chapter ko 2 parts me baant kar upload karo.`;
+    const msg = `⚠️ "${metaObj.title || "PYQ"}" ~${estKb} KB ho gaya hai (app ke 900 KiB guard se zyada). Images compress karo ya chapter ko chhote parts mein baanto.`;
     showToast(msg, "warn");
     throw new Error(msg);
   }
@@ -272,6 +278,8 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
   if (typeof fs.runTransaction === "function") {
     await fs.runTransaction(async (tx) => {
       const snap = await tx.get(bankRef);
+      if (!cbtValid(owner))throw Error("Session changed");
+      if (options.createOnly && (snap.exists || (await tx.get(metaRef)).exists))throw Object.assign(Error("Already saved · existing mock unchanged"),{code:"gs-exists"});
       if (snap.exists) {
         const prev = snap.data() || {};
         bankDoc.previousRevision = prev.revision !== undefined ? prev.revision : (prev.updatedAt !== undefined ? prev.updatedAt : 0);
@@ -287,10 +295,11 @@ window.savePyqToCloud = async function (metaObj, questionsArr) {
     await batch.commit();
   }
 
+  if(!cbtValid(owner))return;
   if (typeof cbtBankRevisions !== "undefined" && cbtBankRevisions) {
     cbtBankRevisions.set(metaObj.id, bankDoc.revision);
   }
-  pyqBankCache[metaObj.id] = cleanQuestions;
+  if(!options.createOnly)pyqBankCache[metaObj.id] = cleanQuestions;
   if (typeof pyqBankCacheMetaTs !== "undefined") {
     pyqBankCacheMetaTs[metaObj.id] = Number(metaObj.updatedAt) || Date.now();
   }
@@ -1557,6 +1566,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
 
   const targetIndices = [];
   pyqStudio.questions.forEach((q, idx) => {
+    if(gsHasImages(q))return;
     if (mode === "exp_only") {
       if (!q.explanation || !q.explanation.trim()) targetIndices.push(idx);
     } else {
@@ -1565,7 +1575,7 @@ window.generateMissingPyqExplanations = async function (mode = "audit_and_exp") 
   });
 
   if (!targetIndices.length) {
-    showToast("All questions already have exam notes!", "success");
+    showToast("No text questions pending. Check image questions manually.", "success");
     return;
   }
 
@@ -1996,6 +2006,7 @@ window.runPyqBulkAuditScan = async function () {
       const bank = st.loadedBanks[meta.id];
       if (!bank) return;
       bank.forEach((q, qIdx) => {
+        if(gsHasImages(q))return;
         if (mode === "exp_only" && q.explanation && q.explanation.trim()) return;
         flatWork.push({ idx: flatWork.length, pyqId: meta.id, chapterTitle: meta.title, qIdx, q });
       });
@@ -2004,7 +2015,7 @@ window.runPyqBulkAuditScan = async function () {
     st.totalTargetQs = flatWork.length;
     if (!flatWork.length) {
       st.scannedDone = true;
-      showToast("All selected questions already have exam notes!", "success");
+      showToast("No text questions pending. Check image questions manually.", "success");
       return;
     }
 
@@ -3251,7 +3262,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   let cbtQuickPickerFromQueue = false;
   let cbtDiagramQueueShowAll = false;
   let cbtLightboxOpen = false;
-  let cbtLightboxZoom2x = false;
+  let viewer;
 
   const DIAGRAM_HINT_REGEX =
     /(?:चित्र|आकृति|रेखाचित्र|ग्राफ|चार्ट|पाई\s*चार्ट|दंड\s*आलेख|तालिका|पासा|दर्पण|जल\s*प्रतिबिंब|संलग्न|निम्नलिखित\s*आकृति|दी\s*गई\s*आकृति|दिए\s*गए\s*चित्र|विषम\s*आकृति|लुप्त\s*आकृति|diagram|figure|fig\.|graph|pie\s*chart|bar\s*chart|mirror\s*image|water\s*image|paper\s*fold|embedded\s*figure|dice|odd\s*figure|\[img\]|\[चित्र\])/i;
@@ -3261,110 +3272,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     const style = document.createElement("style");
     style.id = "cbt-img-engine-css";
     style.textContent = `
-      .cbt-q-img-wrap {
-        margin: 8px 0 12px;
-        background: #ffffff;
-        border: 1.5px solid var(--border, #e2e8f0);
-        border-radius: 12px;
-        padding: 8px;
-        text-align: center;
-        position: relative;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
-        overflow: hidden;
-      }
-      .cbt-q-img-el {
-        display: block;
-        margin: 0 auto;
-        max-width: 100%;
-        max-height: 250px;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        border-radius: 8px;
-        cursor: zoom-in;
-        background: #ffffff;
-        user-select: none;
-        -webkit-user-drag: none;
-      }
-      .cbt-q-img-hint {
-        display: inline-block;
-        margin-top: 5px;
-        font-size: 10.5px;
-        font-weight: 700;
-        color: #475569;
-        background: #f1f5f9;
-        padding: 2px 9px;
-        border-radius: 999px;
-      }
-      .cbt-img-lightbox {
-        position: fixed;
-        inset: 0;
-        z-index: 99999;
-        background: rgba(2, 6, 23, 0.94);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        padding: 14px;
-        backdrop-filter: blur(4px);
-        touch-action: pan-x pan-y pinch-zoom;
-      }
-      .cbt-img-lightbox.hidden { display: none !important; }
-      .cbt-img-lightbox-frame {
-        background: #ffffff;
-        border-radius: 14px;
-        padding: 10px;
-        max-width: 96vw;
-        max-height: 78vh;
-        overflow: auto;
-        -webkit-overflow-scrolling: touch;
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
-      }
-      .cbt-img-lightbox-frame img {
-        display: block;
-        max-width: 100%;
-        max-height: 74vh;
-        width: auto;
-        height: auto;
-        object-fit: contain;
-        margin: 0 auto;
-        transition: width 0.15s ease;
-      }
-      .cbt-img-lightbox-frame.is-2x img {
-        max-width: none;
-        max-height: none;
-        width: 185vw;
-        height: auto;
-      }
-      .cbt-img-lightbox-bar {
-        display: flex;
-        gap: 10px;
-        margin-top: 12px;
-      }
-      .cbt-img-lightbox-btn {
-        background: #ffffff;
-        color: #0f172a;
-        border: none;
-        border-radius: 999px;
-        padding: 9px 18px;
-        font-weight: 800;
-        font-size: 13px;
-        cursor: pointer;
-      }
-      .cbt-img-lightbox-btn.is-zoom {
-        background: #4f46e5;
-        color: #ffffff;
-      }
-      .cbt-studio-thumb-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-top: 7px;
-        padding: 6px;
-        border-radius: 10px;
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
-      }
       .cbt-studio-thumb {
         width: 58px;
         height: 46px;
@@ -3419,9 +3326,10 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
             return out;
           };
 
-          let dataUrl = encodeAt(820, 620, 0.80);
-          if (dataUrl.length > 62000) dataUrl = encodeAt(680, 520, 0.72);
-          if (dataUrl.length > 88000) dataUrl = encodeAt(560, 440, 0.65);
+          let dataUrl = encodeAt(1500, 1350, 0.92);
+          if (dataUrl.length > 140000) dataUrl = encodeAt(1240, 1150, 0.86);
+          if (dataUrl.length > 245000) dataUrl = encodeAt(1024, 960, 0.80);
+          if (!cbtSafeImgSrc(dataUrl))return reject(Error("Image too large. Crop the diagram and retry."));
 
           const kb = Math.max(1, Math.round(dataUrl.length / 1024));
           resolve({ dataUrl, kb });
@@ -3433,54 +3341,11 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   }
   window.cbtCompressDiagramFile = cbtCompressDiagramFile;
 
-  function ensureLightboxEl() {
-    let lb = document.getElementById("cbt-img-lightbox");
-    if (!lb) {
-      lb = document.createElement("div");
-      lb.id = "cbt-img-lightbox";
-      lb.className = "cbt-img-lightbox hidden";
-      lb.innerHTML = `
-        <div id="cbt-img-lightbox-frame" class="cbt-img-lightbox-frame" onclick="event.stopPropagation()">
-          <img id="cbt-img-lightbox-pic" src="" alt="Question Diagram" onclick="cbtToggleDiagramZoom2x()" />
-        </div>
-        <div class="cbt-img-lightbox-bar" onclick="event.stopPropagation()">
-          <button type="button" id="cbt-img-zoom2x-btn" class="cbt-img-lightbox-btn is-zoom" onclick="cbtToggleDiagramZoom2x()">🔍 2× Bada Karo</button>
-          <button type="button" class="cbt-img-lightbox-btn" onclick="cbtCloseDiagramZoom(false)">✕ Close</button>
-        </div>`;
-      lb.addEventListener("click", () => window.cbtCloseDiagramZoom(false));
-      ["touchstart", "touchmove", "touchend", "touchcancel"].forEach((evName) => {
-        lb.addEventListener(evName, (ev) => ev.stopPropagation(), { passive: true });
-      });
-      document.body.appendChild(lb);
-    }
-    return lb;
-  }
-
-  window.cbtToggleDiagramZoom2x = function () {
-    cbtLightboxZoom2x = !cbtLightboxZoom2x;
-    const frame = document.getElementById("cbt-img-lightbox-frame");
-    const btn = document.getElementById("cbt-img-zoom2x-btn");
-    if (frame) frame.classList.toggle("is-2x", cbtLightboxZoom2x);
-    if (btn) btn.textContent = cbtLightboxZoom2x ? "🔎 Fit Screen" : "🔍 2× Bada Karo";
-  };
-
   window.cbtOpenDiagramZoom = function (imgEl) {
-    const src = imgEl && imgEl.getAttribute ? imgEl.getAttribute("src") : "";
-    const safe = cbtSafeImgSrc(src);
-    if (!safe) return;
-    const lb = ensureLightboxEl();
-    const pic = document.getElementById("cbt-img-lightbox-pic");
-    const frame = document.getElementById("cbt-img-lightbox-frame");
-    const btn = document.getElementById("cbt-img-zoom2x-btn");
-    cbtLightboxZoom2x = false;
-    if (frame) {
-      frame.classList.remove("is-2x");
-      frame.scrollLeft = 0;
-      frame.scrollTop = 0;
-    }
-    if (btn) btn.textContent = "🔍 2× Bada Karo";
-    if (pic) pic.src = safe;
-    lb.classList.remove("hidden");
+    const src = cbtSafeImgSrc(imgEl?.getAttribute("src"));
+    if (!src || cbtLightboxOpen)return;
+    if(!viewer)viewer=gsViewer();
+    viewer.open(imgEl,src);
     if (!cbtLightboxOpen) {
       cbtLightboxOpen = true;
       try {
@@ -3490,11 +3355,10 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   };
 
   window.cbtCloseDiagramZoom = function (fromPopstate = false) {
-    const lb = document.getElementById("cbt-img-lightbox");
-    if (lb) lb.classList.add("hidden");
+    if(cbtLightboxOpen)viewer?.close();
     const wasOpen = cbtLightboxOpen;
     cbtLightboxOpen = false;
-    cbtLightboxZoom2x = false;
+
     if (wasOpen && !fromPopstate && window.history.state && window.history.state.cbtImgZoom) {
       try {
         if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
@@ -3523,8 +3387,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
           ev.preventDefault();
           ev.stopImmediatePropagation();
           window.cbtCloseDiagramZoom(false);
-        } else {
-          ev.stopPropagation();
         }
       },
       true
@@ -3547,11 +3409,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     return "";
   }
 
-  function cbtBuildQImgHtml(imgSrc) {
-    const safe = cbtSafeImgSrc(imgSrc);
-    if (!safe) return "";
-    return `<div class="cbt-q-img-wrap"><img class="cbt-q-img-el" src="${escRaw(safe)}" alt="Question Diagram" decoding="async" onclick="event.stopPropagation(); cbtOpenDiagramZoom(this)" /><div class="cbt-q-img-hint">🔍 Tap to Zoom</div></div>`;
-  }
+  function cbtBuildQImgHtml(imgSrc) {return gsFigure(imgSrc);}
 
   function cbtInjectImgAfterQTextInHtml(cardHtml, imgSrc) {
     const safe = cbtSafeImgSrc(imgSrc);
@@ -3787,30 +3645,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   function bindDiagramHooks() {
     injectDiagramCss();
 
-    if (typeof window.normalizeImportedPyqList === "function" && !window.normalizeImportedPyqList.__cbtImgWrapped) {
-      const origNorm = window.normalizeImportedPyqList;
-      window.normalizeImportedPyqList = function (rawItems) {
-        const res = origNorm.call(this, rawItems);
-        const byText = new Map();
-        (Array.isArray(rawItems) ? rawItems : []).forEach((it) => {
-          if (!it || typeof it !== "object") return;
-          const t = String(it.text || it.question || it.q || "").trim();
-          const img = cbtSafeImgSrc(it.img || it.image || it.figure || it.diagram);
-          const needImg = Boolean(it.needImg);
-          if (t && (img || needImg)) byText.set(t, { img, needImg });
-        });
-        res.forEach((q) => {
-          const hit = byText.get(q.text);
-          if (hit) {
-            if (hit.img) q.img = hit.img;
-            else if (hit.needImg) q.needImg = true;
-          }
-        });
-        return res;
-      };
-      window.normalizeImportedPyqList.__cbtImgWrapped = true;
-    }
-
     if (typeof window.renderPyqUploadStudio === "function" && !window.renderPyqUploadStudio.__cbtImgWrapped) {
       const origRenderStudio = window.renderPyqUploadStudio;
       window.renderPyqUploadStudio = function (...args) {
@@ -3820,6 +3654,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         if (!view) return ret;
 
         if (pyqStudio.inputTab === "manual") {
+          gsEditImages("ps-m");
           const expInput = document.getElementById("ps-m-exp");
           const expGroup = expInput && expInput.closest(".form-group");
           if (expGroup && !document.getElementById("ps-m-img-wrap")) {
@@ -3852,8 +3687,8 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         }
 
         if (pyqStudio.questions.length > 0 && !view.querySelector(".cbt-studio-img-bar")) {
-          const attachedCnt = pyqStudio.questions.filter((q) => Boolean(cbtSafeImgSrc(q.img))).length;
-          const pendingDiagCnt = pyqStudio.questions.filter((q) => !cbtSafeImgSrc(q.img) && cbtQuestionNeedsDiagram(q)).length;
+          const attachedCnt = pyqStudio.questions.filter(gsHasImages).length;
+          const pendingDiagCnt = pyqStudio.questions.filter((q) => !gsHasImages(q) && cbtQuestionNeedsDiagram(q)).length;
           const estKb = Math.round(cbtEstimateFirestoreBytes({ questions: pyqStudio.questions }) / 1024);
           const kbColor = estKb > 780 ? "var(--danger)" : estKb > 550 ? "#d97706" : "var(--success)";
 
@@ -3938,27 +3773,10 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
       window.openStudioEditQModal = function (qIdx, ...rest) {
         const ret = origStEdit.apply(this, [qIdx, ...rest]);
         const q = pyqStudio && pyqStudio.questions[qIdx];
-        if (q) injectImgEditorIntoModal("st-ed", q.img || "");
+        if(q){ injectImgEditorIntoModal("st-ed",q.img || ""); gsEditImages("st-ed",q); }
         return ret;
       };
       window.openStudioEditQModal.__cbtImgWrapped = true;
-    }
-
-    if (typeof window.saveStudioEditQModal === "function" && !window.saveStudioEditQModal.__cbtImgWrapped) {
-      const origStSave = window.saveStudioEditQModal;
-      window.saveStudioEditQModal = function (qIdx, ...rest) {
-        const hid = document.getElementById("st-ed-img-val");
-        const newImg = hid ? cbtSafeImgSrc(hid.value) : null;
-        const ret = origStSave.apply(this, [qIdx, ...rest]);
-        if (pyqStudio && pyqStudio.questions[qIdx] && newImg !== null) {
-          if (newImg) pyqStudio.questions[qIdx].img = newImg;
-          else delete pyqStudio.questions[qIdx].img;
-          savePyqStudioDraft(true);
-          renderPyqUploadStudio();
-        }
-        return ret;
-      };
-      window.saveStudioEditQModal.__cbtImgWrapped = true;
     }
 
     if (typeof window.openAuditEditQuestionModal === "function" && !window.openAuditEditQuestionModal.__cbtImgWrapped) {
@@ -3969,30 +3787,10 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         const mm = st && st.mismatches && st.mismatches.find((x) => x.uid === uidVal);
         const bank = mm && st.loadedBanks && st.loadedBanks[mm.pyqId];
         const qObj = bank && bank.find((q) => q.id === mm.qId);
-        if (qObj) injectImgEditorIntoModal("au-ed", qObj.img || "");
+        if(qObj){ injectImgEditorIntoModal("au-ed",qObj.img || ""); gsEditImages("au-ed",qObj); }
         return ret;
       };
       window.openAuditEditQuestionModal.__cbtImgWrapped = true;
-    }
-
-    if (typeof window.saveAuditEditQuestionModal === "function" && !window.saveAuditEditQuestionModal.__cbtImgWrapped) {
-      const origAuSave = window.saveAuditEditQuestionModal;
-      window.saveAuditEditQuestionModal = function (uidVal, ...rest) {
-        const hid = document.getElementById("au-ed-img-val");
-        const newImg = hid ? cbtSafeImgSrc(hid.value) : null;
-        const ret = origAuSave.apply(this, [uidVal, ...rest]);
-        const st = typeof pyqAuditState !== "undefined" && pyqAuditState;
-        const mm = st && st.mismatches && st.mismatches.find((x) => x.uid === uidVal);
-        const bank = mm && st.loadedBanks && st.loadedBanks[mm.pyqId];
-        const qObj = bank && bank.find((q) => q.id === mm.qId);
-        if (qObj && newImg !== null) {
-          if (newImg) qObj.img = newImg;
-          else delete qObj.img;
-          st.dirtyEditedChapters[mm.pyqId] = true;
-        }
-        return ret;
-      };
-      window.saveAuditEditQuestionModal.__cbtImgWrapped = true;
     }
 
     if (typeof window.renderPyqExamScreen === "function" && !window.renderPyqExamScreen.__cbtImgWrapped) {
@@ -4011,26 +3809,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         return ret;
       };
       window.renderPyqExamScreen.__cbtImgWrapped = true;
-    }
-
-    if (typeof window.renderPyqReadMode === "function" && !window.renderPyqReadMode.__cbtImgWrapped) {
-      const origPyqRead = window.renderPyqReadMode;
-      window.renderPyqReadMode = function (...args) {
-        const ret = origPyqRead.apply(this, args);
-        if (typeof pyqReadState !== "undefined" && pyqReadState && pyqReadState.meta) {
-          const orderedQs = getOrderedPyqQuestions(pyqReadState.meta, pyqReadState.questions);
-          document.querySelectorAll("#main-view .card.perf-card").forEach((card) => {
-            const badge = card.querySelector(".q-num-badge");
-            if (!badge) return;
-            const m = String(badge.textContent || "").match(/Q(\d+)/);
-            if (!m) return;
-            const q = orderedQs[parseInt(m[1], 10) - 1];
-            if (q && q.img) cbtInjectImgIntoDomContainer(card, q.img);
-          });
-        }
-        return ret;
-      };
-      window.renderPyqReadMode.__cbtImgWrapped = true;
     }
 
     if (typeof window.renderPersonalExamScreen === "function" && !window.renderPersonalExamScreen.__cbtImgWrapped) {

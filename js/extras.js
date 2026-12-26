@@ -1357,10 +1357,10 @@ function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${escJs(qk)}', '${k}')">
+      ${gsOptStart(q,k)}<button type="button" class="option-btn ${sel === k ? "selected" : ""}" onclick="cbtBlitzSelectAnswer('${escJs(qk)}', '${k}')">
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc(q.options[k])}</span>
-      </button>`
+        ${gsOptBody(q,k)}
+      </button>${gsOptEnd(q,k)}`
     )
     .join("");
   const isStBlitz = q.starKey && typeof cbtIsQuestionStarred === "function"
@@ -1383,7 +1383,7 @@ function cbtBlitzBuildCardHtml(qIdx, isPreview = false) {
         <button type="button" ${isPreview ? "" : `id="cbt-blitz-star-${qIdx}"`} data-full-label="1" class="mark-toggle ${isStBlitz ? "active" : ""}" onclick="cbtBlitzToggleStar(${qIdx}, this)">${isStBlitz ? "★ Starred" : "☆ Star"}</button>
       </div>
       <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
-      ${optsHtml}
+      ${gsFigure(q.img)}${gsOptLayout(q,optsHtml)}
     </div>`;
 }
 
@@ -1786,10 +1786,10 @@ function cbtBuildExamCardPreviewHtml(opts) {
   const optsHtml = ["A", "B", "C", "D"]
     .map(
       (k) => `
-      <button type="button" class="option-btn ${selected === k ? "selected" : ""}">
+      ${gsOptStart(q,k)}<button type="button" class="option-btn ${selected === k ? "selected" : ""}">
         <span class="opt-key">${k}</span>
-        <span class="opt-text">${esc((q.options && q.options[k]) || "")}</span>
-      </button>`
+        ${gsOptBody(q,k)}
+      </button>${gsOptEnd(q,k)}`
     )
     .join("");
   return `
@@ -1806,7 +1806,7 @@ function cbtBuildExamCardPreviewHtml(opts) {
       </div>
       ${examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(examTag)}</span></div>` : ""}
       <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
-      ${optsHtml}
+      ${gsFigure(q.img)}${gsOptLayout(q,optsHtml)}
       ${hintText ? `<div class="tap-hint">${esc(hintText)}</div>` : ""}
     </div>`;
 }
@@ -2780,19 +2780,19 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
       if (!isPractice) {
         if (k === q.correct) cls += " opt-correct";
         else if (k === item.examChosen && item.examChosen !== q.correct) cls += " opt-wrong";
-        return `<div class="${cls}" style="cursor:default;">
+        return `${gsOptStart(q,k)}<div class="${cls}" style="cursor:default;">
           <span class="opt-key">${k}</span>
-          <span class="opt-text">${esc(q.options[k])}</span>
-        </div>`;
+        ${gsOptBody(q,k)}
+        </div>${gsOptEnd(q,k)}`;
       } else {
         if (picked) {
           if (k === q.correct) cls += " opt-correct";
           else if (k === picked && picked !== q.correct) cls += " opt-wrong";
         }
-        return `<button type="button" class="${cls}" onclick="cbtUvPickOption('${escJs(item.uidKey)}', '${k}')">
+        return `${gsOptStart(q,k)}<button type="button" class="${cls}" onclick="cbtUvPickOption('${escJs(item.uidKey)}', '${k}')">
           <span class="opt-key">${k}</span>
-          <span class="opt-text">${esc(q.options[k])}</span>
-        </button>`;
+        ${gsOptBody(q,k)}
+        </button>${gsOptEnd(q,k)}`;
       }
     })
     .join("");
@@ -2832,7 +2832,7 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
       ${item.sourceLabel ? `<div class="muted" style="font-size:11.5px;margin-bottom:6px;">${item.sourceLabel}</div>` : ""}
       ${item.metaHtml || ""}
       <div class="q-text cbt-tb-qtext" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>
-      ${optsHtml}
+      ${gsFigure(q.img)}${gsOptLayout(q,optsHtml)}
       ${skipNoteHtml}
       ${expHtml}
     </div>`;
