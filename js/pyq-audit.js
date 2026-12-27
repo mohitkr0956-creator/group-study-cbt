@@ -175,13 +175,13 @@ function openStudioEditQModal(qIdx) {
     `✏️ Edit Question #${qIdx + 1}`,
     `<div class="form-group">
        <label>Question Text</label>
-       <textarea id="st-ed-text" style="min-height:80px;line-height:1.45;">${esc(q.text)}</textarea>
+       <textarea id="st-ed-text" style="min-height:80px;line-height:1.45;">${escRaw(q.text)}</textarea>
      </div>
      <div class="grid-2">
-       <div class="form-group"><label>Option A</label><input type="text" id="st-ed-a" value="${esc(o.A || "")}" /></div>
-       <div class="form-group"><label>Option B</label><input type="text" id="st-ed-b" value="${esc(o.B || "")}" /></div>
-       <div class="form-group"><label>Option C</label><input type="text" id="st-ed-c" value="${esc(o.C || "")}" /></div>
-       <div class="form-group"><label>Option D</label><input type="text" id="st-ed-d" value="${esc(o.D || "")}" /></div>
+       <div class="form-group"><label>Option A</label><input type="text" id="st-ed-a" value="${escRaw(o.A || "")}" /></div>
+       <div class="form-group"><label>Option B</label><input type="text" id="st-ed-b" value="${escRaw(o.B || "")}" /></div>
+       <div class="form-group"><label>Option C</label><input type="text" id="st-ed-c" value="${escRaw(o.C || "")}" /></div>
+       <div class="form-group"><label>Option D</label><input type="text" id="st-ed-d" value="${escRaw(o.D || "")}" /></div>
      </div>
      <div class="form-group">
        <label>Correct Option</label>
@@ -191,7 +191,7 @@ function openStudioEditQModal(qIdx) {
      </div>
      <div class="form-group">
        <label>Explanation / Short Line</label>
-       <textarea id="st-ed-exp" style="min-height:66px;line-height:1.4;">${esc(q.explanation || "")}</textarea>
+       <textarea id="st-ed-exp" style="min-height:66px;line-height:1.4;">${escRaw(q.explanation || "")}</textarea>
      </div>
      <div class="btn-row">
        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
@@ -875,16 +875,16 @@ function openAuditEditQuestionModal(uidVal) {
   const o = qObj.options || {};
   openModal(
     `✏️ Edit Sawal • ${esc(mm.chapterTitle)} (Q${mm.qIndex + 1})`,
-    `${mm.issueNote ? `<div class="bulk-error-box" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Note:</b> ${esc(mm.issueNote)}</div>` : ""}
+    `${mm.issueNote ? `<div class="bulk-error-box" style="background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Note:</b> ${gsMathText(mm.issueNote)}</div>` : ""}
      <div class="form-group">
        <label>Question Text</label>
-       <textarea id="au-ed-text" style="min-height:80px;line-height:1.45;">${esc(qObj.text)}</textarea>
+       <textarea id="au-ed-text" style="min-height:80px;line-height:1.45;">${escRaw(qObj.text)}</textarea>
      </div>
      <div class="grid-2">
-       <div class="form-group"><label>Option A</label><input type="text" id="au-ed-a" value="${esc(o.A || "")}" /></div>
-       <div class="form-group"><label>Option B</label><input type="text" id="au-ed-b" value="${esc(o.B || "")}" /></div>
-       <div class="form-group"><label>Option C</label><input type="text" id="au-ed-c" value="${esc(o.C || "")}" /></div>
-       <div class="form-group"><label>Option D</label><input type="text" id="au-ed-d" value="${esc(o.D || "")}" /></div>
+       <div class="form-group"><label>Option A</label><input type="text" id="au-ed-a" value="${escRaw(o.A || "")}" /></div>
+       <div class="form-group"><label>Option B</label><input type="text" id="au-ed-b" value="${escRaw(o.B || "")}" /></div>
+       <div class="form-group"><label>Option C</label><input type="text" id="au-ed-c" value="${escRaw(o.C || "")}" /></div>
+       <div class="form-group"><label>Option D</label><input type="text" id="au-ed-d" value="${escRaw(o.D || "")}" /></div>
      </div>
      <div class="form-group">
        <label>Correct Option</label>
@@ -894,7 +894,7 @@ function openAuditEditQuestionModal(uidVal) {
      </div>
      <div class="form-group">
        <label>Explanation / Short Line</label>
-       <textarea id="au-ed-exp" style="min-height:66px;line-height:1.4;">${esc(qObj.explanation || "")}</textarea>
+       <textarea id="au-ed-exp" style="min-height:66px;line-height:1.4;">${escRaw(qObj.explanation || "")}</textarea>
      </div>
      <div class="btn-row">
        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
@@ -1303,7 +1303,7 @@ function renderPyqBulkAuditScreen() {
                 : isOld
                 ? ` <b style="color:var(--danger);">(Purana${isEdited ? " Updated" : ""})</b>`
                 : "";
-              return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(mm.options[k])}${lbl}</div>`;
+              return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${gsMathText(mm.options[k])}${lbl}</div>`;
             })
             .join("");
 
@@ -1330,11 +1330,11 @@ function renderPyqBulkAuditScreen() {
                   }
                 </div>
               </div>
-              <div style="font-size:13.5px;font-weight:700;line-height:1.45;margin-bottom:8px;white-space:pre-wrap;">${esc(mm.text)}</div>
+              <div style="font-size:13.5px;font-weight:700;line-height:1.45;margin-bottom:8px;white-space:pre-wrap;">${gsMathText(mm.text)}</div>
               ${optsHtml}
-              ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Kyun Galat Hai:</b> ${esc(mm.issueNote)}</div>` : ""}
-              ${mm.aiExp && !mm.customExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 Real Solution / Short Line (${mm.aiCorrect || "Note"}):</b> ${esc(mm.aiExp)}</div>` : ""}
-              ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Short Line (Option ${mm.customExpForOpt}):</b> ${esc(mm.customExp)}</div>` : ""}
+              ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ Kyun Galat Hai:</b> ${gsMathText(mm.issueNote)}</div>` : ""}
+              ${mm.aiExp && !mm.customExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 Real Solution / Short Line (${mm.aiCorrect || "Note"}):</b> ${gsMathText(mm.aiExp)}</div>` : ""}
+              ${mm.customExp ? `<div class="vault-ans-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>✨ Updated Short Line (Option ${mm.customExpForOpt}):</b> ${gsMathText(mm.customExp)}</div>` : ""}
               ${renderAdminGoogleSourcesHtml(mm.sources)}
               <div class="btn-row" style="margin-top:8px;align-items:center;">
                 <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleAuditQWithGoogle('${mm.uid}')">🌐 Google Verify</button>

@@ -1298,7 +1298,7 @@ function renderPyqExamScreen() {
                   <span class="muted" style="font-size:12px;">${isSectional ? `<b>${esc(item.secName)}</b> • ` : ""}<b>Q${item.globalNum}</b> ${pyqRun.marked[item.q.id] ? "★" : ""}</span>
                   ${badge}
                 </div>
-                <div class="q-list-preview">${esc(item.q.text)}</div>
+                <div class="q-list-preview">${gsMathText(item.q.text)}</div>
               </div>`;
           })
           .join("")
@@ -2002,7 +2002,7 @@ function renderPyqReviewScreen() {
                  <div style="font-size:12px;font-weight:800;color:#be123c;">
                    Q${tk.idx + 1}${tk.q.section ? ` (${esc(tk.q.section)})` : ""} • ${tk.status === "wrong" ? "Wrong" : "Skipped"} ↗
                  </div>
-                 <div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(tk.q.text)}</div>
+                 <div class="muted" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${gsMathText(tk.q.text)}</div>
                </div>
                <span class="q-meta-pill" style="background:#ffe4e6;color:#be123c;border-color:#fda4af;flex-shrink:0;">⏱ ${formatQTime(tk.sec)}</span>
              </div>`
@@ -2241,14 +2241,14 @@ function renderPyqReadMode() {
         ${
           showAnswers
             ? `<div class="vault-ans-box" style="margin-top:4px;">
-                 <div><b>✓ Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
-                 ${q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(q.explanation) : `<b>💡 Exam Notes:</b> ${esc(q.explanation)}`}</div>` : ""}
+                 <div><b>✓ Answer (${q.correct}):</b> ${gsMathText(q.options[q.correct])}</div>
+                 ${q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(q.explanation) : `<b>💡 Exam Notes:</b> ${gsMathText(q.explanation)}`}</div>` : ""}
                </div>`
             : q.optionImages ? "" : `<div class="meta-row" style="margin:0;">
-                 <span><b>A:</b> ${esc(q.options.A)}</span>
-                 <span><b>B:</b> ${esc(q.options.B)}</span>
-                 <span><b>C:</b> ${esc(q.options.C)}</span>
-                 <span><b>D:</b> ${esc(q.options.D)}</span>
+                 <span><b>A:</b> ${gsMathText(q.options.A)}</span>
+                 <span><b>B:</b> ${gsMathText(q.options.B)}</span>
+                 <span><b>C:</b> ${gsMathText(q.options.C)}</span>
+                 <span><b>D:</b> ${gsMathText(q.options.D)}</span>
                </div>`
         }
       </div>`

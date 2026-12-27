@@ -2429,7 +2429,7 @@ function renderBuilderView() {
           (q, i) => `
           <div class="card anim-in" style="padding:13px;">
             <div class="card-header" style="margin-bottom:6px;">
-              <strong style="white-space:pre-wrap;word-break:break-word;">Q${i + 1}. ${esc(q.text)}</strong>
+              <strong style="white-space:pre-wrap;word-break:break-word;">Q${i + 1}. ${gsMathText(q.text)}</strong>
               ${
                 !isLocked
                   ? `<div style="display:flex;gap:6px;flex-shrink:0;">
@@ -2440,17 +2440,17 @@ function renderBuilderView() {
               }
             </div>
             <div class="meta-row" style="margin:0;">
-              <span><b>A:</b> ${esc(q.options.A)}</span>
-              <span><b>B:</b> ${esc(q.options.B)}</span>
-              <span><b>C:</b> ${esc(q.options.C)}</span>
-              <span><b>D:</b> ${esc(q.options.D)}</span>
+              <span><b>A:</b> ${gsMathText(q.options.A)}</span>
+              <span><b>B:</b> ${gsMathText(q.options.B)}</span>
+              <span><b>C:</b> ${gsMathText(q.options.C)}</span>
+              <span><b>D:</b> ${gsMathText(q.options.D)}</span>
             </div>
             <div style="margin-top:6px;font-size:12px;color:var(--success);font-weight:800;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
               <span>Right Answer: Option ${q.correct}</span>
               ${q.topic ? `<span class="badge badge-completed">${esc(q.topic)}</span>` : ""}
             </div>
-            ${q.revisionLine ? `<div class="muted">Revision · ${esc(q.revisionLine)}</div>` : ""}
-            ${q.explanation ? `<div class="muted" style="font-size:12px;margin-top:5px;"><b>💡 Trick:</b> ${esc(q.explanation)}</div>` : ""}
+            ${q.revisionLine ? `<div class="muted">Revision · ${gsMathText(q.revisionLine)}</div>` : ""}
+            ${q.explanation ? `<div class="muted" style="font-size:12px;margin-top:5px;"><b>💡 Trick:</b> ${gsMathText(q.explanation)}</div>` : ""}
           </div>`
         )
         .join("")
@@ -2499,13 +2499,13 @@ function renderBuilderView() {
             <form id="q-form">
               <div class="form-group">
                 <label>Question (Box auto-expands for long questions)</label>
-                <textarea id="q-text" placeholder="Type or paste your objective question here..." required>${editQ ? esc(editQ.text) : ""}</textarea>
+                <textarea id="q-text" placeholder="Type or paste your objective question here..." required>${editQ ? escRaw(editQ.text) : ""}</textarea>
               </div>
               <div class="grid-2">
-                <div class="form-group"><label>Option A</label><textarea id="opt-A" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.A) : ""}</textarea></div>
-                <div class="form-group"><label>Option B</label><textarea id="opt-B" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.B) : ""}</textarea></div>
-                <div class="form-group"><label>Option C</label><textarea id="opt-C" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.C) : ""}</textarea></div>
-                <div class="form-group"><label>Option D</label><textarea id="opt-D" class="opt-box" rows="1" required>${editQ ? esc(editQ.options.D) : ""}</textarea></div>
+                <div class="form-group"><label>Option A</label><textarea id="opt-A" class="opt-box" rows="1" required>${editQ ? escRaw(editQ.options.A) : ""}</textarea></div>
+                <div class="form-group"><label>Option B</label><textarea id="opt-B" class="opt-box" rows="1" required>${editQ ? escRaw(editQ.options.B) : ""}</textarea></div>
+                <div class="form-group"><label>Option C</label><textarea id="opt-C" class="opt-box" rows="1" required>${editQ ? escRaw(editQ.options.C) : ""}</textarea></div>
+                <div class="form-group"><label>Option D</label><textarea id="opt-D" class="opt-box" rows="1" required>${editQ ? escRaw(editQ.options.D) : ""}</textarea></div>
               </div>
               <div class="grid-2">
                 <div class="form-group">
@@ -2517,14 +2517,14 @@ function renderBuilderView() {
                 </div>
                 <div class="form-group">
                   <label>Topic Tag (Optional)</label>
-                  <input type="text" id="q-topic" placeholder="e.g., Polity / Maths" value="${editQ && editQ.topic ? esc(editQ.topic) : (single ? esc(sub.category) : "")}" />
+                  <input type="text" id="q-topic" placeholder="e.g., Polity / Maths" value="${editQ && editQ.topic ? escRaw(editQ.topic) : (single ? escRaw(sub.category) : "")}" />
                 </div>
               </div>
               <div class="form-group">
                 <label>Exam Notes / Short Trick (Optional — Shown in Solutions)</label>
-                <textarea id="q-exp" class="opt-box" rows="1" placeholder="Short memory trick or explanation...">${editQ && editQ.explanation ? esc(editQ.explanation) : ""}</textarea>
+                <textarea id="q-exp" class="opt-box" rows="1" placeholder="Short memory trick or explanation...">${editQ && editQ.explanation ? escRaw(editQ.explanation) : ""}</textarea>
                 <label for="q-revision">Short revision line (optional)</label>
-                <input id="q-revision" value="${esc(editQ?.revisionLine||"")}" />
+                <input id="q-revision" value="${escRaw(editQ?.revisionLine||"")}" />
               </div>
               <div class="btn-row">
                 <button type="submit" class="btn btn-primary" style="flex:1;">${editQ ? "Update Question" : "Save Question"}</button>
@@ -3241,7 +3241,7 @@ function renderExamScreen() {
             </button>
           </div>
 
-          <div class="q-text">${esc(activeQ.text)}</div>
+          <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(activeQ.text)}</div>
           ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
           <div class="tap-hint">${single ? "Tip: Tap All Qs above to jump directly to any question number." : "Tip: Tap the active member pill again to open the full question map."}</div>
         </div>
@@ -3425,7 +3425,7 @@ function renderFilteredListView(sub, attempt) {
                 <span class="muted" style="font-size:12px;">${single ? `<b>Q${item.qIndex + 1}</b>` : `<b>${esc(item.authorName)}</b> • Q${item.qIndex + 1}`} ${isStar ? "★" : ""}</span>
                 ${statusBadge}
               </div>
-              <div class="q-list-preview">${esc(item.q.text)}</div>
+              <div class="q-list-preview">${gsMathText(item.q.text)}</div>
             </div>`;
         })
         .join("")

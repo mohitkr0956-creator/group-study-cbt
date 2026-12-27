@@ -3469,7 +3469,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
               <div style="min-width:0;flex:1;">
                 <div style="font-size:12.5px;font-weight:800;color:var(--navy);line-height:1.35;">
-                  #${idx + 1}. ${esc(String(q.text || "").slice(0, 120))}${String(q.text || "").length > 120 ? "..." : ""}
+                  #${idx + 1}. ${gsMathText(String(q.text || "").slice(0, 120))}${String(q.text || "").length > 120 ? "..." : ""}
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:3px;">
                   Ans: <b>${esc(q.correct)}</b> ${hasImg ? `• <b style="color:var(--success);">🖼️ Photo Ready (${Math.max(1, Math.round(String(q.img).length / 1024))} KB)</b>` : `• <span style="color:#d97706;font-weight:700;">⏳ Photo Baki Hai</span>`}

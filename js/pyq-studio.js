@@ -566,7 +566,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                  const bg = isAi ? "#ecfdf5" : isOld ? "#ffe4e6" : "#fff";
                  const bd = isAi ? "#6ee7b7" : isOld ? "#fda4af" : "var(--border)";
                  const tag = isAi ? ` <b style="color:var(--success);">(AI Sahi ✓)</b>` : isOld ? ` <b style="color:var(--danger);">(Saved: ${q.correct})</b>` : "";
-                 return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${esc(q.options[k])}${tag}</div>`;
+                 return `<div style="font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid ${bd};background:${bg};margin-bottom:4px;"><b>${k}:</b> ${gsMathText(q.options[k])}${tag}</div>`;
                })
                .join("");
              return `
@@ -582,10 +582,10 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
                      }
                    </div>
                  </div>
-                 <div style="font-size:13px;font-weight:700;line-height:1.4;margin-bottom:7px;white-space:pre-wrap;">${esc(q.text)}</div>
+                 <div style="font-size:13px;font-weight:700;line-height:1.4;margin-bottom:7px;white-space:pre-wrap;">${gsMathText(q.text)}</div>
                  ${optsPreview}
-                 ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Report:</b> ${esc(mm.issueNote)}</div>` : ""}
-                 ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${esc(mm.aiExp)}</div>` : ""}
+                 ${mm.issueNote ? `<div class="bulk-error-box" style="margin-top:6px;margin-bottom:4px;background:#fffbeb;border-color:#fcd34d;color:#92400e;"><b>⚠️ AI Report:</b> ${gsMathText(mm.issueNote)}</div>` : ""}
+                 ${mm.aiExp ? `<div class="exp-box" style="margin-top:6px;padding:7px 10px;font-size:12px;"><b>💡 AI Proof:</b> ${gsMathText(mm.aiExp)}</div>` : ""}
                  ${renderAdminGoogleSourcesHtml(mm.sources)}
                  <div class="btn-row" style="margin-top:8px;">
                    <button type="button" class="btn btn-sm btn-primary" onclick="verifySingleStudioQWithGoogle(${idx})">🌐 Google Verify</button>
@@ -638,7 +638,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
           return `
           <div class="card perf-card" style="${cardStyle}">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
-              <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${esc(q.text)}</div>
+              <div style="font-size:13px;font-weight:700;line-height:1.4;white-space:pre-wrap;">#${idx + 1}. ${gsMathText(q.text)}</div>
               <div style="display:flex;gap:4px;flex-shrink:0;">
                 <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" title="Live Google Search se verify karo" onclick="verifySingleStudioQWithGoogle(${idx})">🌐</button>
                 <button type="button" class="btn btn-sm btn-outline" style="padding:4px 7px;" onclick="openStudioEditQModal(${idx})">✏️</button>
@@ -646,11 +646,11 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
               </div>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">
-              A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
+              A: ${gsMathText(q.options.A)} | B: ${gsMathText(q.options.B)} | C: ${gsMathText(q.options.C)} | D: ${gsMathText(q.options.D)} • <b style="color:${hasMm ? "var(--danger)" : "var(--success)"};">Ans: ${q.correct}</b>
               ${hasFault ? ` <span class="badge badge-draft" style="margin-left:4px;">⚠️ Q/Opt Galti</span>` : hasMm ? ` <span class="badge" style="background:var(--danger-bg);color:var(--danger);margin-left:4px;">⚠️ AI: ${mmObj.aiCorrect}</span>` : q._aiVerified ? ` <span class="badge badge-live" style="margin-left:4px;">✓ Verified</span>` : ""}
             </div>
             ${gsMiniOptions(q)}
-            ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${esc(q.explanation)}</div>` : ""}
+            ${q.explanation ? `<div class="muted" style="font-size:11.5px;margin-top:4px;color:#3730a3;"><b>💡</b> ${gsMathText(q.explanation)}</div>` : ""}
           </div>`;
         })
         .join("") + loadMoreQsHtml

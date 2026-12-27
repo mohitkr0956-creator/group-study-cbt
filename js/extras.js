@@ -1417,7 +1417,7 @@ function cbtRenderBlitzScreen() {
             </div>
             <div class="q-text" data-cbt-fmt="1" style="font-size:14.5px;margin-bottom:8px;">${cbtFormatQuestionHtml(q.text)}</div>
             <div class="vault-ans-box">
-              <div><b>✓ Correct Answer (${q.correct}):</b> ${esc(q.options[q.correct])}</div>
+              <div><b>✓ Correct Answer (${q.correct}):</b> ${gsMathText(q.options[q.correct])}</div>
               ${q.explanation ? `<div class="cbt-vault-exp-wrap">${cbtFormatExpHtml(q.explanation)}</div>` : ""}
             </div>
           </div>`;
@@ -3151,14 +3151,14 @@ function cbtFmtParseExplicitTwoLists(text) {
 
 function cbtFmtBuildMatchTableHtml(parsed) {
   const rowsHtml = parsed.rows
-    .map(([lk, lv, rk, rv]) => `<tr><td>${lk ? `<span class="cbt-match-key">${cbtFmtEscRaw(lk)}.</span> ` : ""}${cbtFmtEscRaw(lv)}</td><td>${rk ? `<span class="cbt-match-key">${cbtFmtEscRaw(rk)}.</span> ` : ""}${cbtFmtEscRaw(rv)}</td></tr>`)
+    .map(([lk, lv, rk, rv]) => `<tr><td>${lk ? `<span class="cbt-match-key">${gsMathText(lk)}.</span> ` : ""}${gsMathText(lv)}</td><td>${rk ? `<span class="cbt-match-key">${gsMathText(rk)}.</span> ` : ""}${gsMathText(rv)}</td></tr>`)
     .join("");
 
-  return `${parsed.head ? `<div class="cbt-q-head">${cbtFmtEscRaw(parsed.head)}</div>` : ""}<table class="cbt-match-table"><thead><tr><th>${cbtFmtEscRaw(parsed.h1)}</th><th>${cbtFmtEscRaw(parsed.h2)}</th></tr></thead><tbody>${rowsHtml}</tbody></table>${parsed.tail ? `<div class="cbt-q-tail">${cbtFmtEscRaw(parsed.tail)}</div>` : ""}`;
+  return `${parsed.head ? `<div class="cbt-q-head">${gsMathText(parsed.head)}</div>` : ""}<table class="cbt-match-table"><thead><tr><th>${gsMathText(parsed.h1)}</th><th>${gsMathText(parsed.h2)}</th></tr></thead><tbody>${rowsHtml}</tbody></table>${parsed.tail ? `<div class="cbt-q-tail">${gsMathText(parsed.tail)}</div>` : ""}`;
 }
 
 function cbtFormatQuestionHtml(rawText) {
-  const cleaned0 = typeof cbtCleanMathText === "function" ? cbtCleanMathText(rawText) : String(rawText == null ? "" : rawText);
+  const cleaned0 = gsMathLines(rawText);
   const text = String(cleaned0 || "").replace(/\r\n/g, "\n").trim();
   if (!text) return "";
 
@@ -3247,7 +3247,7 @@ function cbtFormatQuestionHtml(rawText) {
     return gsMathText(lines[0] || s);
   }
 
-  const labelRx = /^((?:कथन|अभिकथन|कारण|तर्क|निष्कर्ष|पूर्वधारणा|कार्यवाही|Statement|Assertion|Reason|Conclusion|Assumption)\s*(?:\(\s*[A-Za-z0-9क-घI]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?\s*[:\-–]|(?:\([1-9iIvVxX]{1,4}\)|(?:[1-9]|I{1,3}|IV|V)[.)]))\s*(.*)$/i;
+  const labelRx = /^((?:कथन|अभिकथन|कारण|तर्क|निष्कर्ष|पूर्वधारणा|कार्यवाही|Statement|Assertion|Reason|Conclusion|Assumption)\s*(?:\(\s*[A-Za-z0-9क-घI]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?\s*[:\-–]|(?:\([1-9iIvVxX]{1,4}\)|(?:[1-9]|I{1,3}|IV|V)[.)]))(?!\d)\s*(.*)$/i;
   const tailLineRx = /^(?:नीचे दिए गए|उपर्युक्त में से|उपरोक्त में से|ऊपर दिए गए|इनमें से कौन|सही कूट|सही उत्तर|कूट का प्रयोग|Which of the|Select the correct|Choose the correct|Using the codes?|Arrange the|How many of the)/i;
 
   return lines
@@ -3283,7 +3283,7 @@ window.cbtFormatQuestionHtml = cbtFormatQuestionHtml;
 window.cbtEnhanceQuestionNodes = cbtEnhanceQuestionNodes;
 
 function cbtFormatExpHtml(rawExp, label = "Exam Notes") {
-  const cleaned0 = typeof cbtCleanMathText === "function" ? cbtCleanMathText(rawExp) : String(rawExp == null ? "" : rawExp);
+  const cleaned0 = gsMathLines(rawExp);
   const text = String(cleaned0 || "").replace(/\r\n/g, "\n").trim();
   if (!text) return "";
 
@@ -3296,16 +3296,16 @@ function cbtFormatExpHtml(rawExp, label = "Exam Notes") {
 
   // Strip leading bullet markers (•, -, *, ▪) cleanly
   const cleanLines = rawLines
-    .map((l) => l.replace(/^(?:[•▪▸►\-*]\s*)+/, "").trim())
+    .map((l) => l.replace(/^(?:[•▪▸►]\s*|[-*]\s+(?![0-9.(√]))+/, "").trim())
     .filter(Boolean);
 
   if (cleanLines.length <= 1) {
     const single = cleanLines[0] || text;
-    return `<b>💡 ${cbtFmtEscRaw(label)}:</b> ${cbtFmtEscRaw(single)}`;
+    return `<b>💡 ${cbtFmtEscRaw(label)}:</b> ${gsMathText(single)}`;
   }
 
   const itemsHtml = cleanLines
-    .map((line) => `<li>${cbtFmtEscRaw(line)}</li>`)
+    .map((line) => `<li>${gsMathText(line)}</li>`)
     .join("");
   return `<div class="cbt-exp-title">💡 ${cbtFmtEscRaw(label)}</div><ul class="cbt-exp-list">${itemsHtml}</ul>`;
 }

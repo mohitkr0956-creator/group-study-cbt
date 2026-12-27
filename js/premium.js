@@ -291,9 +291,9 @@ function previewBulkQuestions() {
     html += `<div class="bulk-preview-list">` +
       valid.slice(0, 8).map((q, i) => `
         <div class="bulk-preview-item">
-          <div><b>Q${i + 1}.</b> ${esc(q.text)}</div>
+          <div><b>Q${i + 1}.</b> ${gsMathText(q.text)}</div>
           <div class="muted" style="font-size:11.5px;margin-top:3px;">
-            A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
+            A: ${gsMathText(q.options.A)} | B: ${gsMathText(q.options.B)} | C: ${gsMathText(q.options.C)} | D: ${gsMathText(q.options.D)} • <b style="color:var(--success);">Ans: ${q.correct}</b>
           </div>
         </div>`).join("") +
       (valid.length > 8 ? `<div class="muted" style="font-size:11.5px;text-align:center;padding:4px;">+ ${valid.length - 8} more questions ready</div>` : "") +
@@ -1907,7 +1907,7 @@ function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
   const chosen = revQuizAnswers[item.uidKey] || null;
   const lBadge = !isHistoryPractice ? cbtLeitnerFormatBadgeHtml(cbtLeitnerGetState(item.uidKey)) : "";
   const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
-  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : esc(item.q.text);
+  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : gsMathText(item.q.text);
 
   const optsHtml = ["A", "B", "C", "D"]
     .map((k) => {
@@ -1926,7 +1926,7 @@ function cbtBuildRevQuizCardHtml(idx, isPreview = false) {
   const expText = item.q.explanation ? String(item.q.explanation).trim() : "";
   const expHtml =
     chosen && expText
-      ? `<div class="exp-box">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(expText) : `<b>💡 Exam Notes:</b> ${esc(expText)}`}</div>`
+      ? `<div class="exp-box">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(expText) : `<b>💡 Exam Notes:</b> ${gsMathText(expText)}`}</div>`
       : "";
 
   return `
@@ -2206,7 +2206,7 @@ function cbtBuildVaultFlashcardHtml(idx, isPreview = false) {
   const lState = !revQuizMeta.isSkippedMode ? cbtLeitnerGetState(item.uidKey) : null;
   const lBadge = lState ? cbtLeitnerFormatBadgeHtml(lState) : "";
   const isSt = typeof cbtIsQuestionStarred === "function" ? cbtIsQuestionStarred(item.uidKey, Boolean(item.examMarked)) : Boolean(item.isStarred);
-  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : esc(item.q.text);
+  const qFmt = typeof cbtFormatQuestionHtml === "function" ? cbtFormatQuestionHtml(item.q.text) : gsMathText(item.q.text);
 
   const lockHint =
     lState && !lState.isDue
@@ -2235,8 +2235,8 @@ function cbtBuildVaultFlashcardHtml(idx, isPreview = false) {
          <button type="button" class="btn btn-purple btn-sm" style="pointer-events:none;">👁 Tap to Flip (Show Answer)</button>
        </div>`
     : `<div class="vault-ans-box" style="margin-top:12px;padding:12px 13px;">
-         <div style="font-size:14.5px;font-weight:800;">✓ ${esc(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
-         ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${esc(item.q.explanation)}`}</div>` : ""}
+         <div style="font-size:14.5px;font-weight:800;">✓ ${gsMathText(ansText)} <span style="opacity:0.75;font-size:12px;">(Option ${item.q.correct})</span></div>
+         ${item.q.explanation ? `<div class="cbt-vault-exp-wrap">${typeof cbtFormatExpHtml === "function" ? cbtFormatExpHtml(item.q.explanation) : `<b>💡 Exam Notes:</b> ${gsMathText(item.q.explanation)}`}</div>` : ""}
        </div>
        <div class="btn-row" style="margin-top:12px;">
          <button type="button" class="btn btn-danger-outline" style="${forgotStyle}" ${isPreview ? "" : `onclick="rateVaultFlashcard(false)"`}>${prevRate === "wrong" ? "✕ Forgot ✓" : "✕ Forgot"}</button>
@@ -2388,14 +2388,14 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
     .map(
       (k) => `
       <div style="font-size:12.5px;padding:6px 9px;border-radius:9px;margin-bottom:5px;border:1px solid ${k === q.correct ? "#6ee7b7" : "var(--border)"};background:${k === q.correct ? "#ecfdf5" : "var(--surface-alt)"};">
-        <b>${k}:</b> ${esc(q.options[k])} ${k === q.correct ? `<b style="color:var(--success);">(Current Ans)</b>` : ""}
+        <b>${k}:</b> ${gsMathText(q.options[k])} ${k === q.correct ? `<b style="color:var(--success);">(Current Ans)</b>` : ""}
       </div>`
     )
     .join("");
 
   openModal(
     `Fix Answer Key • Q${qIdx + 1} (${esc(author.name.split(" ")[0])})`,
-    `<div style="font-size:13.5px;font-weight:700;margin-bottom:8px;line-height:1.45;white-space:pre-wrap;">${esc(q.text)}</div>
+    `<div style="font-size:13.5px;font-weight:700;margin-bottom:8px;line-height:1.45;white-space:pre-wrap;">${gsMathText(q.text)}</div>
      <div style="margin-bottom:12px;">${optsPreview}</div>
 
      <div class="form-group">
@@ -2407,7 +2407,7 @@ function openFixAnswerKeyModal(subId, authorId, qId) {
 
      <div class="form-group">
        <label>Solution / Correction Note (Optional)</label>
-       <textarea id="fix-ans-exp" style="min-height:66px;line-height:1.4;" placeholder="e.g., Option B is correct because...">${q.explanation ? esc(q.explanation) : ""}</textarea>
+       <textarea id="fix-ans-exp" style="min-height:66px;line-height:1.4;" placeholder="e.g., Option B is correct because...">${q.explanation ? escRaw(q.explanation) : ""}</textarea>
      </div>
 
      <p class="muted" style="font-size:12px;margin-bottom:10px;">Saving will <b>automatically recalculate marks, Right/Wrong counts, and rankings</b> for all submitted members.</p>
@@ -3349,14 +3349,14 @@ function renderAiPreviewList() {
           <label class="ai-q-check-item ${q._checked ? "selected" : ""}">
             <input type="checkbox" ${q._checked ? "checked" : ""} onchange="toggleAiPreviewItem(${idx}, this)" />
             <div style="flex:1;min-width:0;">
-              <div style="font-weight:700;font-size:12.5px;line-height:1.45;white-space:pre-wrap;">Q${idx + 1}. ${esc(q.text)}</div>
+              <div style="font-weight:700;font-size:12.5px;line-height:1.45;white-space:pre-wrap;">Q${idx + 1}. ${gsMathText(q.text)}</div>
               <div class="muted" style="font-size:11px;margin-top:3px;">
-                A: ${esc(q.options.A)} | B: ${esc(q.options.B)} | C: ${esc(q.options.C)} | D: ${esc(q.options.D)}
+                A: ${gsMathText(q.options.A)} | B: ${gsMathText(q.options.B)} | C: ${gsMathText(q.options.C)} | D: ${gsMathText(q.options.D)}
               </div>
               <div style="font-size:11.5px;margin-top:3px;color:var(--success);font-weight:800;">
                 ✓ Ans: ${q.correct} ${q.topic ? `• ${esc(q.topic)}` : ""}
               </div>
-              ${q.explanation ? `<div class="muted" style="font-size:11px;margin-top:2px;">💡 ${esc(q.explanation)}</div>` : ""}
+              ${q.explanation ? `<div class="muted" style="font-size:11px;margin-top:2px;">💡 ${gsMathText(q.explanation)}</div>` : ""}
             </div>
           </label>`
         )
@@ -4316,7 +4316,7 @@ function renderPersonalExamScreen() {
                   <span class="muted" style="font-size:12px;"><b>Q${item.qIndex + 1}</b> ${pqRun.marked[item.q.id] ? "★" : ""}</span>
                   ${badge}
                 </div>
-                <div class="q-list-preview">${esc(item.q.text)}</div>
+                <div class="q-list-preview">${gsMathText(item.q.text)}</div>
               </div>`;
           })
           .join("")
@@ -4408,7 +4408,7 @@ function renderPersonalExamScreen() {
               ${isMarked ? "★ Starred" : "☆ Star"}
             </button>
           </div>
-          <div class="q-text">${esc(activeQ.text)}</div>
+          <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(activeQ.text)}</div>
           ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
         </div>
       </div>
