@@ -80,7 +80,10 @@ function gsFullParse(raw,title,studio){
        (k==="timeMin"?(!Number.isInteger(v)||v<1||v>240):k==="marksPerQ"?v<=0:![0,.25,.33,.5,1].includes(v)))throw Error("Invalid "+k);
     settings[k]=v;
   }
-  return {settings,title:str(data.title||data.name||data.setName||title),examTag:tag,examType:str(data.examType),
+  const checkIds=new Set(Array.isArray(data.checkQuestionIds)?data.checkQuestionIds:[]);
+  const sorted=mixed?qs:[...headings.values()].flat();
+  const needsReview=sorted.flatMap((q,i)=>checkIds.has(q.id)?[i+1]:[]);
+  return {settings,needsReview,title:str(data.title||data.name||data.setName||title),examTag:tag,examType:str(data.examType),
     questions:mixed?qs:[...headings.values()].flat(),sectionsMeta,isMixed:mixed};
 }
 function gsNameKey(p){return JSON.stringify([p.examType,p.examTag,p.title].map(v=>(v||"").trim().toLowerCase()));}
@@ -93,11 +96,8 @@ function gsSetMode(mode,clear=false){
   b.jobs=[];b.notice="";b.mode=mode;renderPyqUploadStudio();
 }
 function gsControls(){
-  const b=gsQueue();
-  return `${pyqStudio.isEdit?"":`<div class="gs-mode" role="group" aria-label="JSON files">
-    <button type="button" aria-pressed="${b.mode==="separate"}" onclick="gsSetMode('separate')">Separate mocks</button>
-    <button type="button" aria-pressed="${b.mode==="merge"}" onclick="gsSetMode('merge')">Merge into one</button></div>`}
-    <p class="gs-batch-note">${b.mode==="separate"?"Har JSON ka alag full mock. Ek file chunne par pehle ki tarah edit kar sakte ho.":"Selected JSON files isi paper mein judengi, filename order mein."} ${pyqStudio.fullPattern==="mixed"?"Mixed mein original question order rahega.":`Section header ke hisaab se questions judenge. Bina header → <b>${escRaw(pyqStudio.activeSection)}</b>.`}</p>`;
+  if(pyqStudio.isEdit)return '<p class="gs-batch-note">JSON Upload adds questions to this paper.</p>';
+  return `<p class="gs-batch-note">One JSON per mock · ${pyqStudio.fullPattern==="mixed"?"Original order":"Sections from JSON headers"}. Select multiple files to preview the batch.</p>`;
 }
 function gsBatchHtml(){
   const b=gsQueue(),list=b.jobs;
@@ -140,11 +140,12 @@ function gsAppend(st,papers){
   gsCapacity([...st.questions,...all]);
   const names=[...new Set(all.map(q=>q.section).filter(Boolean))];
   if(names.length){
-    if(!st.questions.length && !st.isEdit){st.sections=[...names,...st.sections.filter(x=>!names.includes(x))];st.activeSection=names[0];}
+    if(!st.questions.length && !st.isEdit){st.sections=[...names];st.activeSection=names[0];}
     else for(const name of names)if(!st.sections.includes(name))st.sections.push(name);
   }
   if(!st.isEdit && !st.questions.length && papers.length===1){
     const p=papers[0];
+    if(p.needsReview?.length)st.gsFixNote="Source wording check · Q"+p.needsReview.join(", Q")+". Verify before Publish.";
     if(p.title)st.title=p.title;
     if(p.examType)st.examType=p.examType;
     if(p.examTag)st.examTag=p.examTag;
@@ -165,9 +166,10 @@ async function gsDigest(bytes){
 async function gsPick(files){
   const st=pyqStudio,b=gsQueue(st),owner=cbtSession(),config=gsConfiguration(st);
   if(b.busy||!cbtValid(owner)||currentUser.role!=="admin")return;
+  if(st.isEdit && files.length>1)return showToast("Edit one paper at a time. Use Create for multiple full mocks.","warn");
   const queue=b.mode==="separate" && !st.isEdit && (files.length>1||b.jobs.length);
   const active=()=>pyqStudio===st&&cbtValid(owner)&&st.type==="full"&&st.fullPattern===config.fullPattern;
-  if(queue && st.questions.length)return showToast("Save your open paper first, or use Merge into one.","warn");
+  if(queue && st.questions.length)return showToast("Save your open paper before selecting a batch.","warn");
   b.busy=true;b.notice="Reading files…";gsPaint(st);
   const papers=[],failures=[],seen=new Set(b.jobs.filter(j=>!j.invalid).map(j=>j.hash));
   const names=new Set(b.jobs.filter(j=>!j.invalid).map(j=>gsNameKey(j)));
@@ -180,6 +182,7 @@ async function gsPick(files){
         const p=gsFullParse(raw,job.title,config);
         job.title=p.title||job.title;job.examTag=p.examTag;job.examType=p.examType;job.settings=p.settings;
         const kb=gsCapacity(p.questions);
+        if(queue && p.needsReview.length)throw Error("Open this draft separately to check Q"+p.needsReview.join(", Q"));
         const content=JSON.stringify(p.questions.map(({id,...q})=>q));
         if(queue && !globalThis.crypto?.subtle)throw Error("Open the app over HTTPS or localhost for bulk upload");
         job.hash=queue?await gsDigest(content):content;
@@ -223,7 +226,7 @@ async function gsPreview(i){
   try{
     const p=await gsReadJob(j);
     if(st!==pyqStudio)return;
-    const rows=p.questions.map((q,n)=>`<article class="card"><small>${n+1} · ${escRaw(q.section||"Mixed")}</small><div class="q-text">${esc(q.text)}</div>${gsFigure(q.img,"Question",true)}${gsReadOptions(q,true)}</article>`).join("");
+    const rows=p.questions.map((q,n)=>`<article class="card"><small>${n+1} · ${escRaw(q.section||"Mixed")}</small><div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(q.text)}</div>${gsFigure(q.img,"Question",true)}${gsReadOptions(q,true)}</article>`).join("");
     openModal(escRaw(gsLabel(j)),rows);
   }catch(err){showToast(err.message,"warn");}
 }
@@ -267,3 +270,46 @@ async function gsPublish(){
     b.notice="Finished. Saved mocks are in Full PYQ. Check held files separately.";
   }finally{b.busy=false;if(active())gsPaint(st);}
 }
+
+// Explicit, local-only migration of v52/v53 exports. No bank is saved here.
+function gsLegacyView(q){
+  return JSON.stringify([q.text,...GS_KEYS.map(k=>q.options[k]),q.img||"",...GS_KEYS.map(k=>q.optionImages?.[k]||"")]);
+}
+async function gsRepairNTPC(input){
+  const file=input.files?.[0],st=pyqStudio,owner=cbtSession();
+  input.value="";
+  if(!file || currentUser?.role!=="admin" || !st?.isEdit || !cbtValid(owner))return;
+  const current=()=>pyqStudio===st && cbtValid(owner) && currentUser?.role==="admin";
+  const snapshot=JSON.stringify(st.questions);
+  try{
+    syncPyqStudioFormFields();
+    if(!globalThis.crypto?.subtle)throw Error("Open the app over HTTPS or localhost.");
+    const raw=await readFileAsTextPromise(file);
+    if(await gsDigest(raw)!=="c9b7485aaf3330328d9f02f68fa2fab156af6be19e02828eb7b724cca083a02e")throw Error("Select the original REPAIR_NTPC_v54.json from the v54 ZIP.");
+    const {patch,hold}=JSON.parse(raw),review=[],blocked=[],changes=[];
+    const rows=await Promise.all(st.questions.map(async(q,i)=>{
+      if(hold.includes(q.id))blocked.push(i+1);
+      if(!Object.hasOwn(patch,q.id))return q;
+      const item=patch[q.id];
+      if(await gsDigest(gsLegacyView(q))!==item.before)return q;
+      const fixed={...q};
+      delete fixed.img;delete fixed.optionImages;delete fixed.needImg;
+      Object.assign(fixed,item.after);
+      gsQuestion(fixed);
+      if(item.review)review.push(i+1);
+      changes.push(i+1);
+      return fixed;
+    }));
+    if(!current())return;
+    if(JSON.stringify(st.questions)!==snapshot)throw Error("Editor changed. Run the repair again.");
+    const nums=a=>a.sort((x,y)=>x-y).map(x=>"Q"+x).join(", ");
+    const note=(review.length?"Source wording check · "+nums(review)+"\n":"")+(blocked.length?"Options need manual repair · "+nums(blocked)+"\n":"");
+    if(!changes.length)return showToast(note||"No matching old images. Edited questions stay unchanged.","warn");
+    gsCapacity(rows);
+    if(!confirm(`Fix text & diagrams in ${changes.length} questions?\n${note}Order, answer keys and sections stay the same. Review the changes before Publish.`))return;
+    st.questions=rows;
+    st.gsFixNote=`${changes.length} updated in editor. ${note}Review before Publish.`;
+    renderPyqUploadStudio();
+  }catch(e){if(current())showToast(e.message,"warn");}
+}
+

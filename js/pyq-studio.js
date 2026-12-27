@@ -367,6 +367,7 @@ function renderPyqUploadStudio() {
         : "";
 
     uploaderBody = `
+      ${pyqStudio.isEdit?`<label class="btn btn-outline btn-sm" style="margin:0 0 8px;cursor:pointer">Fix old NTPC images<input type="file" class="hidden" accept=".json,application/json" onchange="gsRepairNTPC(this)"></label>`:""}
       ${isFull ? gsControls() : '<p class="gs-batch-note">Select one or more chapter JSON files. Auto-split keeps the existing 60+ rule.</p>'}
       <div class="btn-row" style="margin:0 0 10px;">
         <label class="btn btn-primary btn-sm" style="flex:1;cursor:pointer;">
@@ -376,8 +377,8 @@ function renderPyqUploadStudio() {
         <button type="button" class="btn btn-outline btn-sm" onclick="copyPyqJsonTemplate()">📋 Copy Format</button>
       </div>
       ${isFull?`<div id="gs-batch-host">${gsBatchHtml()}</div>`:bulkQueueHtml}
-      <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
-Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]'></textarea>
+      <textarea id="ps-json-paste" style="min-height:110px;font-size:12px;line-height:1.4;" placeholder='${isFull?"Full mock • sections with name and questions. Keep text and diagrams separate.":`Single chapter: [{"text":"...","options":{"A":"...","B":"...","C":"...","D":"..."},"correct":"B","explanation":"..."}]
+Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","questions":[...]}]`}'></textarea>
       <button type="button" class="btn btn-success btn-sm btn-full" style="margin-top:8px;" onclick="importPyqFromJsonText()">+ JSON Se Questions Add Karo</button>`;
   } else if (pyqStudio.inputTab === "bulk") {
     uploaderBody = `
@@ -827,6 +828,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
     }
 
     ${mismatchPanelHtml}
+    ${pyqStudio.gsFixNote?`<div role="status" class="gs-fix-note">${escRaw(pyqStudio.gsFixNote)}</div>`:""}
 
     <div class="section-title">
       <span>Added Questions (${visibleQs.length}${isSectionalFull ? ` in ${esc(pyqStudio.activeSection)}` : isMixedFull ? " Mixed" : ""} • Total ${pyqStudio.questions.length})</span>

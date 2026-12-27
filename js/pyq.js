@@ -1415,7 +1415,7 @@ function renderPyqExamScreen() {
             </button>
           </div>
           ${pyqActiveMeta.type!=="full" && activeQ.examTag ? `<div style="margin-bottom:8px;"><span class="badge badge-completed">${esc(activeQ.examTag)}</span></div>` : ""}
-          <div class="q-text">${esc(activeQ.text)}</div>
+          <div class="q-text" data-cbt-fmt="1">${cbtFormatQuestionHtml(activeQ.text)}</div>
           ${gsFigure(activeQ.img)}${gsOptLayout(activeQ,optsHtml)}
           <div class="tap-hint">${isSectional ? "Tip: Tap any section tab above (Maths / Science / Reasoning / GK) to switch." : "Tip: Tap All Qs above to jump directly to any question number."}</div>
         </div>
@@ -2235,7 +2235,7 @@ function renderPyqReadMode() {
             ${meta.type!=="full" && q.examTag ? `<span class="badge badge-completed">${esc(q.examTag)}</span>` : ""}
           </div>
         </div>
-        <div class="q-text" style="font-size:14.5px;margin-bottom:8px;">${esc(q.text)}</div>
+        <div class="q-text" data-cbt-fmt="1" style="font-size:14.5px;margin-bottom:8px;">${cbtFormatQuestionHtml(q.text)}</div>
         ${gsFigure(q.img,"Question",true)}
         ${q.optionImages?gsReadOptions(q,showAnswers):""}
         ${

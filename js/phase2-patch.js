@@ -3251,7 +3251,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
    10. BULLETPROOF ₹0 FREE DIAGRAM & FIGURE IMAGE ENGINE
    - Zero Cropping: object-fit: contain + solid white frame (Dark Mode safe)
    - Zero Swipe Flash: decoding="async" (no lazy delay during swipe/exam)
-   - Android Back Button + ESC + Touch-Isolated Lightbox + 2× Zoom Toggle
+   - Inline diagrams with optional local cropping
    - Sharp 820px Compression (~18–45 KB) for tiny angles & 4-box figures
    - Renders in: PYQ Exam, Swipe Preview, Quick Read, Universal Viewer,
      Mistake Vault, Flashcards, Daily Blitz, Personal & Group Exams
@@ -3261,8 +3261,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   let cbtQuickPickerTargetIdx = -1;
   let cbtQuickPickerFromQueue = false;
   let cbtDiagramQueueShowAll = false;
-  let cbtLightboxOpen = false;
-  let viewer;
 
   const DIAGRAM_HINT_REGEX =
     /(?:चित्र|आकृति|रेखाचित्र|ग्राफ|चार्ट|पाई\s*चार्ट|दंड\s*आलेख|तालिका|पासा|दर्पण|जल\s*प्रतिबिंब|संलग्न|निम्नलिखित\s*आकृति|दी\s*गई\s*आकृति|दिए\s*गए\s*चित्र|विषम\s*आकृति|लुप्त\s*आकृति|diagram|figure|fig\.|graph|pie\s*chart|bar\s*chart|mirror\s*image|water\s*image|paper\s*fold|embedded\s*figure|dice|odd\s*figure|\[img\]|\[चित्र\])/i;
@@ -3279,7 +3277,6 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 7px;
-        cursor: zoom-in;
         flex-shrink: 0;
       }
       .cbt-studio-img-bar {
@@ -3301,10 +3298,12 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
       reader.onload = (ev) => {
         const img = new Image();
         img.onerror = () => reject(new Error("Valid image file select karo."));
-        img.onload = () => {
+        img.onload = async () => {
+          try {
+          const area = await gsCropDiagram(img);
           const encodeAt = (maxW, maxH, qual) => {
-            let w = img.width || 1;
-            let h = img.height || 1;
+            let w = area.w;
+            let h = area.h;
             const ratio = Math.min(1, maxW / w, maxH / h);
             w = Math.max(1, Math.round(w * ratio));
             h = Math.max(1, Math.round(h * ratio));
@@ -3314,7 +3313,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
             const ctx = canvas.getContext("2d");
             ctx.fillStyle = "#ffffff";
             ctx.fillRect(0, 0, w, h);
-            ctx.drawImage(img, 0, 0, w, h);
+            ctx.drawImage(img, area.x, area.y, area.w, area.h, 0, 0, w, h);
             let out = "";
             try {
               const webp = canvas.toDataURL("image/webp", qual);
@@ -3333,6 +3332,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
 
           const kb = Math.max(1, Math.round(dataUrl.length / 1024));
           resolve({ dataUrl, kb });
+          }catch(err){reject(err);}
         };
         img.src = ev.target.result;
       };
@@ -3341,62 +3341,12 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
   }
   window.cbtCompressDiagramFile = cbtCompressDiagramFile;
 
-  window.cbtOpenDiagramZoom = function (imgEl) {
-    const src = cbtSafeImgSrc(imgEl?.getAttribute("src"));
-    if (!src || cbtLightboxOpen)return;
-    if(!viewer)viewer=gsViewer();
-    viewer.open(imgEl,src);
-    if (!cbtLightboxOpen) {
-      cbtLightboxOpen = true;
-      try {
-        window.history.pushState({ cbtImgZoom: true }, "", `#imgzoom_${Date.now()}`);
-      } catch (_) {}
-    }
-  };
-
-  window.cbtCloseDiagramZoom = function (fromPopstate = false) {
-    if(cbtLightboxOpen)viewer?.close();
-    const wasOpen = cbtLightboxOpen;
-    cbtLightboxOpen = false;
-
-    if (wasOpen && !fromPopstate && window.history.state && window.history.state.cbtImgZoom) {
-      try {
-        if (typeof cbtIgnoreNextPop === "number") cbtIgnoreNextPop++;
-        window.history.back();
-      } catch (_) {}
-    }
-  };
-
-  if (!window.__cbtImgLightboxKeysBound) {
-    window.__cbtImgLightboxKeysBound = true;
-    window.addEventListener(
-      "popstate",
-      (ev) => {
-        if (cbtLightboxOpen) {
-          ev.stopImmediatePropagation();
-          window.cbtCloseDiagramZoom(true);
-        }
-      },
-      true
-    );
-    document.addEventListener(
-      "keydown",
-      (ev) => {
-        if (!cbtLightboxOpen) return;
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopImmediatePropagation();
-          window.cbtCloseDiagramZoom(false);
-        }
-      },
-      true
-    );
-  }
-
   function cbtResolveQuestionImg(q) {
     if (!q) return "";
     const direct = cbtSafeImgSrc(q.img);
     if (direct) return direct;
+    // Do not graft an old full-question screenshot from a different NTPC bank.
+    if (/^[0-9a-f]{12}-S\d+-Q\d+$/i.test(q.id||"") && q.text && q.text!==gsStemText && !q.needImg)return "";
     if (q.id && typeof pyqBankCache === "object" && pyqBankCache) {
       const banks = Object.values(pyqBankCache);
       for (let i = 0; i < banks.length; i++) {
@@ -3446,11 +3396,13 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
         inp.value = "";
         if (!f || cbtQuickPickerTargetIdx < 0 || !pyqStudio || !pyqStudio.questions[cbtQuickPickerTargetIdx]) return;
         const targetIdx = cbtQuickPickerTargetIdx;
+        const originalRow=pyqStudio.questions[targetIdx];
         const reopenQueue = cbtQuickPickerFromQueue;
         cbtQuickPickerTargetIdx = -1;
         cbtQuickPickerFromQueue = false;
         try {
           const { dataUrl, kb } = await cbtCompressDiagramFile(f);
+          if(pyqStudio?.questions?.[targetIdx]!==originalRow)return;
           pyqStudio.questions[targetIdx].img = dataUrl;
           delete pyqStudio.questions[targetIdx].needImg;
           savePyqStudioDraft(true);
@@ -3510,7 +3462,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     const rowsHtml = list
       .map(({ q, idx, hasImg }) => {
         const preview = hasImg
-          ? `<img class="cbt-studio-thumb" src="${escRaw(q.img)}" alt="Q${idx + 1}" onclick="cbtOpenDiagramZoom(this)" />`
+          ? `<img class="cbt-studio-thumb" src="${escRaw(q.img)}" alt="Q${idx + 1}" />`
           : "";
         return `
           <div style="border:1.5px solid ${hasImg ? "#6ee7b7" : "var(--border)"};background:${hasImg ? "#ecfdf5" : "#fff"};border-radius:12px;padding:9px;margin-bottom:8px;">
@@ -3566,7 +3518,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
       <div id="${prefix}-img-preview-slot">${
         safe
           ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
-               <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+               <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" />
                <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">
                  ${isData ? `✓ Embedded Photo (~${Math.max(1, Math.round(safe.length / 1024))} KB)` : "✓ Linked Image Ready"}
                </div>
@@ -3595,6 +3547,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     if (!f) return;
     try {
       const { dataUrl, kb } = await cbtCompressDiagramFile(f);
+      if(!inpEl.isConnected)return;
       const hid = document.getElementById(`${prefix}-img-val`);
       const urlIn = document.getElementById(`${prefix}-img-url`);
       const slot = document.getElementById(`${prefix}-img-preview-slot`);
@@ -3603,7 +3556,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
       if (slot) {
         slot.innerHTML = `
           <div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
-            <img class="cbt-studio-thumb" src="${escRaw(dataUrl)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+            <img class="cbt-studio-thumb" src="${escRaw(dataUrl)}" alt="Preview" />
             <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Photo Ready (~${kb} KB)</div>
             <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="cbtClearModalImgField('${prefix}')">Remove</button>
           </div>`;
@@ -3624,7 +3577,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
     if (slot) {
       slot.innerHTML = safe
         ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:8px;">
-             <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+             <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" />
              <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Image Link Ready</div>
              <button type="button" class="btn btn-sm btn-danger-outline" style="padding:4px 8px;" onclick="cbtClearModalImgField('${prefix}')">Remove</button>
            </div>`
@@ -3668,7 +3621,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
               <div id="ps-m-img-preview-slot">${
                 safe
                   ? `<div class="cbt-studio-thumb-row" style="margin-top:0;margin-bottom:7px;">
-                       <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" onclick="cbtOpenDiagramZoom(this)" />
+                       <img class="cbt-studio-thumb" src="${escRaw(safe)}" alt="Preview" />
                        <div style="flex:1;font-size:11.5px;color:#065f46;font-weight:700;">✓ Photo Ready</div>
                        <button type="button" class="btn btn-sm btn-danger-outline" style="padding:3px 7px;" onclick="cbtClearModalImgField('ps-m')">Remove</button>
                      </div>`
@@ -3736,7 +3689,7 @@ window.reverifyBulkAuditFlaggedOnly = async function () {
             const thumbRow = document.createElement("div");
             thumbRow.className = "cbt-studio-thumb-row";
             thumbRow.innerHTML = `
-              <img class="cbt-studio-thumb" src="${escRaw(safeImg)}" alt="Diagram" onclick="cbtOpenDiagramZoom(this)" />
+              <img class="cbt-studio-thumb" src="${escRaw(safeImg)}" alt="Diagram" />
               <div style="flex:1;font-size:11px;color:#065f46;font-weight:700;">🖼️ Diagram Attached (~${Math.max(1, Math.round(safeImg.length / 1024))} KB)</div>
               <button type="button" class="btn btn-sm btn-danger-outline" style="padding:3px 7px;font-size:11px;" onclick="cbtStudioRemoveImg(${qIdx}, false)">✕</button>`;
             card.appendChild(thumbRow);

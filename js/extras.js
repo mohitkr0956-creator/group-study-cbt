@@ -3239,12 +3239,12 @@ function cbtFormatQuestionHtml(rawText) {
 
   // Plain single-line question -> return fast raw escaped string (zero extra DOM!)
   if (!s.includes("\n")) {
-    return cbtFmtEscRaw(s);
+    return gsMathText(s);
   }
 
   const lines = s.split("\n").map((l) => l.trim()).filter(Boolean);
   if (lines.length <= 1) {
-    return cbtFmtEscRaw(lines[0] || s);
+    return gsMathText(lines[0] || s);
   }
 
   const labelRx = /^((?:कथन|अभिकथन|कारण|तर्क|निष्कर्ष|पूर्वधारणा|कार्यवाही|Statement|Assertion|Reason|Conclusion|Assumption)\s*(?:\(\s*[A-Za-z0-9क-घI]{1,4}\s*\)|(?:[1-9]|I{1,3}|IV|V))?\s*[:\-–]|(?:\([1-9iIvVxX]{1,4}\)|(?:[1-9]|I{1,3}|IV|V)[.)]))\s*(.*)$/i;
@@ -3254,11 +3254,11 @@ function cbtFormatQuestionHtml(rawText) {
     .map((line, idx) => {
       const lm = line.match(labelRx);
       if (lm) {
-        return `<div class="cbt-q-line cbt-q-stmt"><span class="cbt-q-lbl">${cbtFmtEscRaw(lm[1])}</span> ${cbtFmtEscRaw(lm[2])}</div>`;
+        return `<div class="cbt-q-line cbt-q-stmt"><span class="cbt-q-lbl">${gsMathText(lm[1])}</span> ${gsMathText(lm[2])}</div>`;
       }
       const isTail = idx === lines.length - 1 && tailLineRx.test(line);
       const cls = idx === 0 ? "cbt-q-line cbt-q-head" : isTail ? "cbt-q-line cbt-q-tail" : "cbt-q-line";
-      return `<div class="${cls}">${cbtFmtEscRaw(line)}</div>`;
+      return `<div class="${cls}">${gsMathText(line)}</div>`;
     })
     .join("");
 }

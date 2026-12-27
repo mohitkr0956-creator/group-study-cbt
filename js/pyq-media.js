@@ -56,6 +56,7 @@ function gsRows(rows,studio=pyqStudio,strict=true){
   for(let i=0;i<rows.length;i++){
     try{
       const q=gsQuestion(rows[i]);
+      if(strict && q.img && q.text===gsStemText)throw Error("Add the question as text and attach only its diagram. For NTPC use the v54 JSON.");
       if(ids.has(q.id))throw Error("Duplicate question ID");
       ids.add(q.id);
       if(studio?.type==="full" && studio.fullPattern!=="mixed")q.section=q.section||studio.activeSection||studio.sections[0]||"General";
@@ -65,7 +66,6 @@ function gsRows(rows,studio=pyqStudio,strict=true){
   }
   return out;
 }
-const gsZoomIcon='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></svg>';
 function gsPicture(src,label="Question",lazy=false){
   const safe=cbtSafeImgSrc(src);
   if(!safe)return "";
@@ -74,6 +74,13 @@ function gsPicture(src,label="Question",lazy=false){
 function gsLoaded(im){
   im.classList.remove("gs-broken");
   im.parentElement?.querySelector(".gs-load-error")?.remove();
+  const wrap=im.closest(".gs-figure");
+  if(wrap && im.naturalWidth/im.naturalHeight>5 && im.naturalWidth>750){
+    wrap.classList.add("gs-strip");
+    wrap.setAttribute("aria-label","Diagram · scroll horizontally");
+    wrap.tabIndex=0;
+    im.style.setProperty("--gs-table-width",Math.min(660,Math.round(im.naturalWidth*.47))+"px");
+  }
   const row=im.closest(".gs-opt");
   if(row && im.naturalWidth>im.naturalHeight*1.9 && im.naturalWidth>165)row.classList.add("gs-wide");
 }
@@ -81,29 +88,33 @@ function gsFailed(im){
   if(!im.parentNode || im.classList.contains("gs-broken"))return;
   im.classList.add("gs-broken");
   const hint=document.createElement("span");
-  hint.className="gs-load-error";hint.textContent="Image unavailable · Retry ↻";
+  hint.className="gs-load-error";hint.textContent="Image unavailable";
   hint.setAttribute("role","status");
   im.after(hint);
 }
-function gsZoomAt(btn){
-  const im=btn.closest(".gs-opt,.gs-figure,.gs-mini")?.querySelector("img.gs-pic");
-  if(!im)return;
-  if(im.classList.contains("gs-broken")){im.classList.remove("gs-broken");im.src=im.getAttribute("src");im.parentNode.querySelector(".gs-load-error")?.remove();return;}
-  cbtOpenDiagramZoom(im);
-}
-function gsFigure(src,label="Question",lazy=false){
-  if(!src)return "";
-  return `<button class="gs-figure cbt-q-img-wrap" type="button" aria-label="Enlarge ${escRaw(label)}" onclick="event.stopPropagation();gsZoomAt(this)">${gsPicture(src,label,lazy)}<span class="gs-zoom-mark">${gsZoomIcon}</span></button>`;
+function gsFigure(src,label="Diagram",lazy=false){
+  const picture=gsPicture(src,label,lazy);
+  return picture?`<div class="gs-figure cbt-q-img-wrap">${picture}</div>`:"";
 }
 function gsOptStart(q,k){return q.optionImages?.[k]?'<div class="gs-opt">':"";}
+// Use selectable HTML for numeric fractions. Inputs are escaped before adding
+// markup, and the stored value stays unchanged (e.g. "2 6/7").
+function gsTypesetSafe(s){
+  return s.replace(/\^\(([−+-]?\d{1,5}(?:[./]\d{1,5})?)\)/g,'<sup>$1</sup>')
+    .replace(/(^|[^a-zA-Z0-9./√∛⁰¹²³⁴⁵⁶⁷⁸⁹])(\d{1,7})\/(\d{1,7})(?![a-zA-Z0-9/⁰¹²³⁴⁵⁶⁷⁸⁹]|\.\d)/g,
+      (_,pre,a,b)=>pre+`<span class="gs-frac" aria-label="${a}/${b}"><span>${a}</span><span class="gs-slash">/</span><span>${b}</span></span>`);
+}
+function gsMathText(value){
+  const text=typeof cbtCleanMathText==="function"?cbtCleanMathText(value):value;
+  return gsTypesetSafe(escRaw(text));
+}
+
 function gsOptBody(q,k,lazy=false){
   const img=q.optionImages?.[k],s=q.options[k];
-  const label=img && s===gsImageText(k)?"":esc(s??"");
+  const label=img && s===gsImageText(k)?"":gsMathText(s??"");
   return `<span class="opt-text">${img?gsPicture(img,"Option "+k,lazy):""}${label}</span>`;
 }
-function gsOptEnd(q,k){
-  return q.optionImages?.[k]?`<button type="button" aria-label="Enlarge option ${k}" class="gs-expand" onclick="event.stopPropagation();gsZoomAt(this)">${gsZoomIcon}</button></div>`:"";
-}
+function gsOptEnd(q,k){return q.optionImages?.[k]?"</div>":"";}
 function gsOptLayout(q,html){
   if(!q.optionImages)return html;
   const tiles=GS_KEYS.every(k=>q.optionImages[k] && q.options[k]===gsImageText(k));
@@ -114,7 +125,7 @@ function gsReadOptions(q,show=false){
 }
 function gsMiniOptions(q){
   if(!q.optionImages)return "";
-  return `<div class="gs-mini-row">${GS_KEYS.filter(k=>q.optionImages[k]).map(k=>`<button type="button" class="gs-mini" onclick="gsZoomAt(this)">${k}${gsPicture(q.optionImages[k],"Option "+k,true)}</button>`).join("")}</div>`;
+  return `<div class="gs-mini-row">${GS_KEYS.filter(k=>q.optionImages[k]).map(k=>`<span class="gs-mini">${k}${gsPicture(q.optionImages[k],"Option "+k,true)}</span>`).join("")}</div>`;
 }
 function gsEditImages(prefix,q={}){
   for(const k of GS_KEYS){
@@ -127,7 +138,7 @@ function gsEditImages(prefix,q={}){
     input.after(el);
     function preview(url){
       el.dataset.src=url;
-      el.querySelector("span").innerHTML=url?`<button type="button" class="gs-mini" onclick="gsZoomAt(this)">${gsPicture(url,"Option "+k)}</button><button type="button" class="gs-remove" aria-label="Remove image ${k}">×</button>`:"";
+      el.querySelector("span").innerHTML=url?`<span class="gs-mini">${gsPicture(url,"Option "+k)}</span><button type="button" class="gs-remove" aria-label="Remove image ${k}">×</button>`:"";
       el.querySelector(".gs-remove")?.addEventListener("click",()=>preview(""));
     }
     preview(src);
@@ -153,7 +164,7 @@ function gsReadEditor(prefix,target){
   const img=imgEl?imgEl.value:target?.img;
   const data={text:document.getElementById(prefix+"-text").value.trim(),options:{},img,optionImages:map,correct:document.getElementById(prefix+"-ans").value};
   for(const k of GS_KEYS)data.options[k]=document.getElementById(prefix+"-"+k.toLowerCase()).value.trim();
-  try{return gsQuestion(data);}catch(e){showToast(e.message,"warn");return null;}
+  try{if(!data.text || (img && data.text===gsStemText))throw Error("Type the question and attach only the diagram.");return gsQuestion(data);}catch(e){showToast(e.message,"warn");return null;}
 }
 function gsApplyEditor(q,clean){
   delete q.img;delete q.optionImages;
@@ -161,74 +172,49 @@ function gsApplyEditor(q,clean){
   if(q.img)delete q.needImg;
 }
 
-// Independent image viewport. Gestures never select an answer or swipe to another question.
-function gsViewer(){
-  const root=document.createElement("div");
-  root.id="cbt-img-lightbox";root.className="gs-view hidden";root.setAttribute("role","dialog");root.setAttribute("aria-modal","true");root.setAttribute("aria-label","Image viewer");
-  root.innerHTML=`<header><span></span><button type="button" aria-label="Close image" data-action="close">×</button></header>
-  <div class="gs-stage"><img draggable="false" alt=""></div>
-  <footer><button type="button" aria-label="Zoom out" data-action="out">−</button><output>100%</output><button type="button" aria-label="Zoom in" data-action="in">+</button><button type="button" data-action="fit">Fit</button></footer>`;
-  document.body.appendChild(root);
-  const stage=root.querySelector(".gs-stage"),pic=stage.firstElementChild,points=new Map();
-  let prev,scale=1,x=0,y=0,oldFocus,lock,lastTap=0,gesture=false;
-  function draw(){
-    const dx=Math.max(0,(pic.offsetWidth*scale-stage.clientWidth)/2);
-    const dy=Math.max(0,(pic.offsetHeight*scale-stage.clientHeight)/2);
-    x=Math.min(dx,Math.max(-dx,x));y=Math.min(dy,Math.max(-dy,y));
-    pic.style.transform=`translate3d(${x}px,${y}px,0) scale(${scale})`;
-    root.querySelector("output").value=Math.round(scale*100)+"%";
-    root.querySelector('[data-action="out"]').disabled=scale<=1;
-    root.querySelector('[data-action="in"]').disabled=scale>=6;
-  }
-  function zoom(v,fx=0,fy=0){
-    const s=Math.min(6,Math.max(1,v));
-    x=fx+(x-fx)*s/scale;y=fy+(y-fy)*s/scale;scale=s;draw();
-  }
-  function coords(e){const r=stage.getBoundingClientRect();return [e.clientX-r.left-r.width/2,e.clientY-r.top-r.height/2];}
-  function mid(){
-    const [a,b]=points.values();
-    if(!a)return null;
-    return b?[(a[0]+b[0])/2,(a[1]+b[1])/2,Math.hypot(a[0]-b[0],a[1]-b[1])]:[...a,0];
-  }
-  stage.onpointerdown=e=>{if(!points.size)gesture=false;stage.setPointerCapture(e.pointerId);points.set(e.pointerId,coords(e));prev=mid();if(points.size>1)gesture=true;};
-  stage.onpointermove=e=>{
-    if(!points.has(e.pointerId))return;
-    points.set(e.pointerId,coords(e));const p=mid();
-    if(prev){
-      const dx=p[0]-prev[0],dy=p[1]-prev[1];if(Math.abs(dx)+Math.abs(dy)>2)gesture=true;
-      x+=dx;y+=dy;
-      if(p[2] && prev[2])zoom(scale*p[2]/prev[2],p[0],p[1]);else draw();
-    }prev=p;
-  };
-  stage.onpointerup=stage.onpointercancel=e=>{
-    points.delete(e.pointerId);prev=mid();
-    if(!gesture && e.type==="pointerup" && e.pointerType==="touch"){
-      if(Date.now()-lastTap<330){zoom(scale>1?1:2.5,...coords(e));lastTap=0;}else lastTap=Date.now();
+// Local file only. Crop source pixels before compression. No OCR or upload.
+function gsCropBounds(a,b,w,h){
+  const x=Math.max(0,Math.floor(Math.min(a.x,b.x)*w)), y=Math.max(0,Math.floor(Math.min(a.y,b.y)*h));
+  const x1=Math.min(w,Math.ceil(Math.max(a.x,b.x)*w)), y1=Math.min(h,Math.ceil(Math.max(a.y,b.y)*h));
+  return {x,y,w:x1-x,h:y1-y};
+}
+function gsCropDiagram(img){
+  return new Promise((resolve,reject)=>{
+    const dlg=document.createElement("dialog");
+    dlg.className="gs-crop";dlg.setAttribute("aria-label","Crop diagram");
+    dlg.innerHTML=`<h3>Crop diagram</h3><p>सिर्फ़ डायग्राम पर उँगली या माउस से बॉक्स खींचें। सवाल और विकल्प टेक्स्ट में रखें।</p>
+    <div class="gs-cut"><span hidden></span></div>
+    <p role="status">पहले से कटा हुआ डायग्राम है तो Use full diagram चुनें।</p>
+    <div class="gs-crop-buttons"><button class="btn btn-outline btn-sm" type="button">Cancel</button><button class="btn btn-outline btn-sm" type="button">Use full diagram</button><button class="btn btn-primary btn-sm" type="button" disabled>Crop & attach</button></div>`;
+    const frame=dlg.querySelector(".gs-cut"),box=frame.querySelector("span"),hint=dlg.querySelector("[role=status]");
+    const [cancel,full,save]=dlg.querySelectorAll("button");
+    const w=img.naturalWidth,h=img.naturalHeight;
+    img.draggable=false;img.alt="Select only the diagram";frame.prepend(img);
+    let rect,first,pointer;
+    function at(e){
+      const r=img.getBoundingClientRect(),unit=v=>Math.max(0,Math.min(1,v));
+      return {x:unit((e.clientX-r.left)/r.width),y:unit((e.clientY-r.top)/r.height)};
     }
-  };
-  stage.ondblclick=e=>{if(e.sourceCapabilities?.firesTouchEvents)return;zoom(scale>1?1:2.5,...coords(e));};
-  stage.onwheel=e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.25:.8),...coords(e));};
-  root.onclick=e=>{
-    const a=e.target.closest("button")?.dataset.action;
-    if(a==="close")cbtCloseDiagramZoom(false);
-    if(a==="in")zoom(scale*1.5);if(a==="out")zoom(scale/1.5);if(a==="fit")zoom(1);
-  };
-  for(const type of ["touchstart","touchmove","touchend","touchcancel"])root.addEventListener(type,e=>e.stopPropagation(),{passive:true});
-  root.onkeydown=e=>{
-    if(e.key==="+"||e.key==="=")zoom(scale*1.5);
-    if(e.key==="-")zoom(scale/1.5);
-    if(e.key==="Tab"){
-      const keys=[...root.querySelectorAll("button:not(:disabled)")];
-      e.preventDefault();keys[(keys.indexOf(document.activeElement)+(e.shiftKey?-1:1)+keys.length)%keys.length].focus();
+    function draw(e){
+      if(e.pointerId!==pointer)return;
+      rect=gsCropBounds(first,at(e),w,h);box.hidden=false;
+      Object.assign(box.style,{left:100*rect.x/w+"%",top:100*rect.y/h+"%",width:100*rect.w/w+"%",height:100*rect.h/h+"%"});
+      save.disabled=rect.w<12||rect.h<12;
+      hint.textContent=save.disabled?"थोड़ा बड़ा बॉक्स खींचें।":`${rect.w} × ${rect.h} px · बदलने के लिए फिर से खींचें।`;
     }
-  };
-  new ResizeObserver(draw).observe(stage);
-  return {open(el,src){
-    oldFocus=document.activeElement;lock=document.body.style.overflow;document.body.style.overflow="hidden";
-    root.querySelector("header span").textContent=el.alt||"Question";
-    root.classList.remove("hidden");pic.alt=el.alt;pic.onload=draw;pic.src=src;scale=1;x=y=lastTap=0;draw();root.querySelector("button").focus();
-  },close(){
-    root.classList.add("hidden");pic.removeAttribute("src");points.clear();document.body.style.overflow=lock||"";
-    if(oldFocus?.isConnected)oldFocus.focus({preventScroll:true});
-  }};
+    frame.onpointerdown=e=>{
+      if(pointer!=null||e.button!==0)return;
+      pointer=e.pointerId;frame.setPointerCapture(pointer);first=at(e);draw(e);
+    };
+    frame.onpointermove=draw;
+    frame.onpointerup=e=>{if(e.pointerId===pointer){draw(e);pointer=null;}};
+    frame.onpointercancel=()=>{pointer=null;save.disabled=true;box.hidden=true;};
+    let chosen=null;
+    cancel.onclick=()=>dlg.close();
+    full.onclick=()=>{chosen={x:0,y:0,w,h};dlg.close();};
+    save.onclick=()=>{if(!save.disabled){chosen=rect;dlg.close();}};
+    dlg.onclose=()=>{dlg.remove();if(!chosen)reject(Error("No photo added."));else resolve(chosen);};
+    document.body.append(dlg);
+    try{dlg.showModal();}catch(err){dlg.remove();reject(err);}
+  });
 }
