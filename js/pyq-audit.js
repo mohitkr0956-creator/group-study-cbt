@@ -716,7 +716,7 @@ async function openPyqBulkAudit(scopeType = "chapter", scopeKey = "") {
         ? pyqIndexCache.metas.filter(
             (m) =>
               m.type === "full" &&
-              (!scopeKey || scopeKey === "all" || String(m.examType || "").trim().toLowerCase() === String(scopeKey).trim().toLowerCase())
+              (!scopeKey || scopeKey === "all" || pyqFullCategory(m).toLowerCase() === String(scopeKey).trim().toLowerCase())
           )
         : pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === scopeKey);
 

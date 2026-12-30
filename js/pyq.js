@@ -133,12 +133,15 @@ function getExamGroupMeta(key) {
   return { key: raw || "Other", icon: "🎯", color: "#475569", bg: "#f1f5f9", defaultSections: ["Maths", "Science", "Reasoning", "General Knowledge"] };
 }
 
+function pyqFullCategory(m) {
+  return String(m.examType || "").trim() || "Other";
+}
+
 function getDynamicPyqExamGroups(fullMocks) {
   const seen = new Set();
   const list = [];
   (fullMocks || []).forEach((m) => {
-    const name = String(m.examType || "").trim();
-    if (!name) return;
+    const name = pyqFullCategory(m);
     const norm = name.toLowerCase();
     if (!seen.has(norm)) {
       seen.add(norm);
@@ -609,7 +612,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
   const chipGroups = dynamicGroups.length ? dynamicGroups : PYQ_EXAM_GROUPS.slice(0, 6);
   const examPills = chipGroups
     .map((eg) => {
-      const cnt = fullMocks.filter((m) => String(m.examType || "").trim().toLowerCase() === eg.key.toLowerCase()).length;
+      const cnt = fullMocks.filter((m) => pyqFullCategory(m).toLowerCase() === eg.key.toLowerCase()).length;
       return `<button type="button" class="pyq-exam-chip" onclick="event.stopPropagation(); openPyqFullMocksView('${escJs(eg.key)}')">
         <span>${eg.icon} ${esc(eg.key)}</span>
         <span class="pyq-chip-cnt">${loading?"…":cnt}</span>
@@ -756,31 +759,22 @@ function renderPyqFullMocksList() {
   const isAdmin = currentUser && currentUser.role === "admin";
   const allFull = pyqIndexCache.metas.filter((m) => m.type === "full");
   const dynamicGroups = getDynamicPyqExamGroups(allFull);
-  if (
-    pyqCurrentFullFilter !== "all" &&
-    !dynamicGroups.some((eg) => eg.key.toLowerCase() === String(pyqCurrentFullFilter || "").toLowerCase())
-  ) {
-    pyqCurrentFullFilter = "all";
-  }
+  const requested = String(pyqCurrentFullFilter || "").trim().toLowerCase();
+  const active = dynamicGroups.find(eg => eg.key.toLowerCase() === requested) || dynamicGroups[0];
+  pyqCurrentFullFilter = active?.key || "";
+  const counts = new Map();
+  const filtered = allFull.filter(m => {
+    const key = pyqFullCategory(m).toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+    return key === pyqCurrentFullFilter.toLowerCase();
+  });
+  const filterPills = dynamicGroups.map(eg => {
+    const c = counts.get(eg.key.toLowerCase());
+    return `<button class="filter-pill ${eg === active ? "active" : ""}" onclick="pyqCurrentFullFilter='${escJs(eg.key)}'; renderPyqFullMocksList();">${eg.icon} ${esc(eg.key)} (${c})</button>`;
+  }).join("");
 
-  const filtered = allFull.filter(
-    (m) =>
-      pyqCurrentFullFilter === "all" ||
-      String(m.examType || "").trim().toLowerCase() === String(pyqCurrentFullFilter || "").trim().toLowerCase()
-  );
-
-  const filterPills = [
-    `<button class="filter-pill ${pyqCurrentFullFilter === "all" ? "active" : ""}" onclick="pyqCurrentFullFilter='all'; renderPyqFullMocksList();">All (${allFull.length})</button>`,
-    ...dynamicGroups.map((eg) => {
-      const c = allFull.filter((m) => String(m.examType || "").trim().toLowerCase() === eg.key.toLowerCase()).length;
-      const isAct = String(pyqCurrentFullFilter || "").toLowerCase() === eg.key.toLowerCase();
-      return `<button class="filter-pill ${isAct ? "active" : ""}" onclick="pyqCurrentFullFilter='${escJs(eg.key)}'; renderPyqFullMocksList();">${eg.icon} ${esc(eg.key)} (${c})</button>`;
-    })
-  ].join("");
-
-  const page57=gsPage57("full",pyqCurrentFullFilter,filtered);
   const cardsHtml = filtered.length
-    ? page57.items
+    ? filtered
         .map((m) => {
           const eg = getExamGroupMeta(m.examType);
           const att = pyqIndexCache.attempts[m.id];
@@ -857,7 +851,7 @@ function renderPyqFullMocksList() {
     </div>
 
     <div class="result-switcher" id="gs-full-strip" style="scroll-behavior:auto">${filterPills}</div>
-    ${page57.controls}${cardsHtml}${page57.controls}
+    ${cardsHtml}
   `;
   gsKeepFilter("#gs-full-strip",priorLeft);
 }
@@ -888,8 +882,8 @@ async function openPyqSubjectView(subjectKey, force = false) {
   cbtClearPyqWrongRetrySnap();
   pyqReviewId = null;
   pyqViewActive = true;
+  if (pyqCurrentSubject !== subjectKey) pyqChapterExamTagFilter = "";
   pyqCurrentSubject = subjectKey;
-  pyqChapterExamTagFilter = "all";
 
   const needLoad = force || gsCatalogPending();
   if (needLoad) setLoading(true, `Loading ${subjectKey} PYQs...`);
@@ -913,27 +907,21 @@ function renderPyqSubjectChapterList() {
   const meta = getPyqSubjectMeta(pyqCurrentSubject);
   const allChapters = pyqIndexCache.metas.filter((m) => m.type === "chapter" && m.subject === pyqCurrentSubject);
 
-  const uniqueTags = Array.from(new Set(allChapters.map((m) => (m.examTag || "").trim()).filter(Boolean)));
-  if (pyqChapterExamTagFilter !== "all" && !uniqueTags.includes(pyqChapterExamTagFilter)) {
-    pyqChapterExamTagFilter = "all";
-  }
-
-  const filtered = allChapters.filter(
-    (m) => pyqChapterExamTagFilter === "all" || (m.examTag || "").trim() === pyqChapterExamTagFilter
-  );
+  const tagOf = m => String(m.examTag || "").trim() || "Other";
+  const uniqueTags = Array.from(new Set(allChapters.map(tagOf)));
+  if (!uniqueTags.includes(pyqChapterExamTagFilter)) pyqChapterExamTagFilter = uniqueTags[0] || "";
+  const filtered = allChapters.filter(m => tagOf(m) === pyqChapterExamTagFilter);
 
   const tagPills = uniqueTags.length
     ? `<div class="filter-bar">
-         <button class="filter-pill ${pyqChapterExamTagFilter === "all" ? "active" : ""}" onclick="pyqChapterExamTagFilter='all'; renderPyqSubjectChapterList();">All (${allChapters.length})</button>
          ${uniqueTags
            .map((t) => `<button class="filter-pill ${pyqChapterExamTagFilter === t ? "active" : ""}" onclick="pyqChapterExamTagFilter='${escJs(t)}'; renderPyqSubjectChapterList();">${esc(t)}</button>`)
            .join("")}
        </div>`
     : "";
 
-  const page57=gsPage57("chapter",[pyqCurrentSubject,pyqChapterExamTagFilter],filtered);
   const listHtml = filtered.length
-    ? page57.items
+    ? filtered
         .map((m) => {
           const att = pyqIndexCache.attempts[m.id];
           const r = att && att.lastAttempt && att.lastAttempt.result ? att.lastAttempt.result : null;
@@ -1004,7 +992,7 @@ function renderPyqSubjectChapterList() {
     </div>
 
     ${tagPills}
-    ${page57.controls}${listHtml}${page57.controls}
+    ${listHtml}
   `;
 }
 
@@ -2066,7 +2054,7 @@ function renderPyqReviewScreen() {
   const isFull = meta.type === "full" && Array.isArray(r.sectionStats) && r.sectionStats.length > 1;
   const backAction =
     meta.type === "full"
-      ? `openPyqFullMocksView('${escJs(meta.examType || "all")}')`
+      ? `openPyqFullMocksView('${escJs(pyqFullCategory(meta))}')`
       : `openPyqSubjectView('${escJs(meta.subject)}')`;
 
   const wrongIds = questions
@@ -2303,7 +2291,7 @@ function renderPyqReadMode() {
   const { meta, questions, showAnswers, secFilter } = pyqReadState;
   const backAction =
     meta.type === "full"
-      ? `openPyqFullMocksView('${escJs(meta.examType || "all")}')`
+      ? `openPyqFullMocksView('${escJs(pyqFullCategory(meta))}')`
       : `openPyqSubjectView('${escJs(meta.subject)}')`;
 
   const orderedQs = getOrderedPyqQuestions(meta, questions);
@@ -2599,7 +2587,16 @@ async function gsDeleteGroup57(id){
    if(!cbtValid(owner))return;
    gsRemember57('group',id);db.subjects=db.subjects.filter(t=>t.id!==id);
    gsCleanProgress57();saveCoreCache();showToast('Completed test removed.','success');
-   if(activeTab==='history')renderHistoryTab();
+   if(activeTab==='history' && historySubjectId===id){
+     // A deleted test has neither a ranking nor a performance page to return to.
+     historyAuthorFilter=historyStatusFilter='all';
+     historyGroupTypeFilter=isSingleTest(s)?'admin':'group';
+     if(!db.subjects.some(t=>!t.archived && t.status!=='draft' && isSingleTest(t)===isSingleTest(s))){
+       historyGroupTypeFilter='all';
+     }
+     cbtResetNavRoot({type:'tab',tab:'history'});
+     openHistoryFolder(getTestFolderKey(s));
+   }
  }catch(_){if(cbtValid(owner))showToast('Delete not confirmed. Sync and check your permissions.','warn');}
  finally{if(cbtValid(owner))setLoading(false);}
 }

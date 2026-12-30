@@ -4406,23 +4406,21 @@ function renderPersonalHistoryList() {
   const avgAcc = sumAtt > 0 ? Math.round((sumCor / sumAtt) * 100) : 0;
   const avgPct = completed.length > 0 ? round2(sumPct / completed.length) : 0;
 
-  const usedCats = Array.from(new Set(list.map((q) => q.category || "Other")));
-  if (pqHistCatFilter !== "all" && !usedCats.includes(pqHistCatFilter)) pqHistCatFilter = "all";
+  const categoryOf = q => String(q.category || "").trim() || "Other";
+  const counts = new Map();
+  for (const q of list) {
+    const cat = categoryOf(q);
+    counts.set(cat, (counts.get(cat) || 0) + 1);
+  }
+  if (!counts.has(pqHistCatFilter)) pqHistCatFilter = counts.keys().next().value || "";
+  const filtered = list.filter(q => categoryOf(q) === pqHistCatFilter);
+  const catPills = Array.from(counts, ([c, cnt]) => {
+    const m = getSubjectMeta(c);
+    return `<button class="filter-pill ${pqHistCatFilter === c ? "active" : ""}" onclick="pqHistCatFilter='${escJs(c)}'; renderPersonalHistoryList();">${m.icon} ${esc(c)} (${cnt})</button>`;
+  }).join("");
 
-  const filtered = list.filter((q) => pqHistCatFilter === "all" || (q.category || "Other") === pqHistCatFilter);
-
-  const catPills = [
-    `<button class="filter-pill ${pqHistCatFilter === "all" ? "active" : ""}" onclick="pqHistCatFilter='all'; renderPersonalHistoryList();">All (${list.length})</button>`,
-    ...usedCats.map((c) => {
-      const m = getSubjectMeta(c);
-      const cnt = list.filter((x) => (x.category || "Other") === c).length;
-      return `<button class="filter-pill ${pqHistCatFilter === c ? "active" : ""}" onclick="pqHistCatFilter='${escJs(c)}'; renderPersonalHistoryList();">${m.icon} ${esc(c)} (${cnt})</button>`;
-    })
-  ].join("");
-
-  const page57=gsPage57("private",pqHistCatFilter,filtered);
   const cardsHtml = filtered.length
-    ? page57.items
+    ? filtered
         .map((q) => {
           const meta = getSubjectMeta(q.category || "Other");
           const isDone = q.status === "completed" && q.attempt && q.attempt.result;
@@ -4484,7 +4482,7 @@ function renderPersonalHistoryList() {
     </div>
 
     ${list.length ? `<div class="filter-bar">${catPills}</div>` : ""}
-    ${page57.controls}${cardsHtml}${page57.controls}
+    ${cardsHtml}
   `;
 }
 
@@ -4792,25 +4790,6 @@ function gsReviewMismatch57(m,a){
 }
 
 
-function gsPage57(key,filter,rows){
- const shelf=gsShelf57(),pages=shelf.pages??=new Map();
- const id=JSON.stringify([key,filter]);
- const max=Math.max(1,Math.ceil(rows.length/25)),p=Math.min(max-1,pages.get(id)||0);
- shelf['page_'+key]={id,p,max};
- const controls=max===1?'':`<div class="gs57-pages" data-list="${key}">
- <button type="button" class="btn btn-sm btn-outline" ${p===0?'disabled':''} onclick="gsFlip57('${key}',-1)">← Prev</button>
- <select aria-label="Page" onchange="gsFlip57('${key}',this.value-${p})">${Array.from({length:max},(_,i)=>`<option value="${i}" ${i===p?'selected':''}>${i*25+1}–${Math.min(rows.length,(i+1)*25)} / ${rows.length}</option>`).join('')}</select>
- <button type="button" class="btn btn-sm btn-outline" ${p===max-1?'disabled':''} onclick="gsFlip57('${key}',1)">Next →</button></div>`;
- return {items:rows.slice(p*25,p*25+25),controls};
-}
-function gsFlip57(k,delta){
- const s=gsShelf57(),v=s['page_'+k];
- if(!v)return;
- s.pages.set(v.id,Math.max(0,Math.min(v.max-1,v.p+delta)));
- const render={full:renderPyqFullMocksList,chapter:renderPyqSubjectChapterList,private:renderPersonalHistoryList,groups:()=>renderHistoryFolderView(historyFolder,db.subjects.filter(t=>!t.archived&&t.status!=='draft'))};
- render[k]();
- document.querySelector('.gs57-pages[data-list="'+k+'"]')?.scrollIntoView({block:'start'});
-}
 document.addEventListener('keydown',e=>{
  if(e.target.matches?.('.gs57-link')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();if(!e.repeat)e.target.click();}
 });

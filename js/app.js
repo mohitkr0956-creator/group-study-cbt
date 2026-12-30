@@ -3864,15 +3864,14 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
   const adminCnt = allSubs.filter((s) => isSingleTest(s)).length;
   const myDone = allSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id)).length;
 
-  const filteredSubs = allSubs.filter((s) => {
-    if (historyGroupTypeFilter === "group") return !isSingleTest(s);
-    if (historyGroupTypeFilter === "admin") return isSingleTest(s);
-    return true;
-  });
+  // Older saved routes have "all". Open one category and respect subsequent taps.
+  if (historyGroupTypeFilter !== "group" && historyGroupTypeFilter !== "admin") {
+    historyGroupTypeFilter = groupCnt || !adminCnt ? "group" : "admin";
+  }
+  const filteredSubs = allSubs.filter((s) => isSingleTest(s) === (historyGroupTypeFilter === "admin"));
 
-  const page57=gsPage57("groups",historyGroupTypeFilter,filteredSubs.slice().reverse());
   const listHtml = filteredSubs.length
-    ? page57.items
+    ? filteredSubs.reverse()
         .map((sub) => {
           const single = isSingleTest(sub);
           const totalTakers = single && sub.allowAdminAttempt === false ? Math.max(1, db.users.length - 1) : db.users.length;
@@ -3899,7 +3898,6 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
               <div class="meta-row" style="margin:0;">
                 ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
                 <span>Submitted: ${subCount}/${totalTakers}</span>
-                ${currentUser.role==='admin'&&sub.status==='completed'?`<button type="button" class="btn btn-sm btn-outline" aria-label="Delete completed test" onclick="event.stopPropagation();gsDeleteGroup57('${escJs(sub.id)}')">Delete</button>`:''}
                 <span>+${sub.marksPerQ} / -${sub.negMark}</span>
               </div>
             </div>`;
@@ -3919,12 +3917,11 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
     </div>
 
     <div class="filter-bar">
-      <button class="filter-pill ${historyGroupTypeFilter === "all" ? "active" : ""}" onclick="historyGroupTypeFilter='all'; renderHistoryTab();">All (${allSubs.length})</button>
       <button class="filter-pill ${historyGroupTypeFilter === "group" ? "active" : ""}" onclick="historyGroupTypeFilter='group'; renderHistoryTab();">👥 Group (${groupCnt})</button>
       <button class="filter-pill ${historyGroupTypeFilter === "admin" ? "active" : ""}" onclick="historyGroupTypeFilter='admin'; renderHistoryTab();">👑 Admin Direct (${adminCnt})</button>
     </div>
 
-    ${page57.controls}${listHtml}${page57.controls}
+    ${listHtml}
   `;
 }
 
@@ -3969,6 +3966,11 @@ async function openHistorySubject(subId) {
   } finally {
     if(cbtViewValid(screenOwner))setLoading(false);
   }
+}
+
+function completedTestDeleteButton(sub) {
+  if (currentUser?.role !== "admin" || sub.status !== "completed") return "";
+  return `<button type="button" class="btn btn-sm btn-danger-outline" aria-label="Delete completed test" onclick="gsDeleteGroup57('${escJs(sub.id)}')">Delete</button>`;
 }
 
 function renderHistoryLeaderboard(canView = true) {
@@ -4084,6 +4086,7 @@ function renderHistoryLeaderboard(canView = true) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
       ${backBtnHtml}
       ${practiceBtnHtml}
+      ${submittedList.length ? "" : completedTestDeleteButton(sub)}
     </div>
     <div class="card anim-in">
       <div style="margin-bottom:5px;">
@@ -4443,9 +4446,10 @@ function renderHistoryReview() {
     </div>`;
 
   document.getElementById("main-view").innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
       <button type="button" class="btn btn-sm btn-outline" onclick="openHistorySubject('${escJs(sub.id)}')">&larr; Ranking</button>
       ${!single && historyAuthorFilter !== "all" ? `<button type="button" class="btn btn-sm btn-primary" onclick="selectHistoryAuthor('all')">Overall Data</button>` : ""}
+      ${completedTestDeleteButton(sub)}
     </div>
 
     ${topAuthorTabs}
