@@ -2637,6 +2637,7 @@ function cbtUvPickOption(uidKey, opt) {
 
   const item = cbtUvState.items[cbtUvState.idx];
   // Vault Practice ONLY: safely update Leitner Box if card is currently Due (locked cards stay untouched!)
+  if(cbtUvState.source==="vault"&&item?.stamp59!=null&&item.uidKey===uidKey)gsRememberPractice59(item,opt===item.q.correct);
   if (cbtUvState.source === "vault" && item && item.uidKey === uidKey && item.leitnerEligible && item.q && typeof cbtLeitnerRecordOutcome === "function") {
     const updated = cbtLeitnerRecordOutcome(uidKey, opt === item.q.correct);
     if (updated) cbtUvState.leitnerTouched = true;

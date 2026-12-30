@@ -2471,6 +2471,7 @@ function gsRemember57(kind,id){
  const x=gsShelf57(),base=gsMarker57(kind,id);
  if(gsRetired57().has(base))return;
  gsRetired57().set(base,{kind,id});
+ if(kind==='pyq'||kind==='group')gsDropVault59(base);
  x.memo=null;x.requested.delete(base);x.errors.delete(id);x.missing.delete(base);
  if(kind==='pyq'){
    delete pyqBankLoadPromises[id];

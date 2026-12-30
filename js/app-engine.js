@@ -663,6 +663,7 @@ function cbtGetCurrentRenderedRoute() {
       return {
         ...baseUv,
         selectedTests57:[...new Set(u.items.map(v=>v.subId))],
+        ...(u.items[0]?.stamp59!=null?{vaultOrder59:u.items.map(v=>[v.subId,String(v.q.id),v.stamp59])}:{}),
         vaultSourceFilter: typeof vaultSourceFilter !== "undefined" ? vaultSourceFilter : "all",
         vaultCategoryFilter: typeof vaultCategoryFilter !== "undefined" ? vaultCategoryFilter : "all",
         vaultFilter: typeof vaultFilter !== "undefined" ? vaultFilter : "all",

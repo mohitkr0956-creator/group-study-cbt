@@ -5,7 +5,7 @@
 
 let statsLoadedForUid = null;
 let statsScopeFilter = "all";     // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
-let vaultSourceFilter = "all";    // 'all' | 'pyq_subject' | 'pyq_full' | 'group'
+let vaultSourceFilter = "";       // Resolve to the first available source at first paint.
 let vaultCategoryFilter = "all";  // 'all' | 'Group Test' | 'Polity' | 'NTPC' | ...
 let vaultFilter = "all";          // 'all' | 'due' | 'wrong' | 'starred' | 'skipped' | 'box1'..'box4'
 let vaultSubjectFilter = "all";   // 'all' | specific test/chapter key
@@ -868,13 +868,13 @@ function startLeitnerDueQuiz() {
 
 function getFilteredVaultBundle(dataRef = null) {
   const data = dataRef || collectMyVaultAndStats();
-  if (!["all", "pyq_subject", "pyq_full", "group"].includes(vaultSourceFilter)) {
-    vaultSourceFilter = "all";
+  const sources=['pyq_subject','pyq_full','group'];
+  if(!sources.includes(vaultSourceFilter)){
+    vaultSourceFilter=sources.find(src=>data.testRecords.some(t=>t.sourceType===src&&
+      (vaultCategoryFilter==='all'||t.folderKey===vaultCategoryFilter)))||
+      sources.find(src=>data.testRecords.some(t=>t.sourceType===src))||'pyq_subject';
   }
-
-  const vaultSourceRecords = data.testRecords.filter(
-    (t) => vaultSourceFilter === "all" || t.sourceType === vaultSourceFilter
-  );
+  const vaultSourceRecords=data.testRecords.filter(t=>t.sourceType===vaultSourceFilter);
   const usedFolderKeys = Array.from(new Set(vaultSourceRecords.map((t) => t.folderKey)));
   if (vaultCategoryFilter !== "all" && !usedFolderKeys.includes(vaultCategoryFilter)) {
     vaultCategoryFilter = "all";
@@ -903,12 +903,12 @@ function getVaultFilterLabel() {
 function buildStatsVaultInnerHtml(data) {
   gsStop58();
   gsShelf57().memo=data;
-  gsLegacy58(data);
   const b = getFilteredVaultBundle(data);
+  gsLegacy58(data);
   const {
     usedFolderKeys,
     matchingTestsForDropdown,
-    count,source,unknown,pending,
+    count,source,unknown,
     boxCounts,
     boxDueCounts,
     dueCount,
@@ -933,9 +933,11 @@ function buildStatsVaultInnerHtml(data) {
   ].join("");
 
   const wrongCount=count('wrong'),starCount=count('starred'),skipCount=count('skipped'),rightCount=count('right');
-  const mistakeOrStarCount=count('all'),vaultAllSrcCnt=source('all'),vaultGroupCnt=source('group');
+  const mistakeOrStarCount=count('all'),vaultGroupCnt=source('group');
   const vaultPyqSubCnt=source('pyq_subject'),vaultPyqFullCnt=source('pyq_full');
   const totalVaultCount=count(vaultFilter);
+  const practiceCount=gsBalanced59(vaultFilter)&&Number.isFinite(totalVaultCount)?Math.min(50,totalVaultCount):totalVaultCount;
+  const cardCount=Number.isFinite(totalVaultCount)?Math.min(30,totalVaultCount):totalVaultCount;
   const failed=unknown&&data.testRecords.some(r=>gsMatches58(r)&&r.count.unknown&&gsShelf57().missing.has(r.id));
   const hint=failed?'<button class="btn btn-sm btn-outline" onclick="gsShelf57().missing.clear();cbtPatchStatsVault()">Retry unavailable results</button>':'';
 
@@ -968,13 +970,6 @@ function buildStatsVaultInnerHtml(data) {
       ? `Next unlock: <b>${cbtLeitnerDaysLabel(nextUnlockMinDays)}</b> (${nextUnlockCount} Qs)`
       : "All cards are revised!";
 
-  const activeBoxBannerHtml = /^box[1-4]$/.test(vaultFilter)
-    ? `<div class="vault-active-box-note">
-         <span>📦 Active Filter: <b>Box ${vaultFilter.slice(3)}</b> (${totalVaultCount} Qs)</span>
-         <button type="button" class="cbt-uv-mini-btn" onclick="vaultFilter='all'; renderVaultSectionOnly();">Clear ✕</button>
-       </div>`
-    : "";
-
   return `
     <div id="vault-section-anchor" class="section-title">
       <span>Mistake Notebook & ★ Star Vault</span>
@@ -994,7 +989,6 @@ function buildStatsVaultInnerHtml(data) {
       </div>
 
       <div id="vault-source-strip" class="result-switcher" style="padding-bottom:8px;">
-        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">All (${vaultAllSrcCnt})</button>
         <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">📚 PYQ (${vaultPyqSubCnt})</button>
         <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">🎯 Full (${vaultPyqFullCnt})</button>
         <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">👥 Group (${vaultGroupCnt})</button>
@@ -1020,18 +1014,16 @@ function buildStatsVaultInnerHtml(data) {
         <button type="button" class="vault-chip-btn ${vaultFilter === "right" ? "active" : ""}" onclick="vaultFilter='right'; renderVaultSectionOnly();">✓ Right (${rightCount})</button>
       </div>
 
-      ${activeBoxBannerHtml}
-
       <div class="vault-launch-panel">
         <button type="button" class="btn btn-success btn-full" ${totalVaultCount ? "" : "disabled"} onclick="openVaultQuickViewer('practice')">
-          🎯 Practice ${esc(getVaultFilterLabel())} (${totalVaultCount} Qs)
+          🎯 Practice ${esc(getVaultFilterLabel())} (${practiceCount} Qs)
         </button>
         <div class="vault-action-row" style="margin-top:7px;padding-top:0;border-top:none;">
           <button type="button" class="btn btn-sm btn-primary" ${totalVaultCount ? "" : "disabled"} onclick="openVaultQuickViewer('solution')">
             👁 View Solutions (${totalVaultCount})
           </button>
           <button type="button" class="btn btn-sm btn-purple" ${totalVaultCount ? "" : "disabled"} onclick="startVaultFlashcards()">
-            ⚡ Flashcards (${unknown&&!gsPlain58(vaultFilter)?pending:Math.min(totalVaultCount, 30)})
+            ⚡ Flashcards (${cardCount})
           </button>
         </div>
         <div class="uv-panel-hint" style="margin-top:7px;">
@@ -1743,8 +1735,8 @@ async function startVaultFlashcards(retryItems = null) {
       return;
     }
 
-    // Put Due cards first (Box 1 -> 4), then locked cards for recall practice
-    pool = pool.slice().sort((a, b) => {
+    // The normal Vault sample already has a shuffled or chapter-specific order.
+    if(!gsBalanced59(vaultFilter))pool = pool.slice().sort((a, b) => {
       const sa = cbtLeitnerGetState(a.uidKey, lMap);
       const sb = cbtLeitnerGetState(b.uidKey, lMap);
       if (sa.isDue !== sb.isDue) return sa.isDue ? -1 : 1;
@@ -1798,6 +1790,7 @@ function rateVaultFlashcard(remembered) {
   haptic(remembered ? 12 : 20);
   revFlashFlippedMap[item.uidKey] = true;
   revQuizAnswers[item.uidKey] = remembered ? "right" : "wrong";
+  gsRememberPractice59(item,Boolean(remembered));
 
   // Update Leitner Box strictly if card is Due (locked cards stay locked safely)
   if (!revQuizMeta.isSkippedMode) {
@@ -4849,6 +4842,8 @@ function gsFacts58(records, starIndex){
     const key=a.answerKey;
     if(key)for(const id of markedIds)if(!Object.hasOwn(key,id))markedIds.delete(id);
     r.starCount=markedIds.size;
+    r.marked59=markedIds;
+    r.linked59=linked.get(r.id)||[];
     const c=r.count={wrong,right,skipped,starred:r.starCount,all:wrong,due:0,mastered:0,
       box1:0,box2:0,box3:0,box4:0,unlocks:Infinity,next:0,boxDue:[0,0,0,0,0]};
     let remaining=wrong, extra=0, mask;
@@ -4859,7 +4854,7 @@ function gsFacts58(records, starIndex){
         else if(key&&key[id])isWrong=key[id]!==p[id];
         else{
           if(mask===undefined)mask=gsReadMask58(r);
-          if(!mask){c.unknown=true;continue;}
+          if(!mask){c.unknown=true;if(markedIds.has(id))c.unknownUnion=true;continue;}
           isWrong=mask.has(id);
         }
       }
@@ -4901,10 +4896,10 @@ function gsTally58(data){
   const sum=(key,rows=selected)=>rows.reduce((n,r)=>n+r.count[key],0);
   const unknown=selected.some(r=>r.count.unknown);
   const pending=selected.some(r=>r.count.unknown&&gsShelf57().missing.has(r.id))?'—':'<i class="gs58-pulse" aria-hidden="true"></i>';
-  const count=(key)=>unknown&&!gsPlain58(key)?pending:sum(key);
+  const count=(key)=>key==='all'&&!selected.some(r=>r.count.unknownUnion)?sum(key):unknown&&!gsPlain58(key)?pending:sum(key);
   const source=(type)=> {
     const list=data.testRecords.filter(r=>type==='all'||type===r.sourceType);
-    return list.some(r=>r.count.unknown)?pending:sum('all',list);
+    return list.some(r=>r.count.unknownUnion)?(type===vaultSourceFilter?pending:'—'):sum('all',list);
   };
   const nextUnlockMinDays=selected.reduce((d,r)=>Math.min(d,r.count.unlocks),Infinity);
   const nextUnlockCount=sum('next',selected.filter(r=>r.count.unlocks===nextUnlockMinDays));
@@ -5072,7 +5067,9 @@ async function gsStudy58(size){
   const act=gsAction58();
   if(!act)return null;
   try{
-    const f=vaultFilter, rows=await gsPrepare58(act,f);
+    const f=vaultFilter;
+    if(size===30&&gsBalanced59(f))return await gsBatch59(act,size,f);
+    const rows=await gsPrepare58(act,f);
     const items=[];
     // Keep the previous due/box order. Once the top priority quota is met, later
     // tests cannot displace the selected cards (stable sort, zero nextDue first).
@@ -5134,13 +5131,7 @@ async function gsFill58(items,g,valid){
     list.forEach((v,i)=>slots.push([start+i,v]));
   }
   for(const [i,v] of slots){
-    Object.assign(items[i],{
-      uidKey:v.uidKey,starKey:v.uidKey,examMarked:!!v.examMarked,qNum:i+1,q:v.q,
-      examChosen:v.chosen||null,examStatus:v.isRight?'right':v.isWrong?'wrong':'skipped',
-      isStar:!!v.isStarred,timeSec:v.timeSec||0,
-      sourceLabel:v.sourceBadge+' • <b>'+esc(v.subTitle)+'</b>'+(!v.isSingle&&v.authorName?' • By '+esc(v.authorName):''),
-      leitnerEligible:f!=='right'&&f!=='skipped'&&(v.isWrong||v.isStarred)
-    });
+    Object.assign(items[i],gsViewerItem59(v,f,i));
   }
   g.ready=true;
   return true;
@@ -5150,24 +5141,31 @@ async function openVaultQuickViewer(mode='practice',restore=null){
   if(!action)return;
   try{
     const f=vaultFilter;
-    const rows=await gsPrepare58(action,f,restore?.selectedTests57?.length?new Set(restore.selectedTests57):null);
-    if(!action.valid()||!rows.length)return;
-    const items=gsSlots58(rows,f);
-    if(!items.length)return;
-    const first=items[Math.min(items.length-1,Math.max(0,Number(restore?.idx)||0))].group58;
-    const groups=new Set([first]);
-    if(restore?.localPicks){
-      for(const key of Object.keys(restore.localPicks)){
-        const row=rows.filter(r=>key.startsWith(r.id+'_')).sort((a,b)=>b.id.length-a.id.length)[0];
-        if(row)groups.add(items.find(i=>i.subId===row.id).group58);
+    let items;
+    if(restore?.vaultOrder59||(!restore&&mode==='practice'&&gsBalanced59(f))){
+      const batch=restore?.vaultOrder59?await gsRestoreBatch59(action,restore.vaultOrder59):await gsBatch59(action,50,f);
+      if(!action.valid()||!batch?.length)return;
+      items=batch.map((v,i)=>gsViewerItem59(v,f,i));
+    }else{
+      const rows=await gsPrepare58(action,f,restore?.selectedTests57?.length?new Set(restore.selectedTests57):null);
+      if(!action.valid()||!rows.length)return;
+      items=gsSlots58(rows,f);
+      if(!items.length)return;
+      const first=items[Math.min(items.length-1,Math.max(0,Number(restore?.idx)||0))].group58;
+      const groups=new Set([first]);
+      if(restore?.localPicks){
+        for(const key of Object.keys(restore.localPicks)){
+          const row=rows.filter(r=>key.startsWith(r.id+'_')).sort((a,b)=>b.id.length-a.id.length)[0];
+          if(row)groups.add(items.find(i=>i.subId===row.id).group58);
+        }
       }
-    }
-    for(const g of groups){
-      const ok=await gsFill58(items,g,action.valid);
-      if(!action.valid())return;
-      if(!ok){
-        if(restore)throw Error('Unavailable result');
-        showToast('Test unavailable or changed. Retry or select another test.','warn');return;
+      for(const g of groups){
+        const ok=await gsFill58(items,g,action.valid);
+        if(!action.valid())return;
+        if(!ok){
+          if(restore)throw Error('Unavailable result');
+          showToast('Test unavailable or changed. Retry or select another test.','warn');return;
+        }
       }
     }
     const title=(vaultCategoryFilter!=='all'?vaultCategoryFilter+' • ':'')+getVaultFilterLabel();
@@ -5200,5 +5198,173 @@ function gsLoadSlot58(st,g){
 function gsRetrySlot58(){
   const g=cbtUvState?.items[cbtUvState.idx]?.group58;
   if(g){g.failed=false;cbtUvRenderScreen();}
+}
+
+
+// V59 · Practice/flashcard sampling is limited to the five ordinary Vault filters.
+// The upper Leitner action and the full solutions browser keep their original rules.
+function gsBalanced59(f){return f==='all'||gsPlain58(f);}
+function gsVaultKey59(base){return 'gs:vault59:'+JSON.stringify([currentUser.id,base]);}
+function gsDropVault59(base){
+  if(!currentUser)return;
+  gsShelf57().local59?.delete(base);
+  try{localStorage.removeItem(gsVaultKey59(base));}catch(_){}
+}
+// Only answered/rated IDs, their original status, and the signed last review time.
+// Never store a paper or write to the user's exam, result or Firebase profile.
+function gsLog59(base,stamp){
+  const cache=gsShelf57().local59??=new Map();
+  let entry=cache.get(base);
+  if(entry?.stamp===stamp)return entry.log;
+  let log=Object.create(null);
+  try{
+    const value=JSON.parse(localStorage.getItem(gsVaultKey59(base))||'null');
+    if(value?.stamp===stamp&&value.log&&typeof value.log==='object')Object.assign(log,value.log);
+  }catch(_){}
+  cache.set(base,{stamp,log});
+  return log;
+}
+function gsRememberPractice59(item,ok){
+  if(!currentUser||item?.stamp59==null||!item.q?.id||!item.subId||gsRetired57().has(item.subId))return;
+  const key=gsVaultKey59(item.subId),stamp=item.stamp59,log=gsLog59(item.subId,stamp);
+  const status=item.original59||(item.isWrong?'wrong':item.isRight?'right':'skipped');
+  log[item.q.id]=[ok?Date.now():-Date.now(),status];
+  try{localStorage.setItem(key,JSON.stringify({stamp,log}));}catch(_){}
+}
+window.addEventListener('storage',e=>{
+  if(currentUser&&(!e.key||e.key.startsWith('gs:vault59:')))gsShelf57().local59?.clear();
+});
+function gsPrior59(r,id,log,map){
+  const state=map[r.id+'_'+id];
+  const local=Number(log[id]?.[0])||0, remote=Number(state?.lastAt)||0;
+  const last=Math.max(Math.abs(local),remote);
+  if(!last)return null;
+  const missed=Math.abs(local)>=remote?local<0:state.box===1&&!state.nextDue;
+  return {r,id,last,missed,locked:Number(state?.nextDue)>Date.now()};
+}
+function gsShuffle59(list){
+  for(let i=list.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*(i+1));
+    [list[i],list[j]]=[list[j],list[i]];
+  }
+  return list;
+}
+// Skip fully practised papers without fetching their contents again. Only skip if
+// the saved IDs account for all members of this filter for this exact attempt.
+function gsCovered59(r,f,log,map){
+  if(r.count.unknown&&f==='all')return null;
+  const ids=new Set([...Object.keys(log),...r.linked59]);
+  if(ids.size<r.count[f])return null;
+  const found=[],answers=r.attempt.answers||{},key=r.attempt.answerKey;
+  const mask=key?null:gsReadMask58(r);
+  for(const id of ids){
+    if(key&&!Object.hasOwn(key,id))continue;
+    const known=log[id]?.[1],picked=answers[id];
+    if(!known&&!key&&!picked&&!r.marked59.has(id))continue;
+    const status=!picked?'skipped':key?(key[id]===picked?'right':'wrong')
+      :mask?(mask.has(id)?'wrong':'right'):known;
+    const starred=r.marked59.has(id);
+    if(f==='all'?(status!=='wrong'&&!starred):f==='starred'?!starred:status!==f)continue;
+    const prior=gsPrior59(r,id,log,map);
+    if(prior)found.push(prior);
+  }
+  return found.length===r.count[f]?found:null;
+}
+async function gsMaterialize59(seq,act){
+  const byTest=new Map(),out=Array(seq.length);
+  for(let i=0;i<seq.length;i++){
+    const v=seq[i];
+    if(v.item){out[i]=v.item;continue;}
+    if(!byTest.has(v.r))byTest.set(v.r,[]);
+    byTest.get(v.r).push(i);
+  }
+  await gsWorkers57([...byTest],async([r,indexes])=>{
+    const bank=await gsPaper58(r,act.valid);
+    if(!bank||!act.valid())return;
+    const byId=new Map(bank.map(v=>[String(v.q.id),v]));
+    for(const i of indexes)out[i]=byId.get(seq[i].id);
+  },act.valid);
+  if(!act.valid())return null;
+  for(let i=0;i<out.length;i++){
+    const v=out[i],r=seq[i].r;
+    if(!v||v.subId!==r.id||String(v.q.id)!==seq[i].id||!gsLive58(r))return null;
+    v.stamp59=r.submittedAt;
+  }
+  return out;
+}
+async function gsRestoreBatch59(act,order){
+  if(!Array.isArray(order)||!order.length||order.length>50)throw Error('Invalid practice selection');
+  const rows=new Map(collectMyVaultAndStats().testRecords.filter(gsMatches58).map(r=>[r.id,r]));
+  const seen=new Set(),seq=[];
+  for(const [base,id,stamp] of order){
+    const r=rows.get(base),uid=base+'_'+id;
+    if(!r||r.submittedAt!==stamp||seen.has(uid))throw Error('Practice paper changed');
+    seen.add(uid);seq.push({r,id});
+  }
+  const out=await gsMaterialize59(seq,act);
+  if(act.valid()&&!out)throw Error('Practice unavailable');
+  return out;
+}
+async function gsBatch59(act,size,f){
+  const data=collectMyVaultAndStats();
+  getFilteredVaultBundle(data);
+  const rows=data.testRecords.filter(r=>gsMatches58(r)&&(r.count[f]>0||f==='all'&&r.count.unknown));
+  const mixed=vaultSubjectFilter==='all',half=size/2;
+  const older=[],newer=[],repeats=[],seen=new Set(),map=cbtLeitnerLoadMap();
+  let lo=0,hi=rows.length-1,failed=false;
+  async function visit(r,fromEnd){
+    const log=gsLog59(r.id,r.submittedAt);
+    const covered=gsCovered59(r,f,log,map);
+    if(covered){repeats.push(...covered);return;}
+    const page=await gsPaper58(r,act.valid);
+    if(!act.valid())return;
+    if(!page){failed=true;return;}
+    const dest=fromEnd?newer:older;
+    for(const item of fromEnd?page.slice().reverse():page){
+      if(!gsIncluded58(item,f,null)||seen.has(item.uidKey))continue;
+      seen.add(item.uidKey);
+      const id=String(item.q.id),prev=gsPrior59(r,id,log,map);
+      if(prev){repeats.push(prev);continue;}
+      dest.push({r,id,item});
+    }
+  }
+  // Rows are ordered by submission time. Walk in from both ends until each
+  // quota is full. The two cursors never schedule the same paper twice.
+  while(lo<=hi&&act.valid()){
+    const work=[];
+    if(mixed&&older.length<half)work.push(visit(rows[lo++],false));
+    if(lo<=hi&&newer.length<(mixed?half:size))work.push(visit(rows[hi--],true));
+    if(!work.length)break;
+    await Promise.all(work);
+    if(failed||!act.valid())break;
+  }
+  if(!act.valid())return null;
+  if(failed){showToast('Test unavailable or changed. Retry or select another test.','warn');return null;}
+  // If the cursors meet inside the same paper, use its opposite ends for
+  // both quotas. Never duplicate a question to fill a short batch.
+  const unseen=mixed?older.concat(newer.reverse()):newer;
+  const picked=mixed&&unseen.length>size?unseen.slice(0,half).concat(unseen.slice(-half)):unseen.slice(0,size);
+  if(picked.length<size&&repeats.length){
+    repeats.sort((a,b)=>Number(a.locked)-Number(b.locked)||Number(b.missed)-Number(a.missed)||a.last-b.last);
+    picked.push(...repeats.slice(0,size-picked.length));
+  }
+  if(!picked.length)return [];
+  if(mixed)gsShuffle59(picked);
+  const out=await gsMaterialize59(picked,act);
+  if(!act.valid())return null;
+  if(!out||new Set(out.map(v=>v.uidKey)).size!==out.length||out.some(v=>!gsIncluded58(v,f,null))){
+    showToast('Test unavailable or changed. Retry or select another test.','warn');return null;
+  }
+  return out;
+}
+function gsViewerItem59(v,f,i){
+  const status=v.isRight?'right':v.isWrong?'wrong':'skipped';
+  return {
+    subId:v.subId,uidKey:v.uidKey,starKey:v.uidKey,examMarked:!!v.examMarked,qNum:i+1,q:v.q,
+    examChosen:v.chosen||null,examStatus:status,isStar:!!v.isStarred,timeSec:v.timeSec||0,
+    sourceLabel:v.sourceBadge+' • <b>'+esc(v.subTitle)+'</b>'+(!v.isSingle&&v.authorName?' • By '+esc(v.authorName):''),
+    leitnerEligible:f!=='right'&&f!=='skipped'&&(v.isWrong||v.isStarred),
+    ...(v.stamp59!=null?{stamp59:v.stamp59,original59:status}:{})
+  };
 }
 
