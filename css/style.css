@@ -3475,3 +3475,88 @@ html,body {overscroll-behavior-y:none}
 @media(prefers-reduced-motion:reduce){#pull-status.loading::before{animation:none}}
 
 #app-screen.active {min-height:100vh;min-height:100dvh}
+
+/* V57. Small screens keep the existing theme and use native controls. */
+.gs57-pages,.gs57-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:center}
+.gs57-pages{margin:12px 0;scroll-margin-top:90px}
+.gs57-pages select{width:auto;flex:1;min-width:90px;max-width:200px;min-height:44px;font:inherit;border-radius:12px;text-align:center;padding:4px;background:var(--card);color:inherit;border:1px solid var(--border)}
+.gs57-vault,.gs57-notice{font-size:13px;line-height:1.6;color:var(--text);background:var(--primary-soft);padding:12px;border-radius:14px;margin-bottom:12px;overflow-wrap:anywhere}
+.gs57-vault summary{cursor:pointer;padding-top:8px;font-weight:700}
+.gs57-actions{justify-content:flex-start}
+.gs57-actions:not(:empty){margin-top:10px}
+.gs57-actions button:first-child{background:var(--primary);color:white}
+.gs57-link:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+.gs57-pages .btn,.gs57-actions .btn{min-height:44px}
+@media (pointer:coarse){
+ #main-view :is(.pyq-icon-btn,.vault-chip-btn,.mark-toggle,.quick-pill,.filter-pill,.btn-sm){min-height:44px;min-width:44px;touch-action:manipulation}
+ .gs57-pages .btn{padding:7px 9px}
+ #main-view .quick-bar{flex-wrap:wrap}
+ #main-view .gs57-pages{gap:4px}
+}
+
+
+/* Review colours have their own contrast pairs, separate from live exam answers. */
+html {
+  --gs-pass57:#066343; --gs-fail57:#b21f3d; --gs-skip57:#904600; --gs-star57:#6633bd;
+  --gs-ink57:#fff; --gs-ring57:#4338ca;
+}
+html[data-theme="dark"] {
+  --gs-pass57:#50e0ad; --gs-fail57:#ff879c; --gs-skip57:#ffca63; --gs-star57:#cfabff;
+  --gs-ink57:#0a1323; --gs-ring57:#b4c6ff;
+}
+html .cbt-qstrip-bar .cbt-qchip {
+  position:relative;flex:0 0 auto;width:auto;min-width:38px;height:38px;
+  padding:0 6px;border-radius:999px;font-variant-numeric:tabular-nums;
+}
+html .cbt-qstrip-bar .cbt-qchip.st-right {--gs-status57:var(--gs-pass57);--gs-sign57:"✓"}
+html .cbt-qstrip-bar .cbt-qchip.st-wrong {--gs-status57:var(--gs-fail57);--gs-sign57:"×"}
+html .cbt-qstrip-bar .cbt-qchip.st-skip {--gs-status57:var(--gs-skip57);--gs-sign57:"–"}
+html .cbt-qstrip-bar .cbt-qchip:is(.st-right,.st-wrong,.st-skip) {
+  background:var(--gs-status57);border-color:var(--gs-status57);color:var(--gs-ink57);box-shadow:none;
+}
+html .cbt-qstrip-bar .cbt-qchip:is(.st-right,.st-wrong,.st-skip)::after {
+  position:absolute;right:-4px;bottom:-3px;content:var(--gs-sign57);pointer-events:none;
+  display:grid;place-items:center;font:bold 12px/1 Arial,sans-serif;
+  width:14px;height:14px;border-radius:50%;color:var(--gs-status57);
+  background:var(--gs-ink57);border:1px solid var(--gs-status57);
+}
+html .cbt-qstrip-bar .cbt-qchip.is-current,html .palette-grid .q-dot.current {
+  outline:2.5px solid var(--gs-ring57);outline-offset:2px;transform:none;
+}
+html .cbt-qstrip-bar .cbt-qchip:focus-visible,html .palette-grid .q-dot:focus-visible {
+  outline:3px dashed var(--gs-ring57);outline-offset:2px;
+}
+html .cbt-qstrip-bar {gap:10px;padding-block:8px;position:relative;scroll-padding-inline:10px}
+html .cbt-qstrip-bar .cbt-qchip:disabled {opacity:.5}
+html .palette-grid .q-dot.st-answered {--gs-live57:var(--gs-pass57)}
+html .palette-grid .q-dot.st-unanswered {--gs-live57:var(--gs-fail57)}
+html .palette-grid .q-dot:is(.st-marked,.st-ans-marked) {--gs-live57:var(--gs-star57)}
+html .palette-grid .q-dot:is(.st-answered,.st-unanswered,.st-marked,.st-ans-marked) {
+  background:var(--gs-live57)!important;border-color:var(--gs-live57)!important;color:var(--gs-ink57)!important;
+}
+html .palette-grid .q-dot.st-ans-marked::after {background:var(--gs-pass57);border:2px solid var(--gs-ink57)}
+html[data-theme="dark"] .palette-grid .q-dot:not([class*="st-"]),
+html[data-theme="dark"] .legend-item .leg-dot[style*="#f8fafc"] {background:#243247!important;border-color:#657690!important}
+html .legend-item .leg-dot[style*="--success"] {background:var(--gs-pass57)!important}
+html .legend-item .leg-dot[style*="--danger"] {background:var(--gs-fail57)!important}
+html .legend-item .leg-dot[style*="--purple"] {background:var(--gs-star57)!important}
+html .option-btn.opt-correct .opt-key {background:var(--gs-pass57);border-color:var(--gs-pass57);color:var(--gs-ink57)}
+html .option-btn.opt-wrong .opt-key {background:var(--gs-fail57);border-color:var(--gs-fail57);color:var(--gs-ink57)}
+html[data-theme="dark"] .option-btn.selected:not(.opt-correct,.opt-wrong) .opt-key {background:#b6bfff;color:#121933;border-color:#b6bfff}
+@media(pointer:coarse){
+  html .cbt-qstrip-bar .cbt-qchip {height:44px;min-width:44px}
+}
+@media(prefers-reduced-motion:reduce){
+  html .cbt-qstrip-bar,html .cbt-qstrip-bar .cbt-qchip,html .palette-grid .q-dot {transition:none;scroll-behavior:auto}
+}
+
+html[data-theme="dark"] .gs57-goal {color:#ffda8a!important}
+html[data-theme="dark"] .btn-warn {color:#241404!important;background:linear-gradient(135deg,#ffc24c,#ffa52b)}
+html[data-theme="dark"] .btn-success {background:linear-gradient(135deg,#087757,#036347);color:white}
+html[data-theme="dark"] .gs57-actions button:first-child {background:#4338ca!important;color:white!important}
+html[data-theme="dark"] .gs57-pages select {color:#f1f5f9;background:#182338}
+html[data-theme="dark"] .gs57-notice,html[data-theme="dark"] .gs57-vault {background:#1a2842;color:#e0eaff}
+html .cbt-qstrip-bar .cbt-qchip {transition:transform .12s ease-out}
+@media(prefers-reduced-motion:reduce){html .cbt-qstrip-bar .cbt-qchip{transition:none}}
+
+

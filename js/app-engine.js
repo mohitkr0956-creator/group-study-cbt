@@ -662,6 +662,7 @@ function cbtGetCurrentRenderedRoute() {
     if (u.source === "vault") {
       return {
         ...baseUv,
+        selectedTests57:[...gsShelf57().requested],
         vaultSourceFilter: typeof vaultSourceFilter !== "undefined" ? vaultSourceFilter : "all",
         vaultCategoryFilter: typeof vaultCategoryFilter !== "undefined" ? vaultCategoryFilter : "all",
         vaultFilter: typeof vaultFilter !== "undefined" ? vaultFilter : "all",
@@ -1187,7 +1188,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
         } else if (t === "history") {
           if (typeof cbtHydratePyqIndexFromSession === "function") cbtHydratePyqIndexFromSession();
           renderHistoryTab();
-          asyncPromise=Promise.all([loadPyqIndex(forceFresh&&!cbtEntering,false),loadPersonalQuizzes(forceFresh&&!cbtEntering,false)])
+          asyncPromise=loadPyqIndex(forceFresh&&!cbtEntering,false)
             .then(()=>{if(active())renderHistoryTab();});
         } else if (t === "stats" && typeof renderStatsTab === "function") {
           if (route.statsScopeFilter && typeof statsScopeFilter !== "undefined") statsScopeFilter = route.statsScopeFilter;
@@ -1401,7 +1402,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
           } else if (route.source === "vault" && typeof openVaultQuickViewer === "function") {
             cbtSetNavActiveTab("stats");
             if (typeof ensureStatsDataLoaded === "function") {
-              await ensureStatsDataLoaded(forceFresh && !cbtEntering, true);
+              await ensureStatsDataLoaded(forceFresh && !cbtEntering, false);
               if(!active())return;
             } else if (typeof renderStatsTab === "function") {
               await renderStatsTab(forceFresh);
@@ -1412,7 +1413,10 @@ function cbtRestoreRouteFast(route, opts = {}) {
             if (route.vaultFilter) vaultFilter = route.vaultFilter;
             if (route.vaultSubjectFilter) vaultSubjectFilter = route.vaultSubjectFilter;
             window.__cbtUvFromRefresh = true;
-            try { await openVaultQuickViewer(restoreMode); } finally { window.__cbtUvFromRefresh = false; }
+            try {
+              await gsLoadVault57(-1,route.selectedTests57||gsVaultList57(collectMyVaultAndStats()).map(r=>r.id));
+              if(active())await openVaultQuickViewer(restoreMode);
+            } finally { window.__cbtUvFromRefresh = false; }
             applyUvStateAfterOpen();
           } else throw Error("Viewer unavailable");
         })();
@@ -1824,7 +1828,7 @@ function cbtLeaveMode(p,destination=null){
     if (!isHistPrac && typeof revQuizStreakCredited !== "undefined" && !revQuizStreakCredited && typeof revQuizAnswers !== "undefined") {
       const solved = Object.keys(revQuizAnswers || {}).length;
       if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
-        recordDailyPracticeProgress(solved);
+        recordDailyPracticeProgress(solved,gsCredits57(revQuizItems,revQuizAnswers));
         revQuizStreakCredited = true;
       }
     }
@@ -2174,13 +2178,14 @@ let cbtLiveReady = false;
 let cbtLivePyqReady = false;
 let cbtCatalog=null;
 function cbtObserveCatalog(query,next,fail,owner,bootstrap){
-  if(!bootstrap)return query.onSnapshot(next,fail);
+  if(!bootstrap)return query.onSnapshot({includeMetadataChanges:true},next,fail);
   const catalog=cbtCatalog={owner};
   catalog.ready=new Promise(resolve=>catalog.resolve=resolve);
   const timer=setTimeout(()=>catalog.resolve(null),6000);
   const off=query.onSnapshot({includeMetadataChanges:true},snap=>{
     if(!cbtValid(owner)||cbtCatalog!==catalog||snap.metadata?.fromCache)return;
-    if(catalog.current&&snap.docChanges&&!snap.docChanges().length)return;
+    if(snap.metadata?.hasPendingWrites)return;
+    if(catalog.current&&snap.docChanges&&!snap.docChanges().length&&cbtGetPyqMetasSig(snap.docs.map(d=>({...d.data(),id:d.id})))===cbtGetPyqMetasSig(catalog.current.docs.map(d=>({...d.data(),id:d.id}))))return;
     clearTimeout(timer);
     catalog.current=snap;
     catalog.resolve(snap);
@@ -2282,6 +2287,13 @@ function cbtApplyRealtimeCoreRefreshNow() {
     return;
   }
 
+  if(activeTab==="stats"&&cbtStatsVisible()&&!statsRenderJob){
+    cbtRealtimePendingCore=false;
+    const y=cbtGetScrollY();
+    renderStatsDashboard();
+    if(y>0)cbtRestoreScroll(y);
+    return;
+  }
   // 2. Group / Admin Test Ranking (Leaderboard) -> Live auto-reload when friends submit or Admin completes/fixes key!
   if (historySubjectId) {
     if (!historyInspectUserId) {
@@ -2357,17 +2369,16 @@ function cbtApplyRealtimePyqRefreshNow() {
 
   if(activeTab==="stats"&&cbtStatsVisible()&&!statsRenderJob){
     const token=cbtViewToken();
-    const pending=cbtLoadPyqBanksLimited(cbtAttemptedBanks());
-    cbtPatchStatsVault();
-    if(statsPyqBanksPending)pending.then(()=>{if(cbtViewValid(token))cbtPatchStatsVault();});
+    const y=cbtGetScrollY();
+    gsShelf57().memo=null;
+    renderStatsDashboard();
+    if(y>0)cbtRestoreScroll(y);
+
     return;
   }
   // A. All Tests Hub (update ONLY PYQ Full Mocks + Subject Folders slots in-place!)
   if (activeTab === "history" && !historyFolder && !historySubjectId && !(typeof pyqViewActive !== "undefined" && pyqViewActive)) {
-    const fullBox = document.getElementById("alltests-pyq-full-slot");
-    const subBox = document.getElementById("alltests-pyq-subjects-slot");
-    if (fullBox && typeof buildPyqFullMocksHubHtml === "function") fullBox.innerHTML = buildPyqFullMocksHubHtml(false);
-    if (subBox && typeof buildPyqSubjectsHubHtml === "function") subBox.innerHTML = buildPyqSubjectsHubHtml(false);
+    gsPaintHub();
     return;
   }
 
@@ -2465,12 +2476,16 @@ function startRealtimeCoreSync(bootstrap=false) {
   );
 
   // 2. SUBJECTS (Group & Admin Direct Tests: Created / Live / Completed / Deleted / Answer Key Fixed)
+  const setFeed57=gsSetFeed57(listenerOwner);
+  let subjectsSeen57=false;
   const unsubSub = observe(fs.collection("subjects").orderBy("createdAt", "asc"),
     (snap,initial=false) => {
       if (!cbtValid(listenerOwner)) return;
       const prevSig = initial ? null : getCoreSig();
+      if(snap.metadata?.fromCache && db.subjects.length)return;
       const prevMap = cbtLiveReady ? new Map(db.subjects.map((s) => [s.id, s])) : null;
-      db.subjects = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      db.subjects = gsPublished57(snap.docs.map((d) => ({ ...d.data(), id: d.id })),snap,"group");
+      subjectsSeen57=true;setFeed57.refresh();
 
       if (cbtLiveReady) {
         const newlyLive = db.subjects.find((s) => {
@@ -2488,6 +2503,12 @@ function startRealtimeCoreSync(bootstrap=false) {
         });
         if (keyFixed && typeof statsLoadedForUid !== "undefined") {
           statsLoadedForUid = null;
+          for(const s of db.subjects){
+            if(prevMap.get(s.id)?.updatedAt===s.updatedAt||s.id===examSubjectId)continue;
+            const k=s.id+'_'+currentUser.id;
+            if(db.attempts[k]?.submittedAt)delete db.attempts[k];
+            for(const u of db.users)delete db.sets[s.id+'_'+u.id];
+          }
         }
       }
 
@@ -2503,7 +2524,7 @@ function startRealtimeCoreSync(bootstrap=false) {
   );
 
   // 3. SET STATUS (Every Friend's Draft Question Count & Final Ready Lock!)
-  const unsubSetSt = observe(fs.collection("setStatus"),
+  const unsubSetSt = observe(setFeed57,
     (snap,initial=false) => {
       if (!cbtValid(listenerOwner)) return;
       const prevSig = initial ? null : getCoreSig();
@@ -2520,6 +2541,7 @@ function startRealtimeCoreSync(bootstrap=false) {
   );
 
   // 4. ATTEMPT STATUS (Every Friend's Exam Submission -> Live Counts + Live Ranking!)
+  if(subjectsSeen57)setFeed57.refresh();
   const unsubAttSt = observe(fs.collection("attemptStatus"),
     (snap,initial=false) => {
       if (!cbtValid(listenerOwner)) return;
@@ -2540,7 +2562,8 @@ function startRealtimeCoreSync(bootstrap=false) {
     (snap) => {
       if (!cbtValid(listenerOwner)) return;
       if (!currentUser || typeof pyqIndexCache === "undefined") return;
-      const nextMetas = snap.docs.map((d) => ({ ...d.data(), id: d.id }));
+      if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites)return;
+      const nextMetas = gsPublished57(snap.docs.map((d) => ({ ...d.data(), id: d.id })),snap,"pyq");
       const prevMetas = Array.isArray(pyqIndexCache.metas) ? pyqIndexCache.metas : [];
       const prevSig = cbtGetPyqMetasSig(prevMetas);
       const nextSig = cbtGetPyqMetasSig(nextMetas);
@@ -2566,11 +2589,13 @@ function startRealtimeCoreSync(bootstrap=false) {
 
       }
 
+      const wasPending=gsCatalogPending();
+      gsRecordCatalog(nextMetas,snap);
       pyqIndexCache.metas = nextMetas;
       if (pyqIndexCache.uid === currentUser.id && typeof cbtSavePyqIndexSessionCache === "function") {
         cbtSavePyqIndexSessionCache();
       }
-      if (prevSig !== nextSig && !cbtEntering) {
+      if ((wasPending||prevSig !== nextSig) && !cbtEntering) {
         scheduleRealtimePyqRefresh();
       }
       cbtLivePyqReady = true;
@@ -3515,6 +3540,7 @@ function cbtCloudSyncGet() {
       if (Object.keys(patch).length) {
         cbtCloudSync.pendingPatch = patch;
         cbtCloudSync.mergeMaps = !!saved.merge;
+        cbtCloudSync.delta57=saved.delta57;
         Object.assign(cbtCloudSync.data, cbtSafePatch(patch));
         cbtCloudSync.dirty = true;
       }
@@ -3539,6 +3565,10 @@ function cbtCloudSyncTrimData(d) {
     dKeys.slice(0, dKeys.length - 45).forEach((k) => delete d.daily[k]);
   }
 
+  for(const [base,credits] of Object.entries(d.blitz.byTest57||{})){
+    for(const day of Object.keys(credits))if(!Object.hasOwn(d.daily,day))delete credits[day];
+    if(!Object.keys(credits).length)delete d.blitz.byTest57[base];
+  }
   // Trim Blitz question history to max 160 entries (keep weak + most recently played)
   const hEntries = Object.entries(d.blitz.history);
   if (hEntries.length > 160) {
@@ -3687,7 +3717,7 @@ const cbtSyncFields = ["leitner", "stars", "daily", "blitz", "theme", "paidAiMod
 function cbtSafePatch(p) {
   const out = {};
   for (const key of cbtSyncFields) {
-    if (p?.[key] !== undefined) out[key] = JSON.parse(JSON.stringify(p[key]));
+    if (key!=="personalAiKey" && p?.[key] !== undefined) out[key] = JSON.parse(JSON.stringify(p[key]));
   }
   return out;
 }
@@ -3695,7 +3725,13 @@ function cbtRememberPending(state) {
   try {
     const key = "cbt_pending_v16:" + state.uid;
     if (!state.dirty) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, JSON.stringify({ patch: state.pendingPatch, merge: state.mergeMaps }));
+    else {
+      const delta57={...state.delta57};
+      if(state.loaded&&state.base57)for(const name of gsMapNames57){
+        if(state.pendingPatch?.[name])delta57[name]=gsMapChanges57(state.base57[name],state.pendingPatch[name]);
+      }
+      sessionStorage.setItem(key, JSON.stringify({patch:state.pendingPatch,merge:state.mergeMaps,delta57}));
+    }
   } catch (_) {
     showToast("Local backup unavailable. Keep this tab open until sync finishes.", "warn");
   }
@@ -3722,15 +3758,24 @@ async function cbtCloudSyncLoad(force = false) {
         : await syncRef.get({ source: "server" }).catch(() => syncRef.get());
       if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
       const raw = snap.exists ? cbtSafePatch(snap.data()) : {};
+      for(const name of gsMapNames57)raw[name]=await gsUnpackMap57(raw[name]);
+      if(!cbtSyncActive(state,owner))return cbtCloudSyncDefaultData();
+      state.base57=structuredClone({stars:raw.stars,leitner:raw.leitner});
       const base = Object.assign(cbtCloudSyncDefaultData(), raw);
+      if(snap.exists&&typeof snap.data().personalAiKey==="string")base.personalAiKey=snap.data().personalAiKey;
       base._hasCloudTheme = !!raw.theme;
       const { migrated, legacyKeysToClean } = cbtCloudSyncMergeLegacyLocal(owner.uid, base);
       delete base._hasCloudTheme;
       const patch = state.pendingPatch || {};
       for (const k of Object.keys(patch)) {
+        if(gsMapNames57.includes(k)&&state.delta57?.[k]){
+          base[k]=gsApplyChanges57(base[k],state.delta57[k]);
+          continue;
+        }
         base[k] = state.mergeMaps && ["leitner","stars","daily"].includes(k)
           ? { ...base[k], ...patch[k] } : patch[k];
       }
+      state.delta57=null;
       state.data = cbtCloudSyncTrimData(base);
       state.loaded = true;
       state.mergeMaps = false;
@@ -3744,6 +3789,7 @@ async function cbtCloudSyncLoad(force = false) {
         await cbtCloudSyncFlushNow();
       }
       if (!cbtSyncActive(state, owner)) return cbtCloudSyncDefaultData();
+      gsCleanProgress57();
       cbtCloudSyncApplyAfterLoad();
       return state.data;
     } catch (_) {
@@ -3778,8 +3824,7 @@ async function cbtCloudSyncFlushNow() {
       const version = state.version;
       const payload = { ...cbtSafePatch(state.pendingPatch), updatedAt: Date.now() };
       try {
-        await fs.collection("personal").doc(owner.uid).collection("sync").doc("state")
-          .set(payload, { mergeFields: Object.keys(payload) });
+        await gsWriteProgress57(state,owner,payload,version);
       } catch (_) {
         if (cbtSyncActive(state, owner)) showToast("Sync pending. Changes retained for retry.", "warn");
         return false;
@@ -3913,7 +3958,7 @@ if(document.currentScript) window.addEventListener("DOMContentLoaded",()=>{
     if(!probeJob){
       // HEAD bypasses the GET-only shell worker. Never query Firestore on a timer.
       probeJob=fetch("./manifest.json",{method:"HEAD",cache:"no-store",credentials:"omit",
-        signal:AbortSignal.timeout(4800)}).then(()=>true,()=>false).finally(()=>{probeJob=null});
+        signal:AbortSignal.timeout(4800)}).then(r=>r.ok,()=>false).finally(()=>{probeJob=null});
     }
     return probeJob;
   }
@@ -3952,7 +3997,7 @@ if(document.currentScript) window.addEventListener("DOMContentLoaded",()=>{
       }
       if(!same(d))return;
       const jobs=[];
-      if(!pyqViewActive)jobs.push(loadCoreData());
+      if(!pyqViewActive && (!cbtLiveReady||cbtLiveUid!==currentUser.id))jobs.push(loadCoreData());
       if(d.tab==="history"||pyqViewActive)jobs.push(loadPyqIndex(true,true));
       await cbtReadWithLimit(Promise.all(jobs),12000);
       if(!same(d))return;
@@ -3992,3 +4037,115 @@ if(document.currentScript) window.addEventListener("DOMContentLoaded",()=>{
     if(d?.ready&&!busy&&same(d))refresh(d);
   },{passive:true});
 });
+
+
+// Frozen paperAuthors already contains each locked author's exact question IDs.
+// Only open and legacy papers need a live setStatus query.
+function gsSetFeed57(owner){
+ const col=fs.collection("setStatus");
+ let refresh=()=>{};
+ return {refresh:()=>refresh(),onSnapshot(...args){
+   const [next,error]=typeof args[0]==="function"?args:args.slice(1);
+   let active=true,stop=()=>{},key=null,locked=[],last=null,all=false;
+   const alive=()=>active&&cbtValid(owner);
+   function emit(){
+     if(!alive()||!last)return;
+     const docs=all?last.docs:[...last.docs,...locked];
+     next({docs,metadata:last.metadata,forEach:cb=>docs.forEach(cb)});
+   }
+   function subscribe(q,wide,signature){
+     stop();stop=()=>{};all=wide;last=null;key=signature;
+     if(!q){last={docs:[],metadata:{fromCache:false,hasPendingWrites:false}};emit();return;}
+     const off=q.onSnapshot({includeMetadataChanges:true},snap=>{
+       if(!alive()||key!==signature||snap.metadata?.fromCache&&navigator.onLine!==false)return;
+       last=snap;emit();
+     },err=>{
+       if(!alive()||key!==signature)return;
+       if(!wide)subscribe(col,true,"all");
+       else error(err);
+     });
+     if(key===signature)stop=off;else off();
+   }
+   refresh=()=>{
+     if(!alive())return;
+     locked=[];const ids=[];
+     for(const s of db.subjects){
+       if(s.status==="completed"&&Array.isArray(s.paperAuthors)&&s.paperAuthors.length&&
+          s.paperAuthors.every(a=>a?.id&&Array.isArray(a.questions)&&a.questions.length)){
+         for(const a of s.paperAuthors)locked.push({id:s.id+"_"+a.id,data:()=>({subjectId:s.id,authorId:a.id,status:"submitted",count:a.questions.length})});
+       }else ids.push(s.id);
+     }
+     const wide=ids.length>10||typeof col.where!=="function";
+     const signature=wide?"all":JSON.stringify(ids.sort());
+     if(key===signature){emit();return;}
+     subscribe(wide?col:ids.length?col.where("subjectId","in",ids):null,wide,signature);
+   };
+   return ()=>{active=false;stop();};
+ }};
+}
+
+
+
+// Large private maps stay in the same owner-only document. Existing plain maps
+// are valid. Incompatible/corrupt encodings must never turn into empty maps.
+const gsMapNames57=["stars","leitner"];
+async function gsPackMap57(map){
+  const raw=new TextEncoder().encode(JSON.stringify(map));
+  if(raw.length<256*1024 && Object.keys(map).length<4000)return map;
+  if(typeof CompressionStream!=="function"||typeof DecompressionStream!=="function")throw Error("Sync requires a current browser");
+  const bytes=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  let str="";
+  for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return {gsPacked57:btoa(str),gsCount57:Object.keys(map).length};
+}
+async function gsUnpackMap57(value){
+  if(value==null)return {};
+  if(typeof value!=="object"||Array.isArray(value))throw Error("Unexpected progress format");
+  if(!Object.hasOwn(value,"gsPacked57"))return value;
+  const {gsPacked57,gsCount57,...edits}=value;
+  const bytes=Uint8Array.from(atob(gsPacked57),ch=>ch.charCodeAt(0));
+  const map=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
+  if(!map||typeof map!=="object"||Array.isArray(map)||Object.keys(map).length!==gsCount57)throw Error("Invalid progress");
+  return {...map,...edits};
+}
+function gsMapChanges57(before,after){
+  const updates=[],removed=[];
+  for(const k of Object.keys(before))if(!Object.hasOwn(after,k))removed.push(k);
+  for(const [k,v] of Object.entries(after))if(JSON.stringify(before[k])!==JSON.stringify(v))updates.push([k,v]);
+  return {updates,removed};
+}
+function gsApplyChanges57(remote,patch){
+  const next={...remote,...Object.fromEntries(patch.updates)};
+  for(const key of patch.removed)delete next[key];
+  return next;
+}
+async function gsWriteProgress57(state,owner,payload,version){
+  const ref=fs.collection("personal").doc(owner.uid).collection("sync").doc("state");
+  const names=gsMapNames57.filter(k=>payload[k]!==undefined);
+  const options={mergeFields:Object.keys(payload)};
+  if(!names.length||typeof fs.runTransaction!=="function")return ref.set(payload,options);
+  const changes=Object.fromEntries(names.map(k=>[k,gsMapChanges57(state.base57?.[k]||{},payload[k])]));
+  const merged=await fs.runTransaction(async tx=>{
+    const snap=await tx.get(ref),raw=snap.exists?snap.data():{};
+    const patch={...payload},maps={};
+    for(const name of names){
+      const remote=await gsUnpackMap57(raw[name]);
+      maps[name]=gsApplyChanges57(remote,changes[name]);
+      patch[name]=await gsPackMap57(maps[name]);
+    }
+    if(!cbtSyncActive(state,owner))throw Error("Account changed");
+    if(new TextEncoder().encode(JSON.stringify({...raw,...patch})).length>980000)throw Error("Progress too large");
+    tx.set(ref,patch,options);
+    return maps;
+  });
+  if(!cbtSyncActive(state,owner))return;
+  state.base57??={};
+  for(const k of names){
+    // If there were more edits during a commit, rebase them on the confirmed state.
+    const extra=gsMapChanges57(payload[k],state.pendingPatch?.[k]||payload[k]);
+    state.base57[k]=structuredClone(merged[k]);
+    state.data[k]=gsApplyChanges57(merged[k],extra);
+    if(version!==state.version)state.pendingPatch[k]=structuredClone(state.data[k]);
+  }
+}
+

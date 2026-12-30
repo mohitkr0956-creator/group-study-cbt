@@ -763,9 +763,6 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
             const stProPack = typeof cbtBuildUnlimitedProPrompts === "function"
               ? cbtBuildUnlimitedProPrompts(pyqStudio.expLang || "Hindi", stMode, [{ id: pyqStudio.id, title: pyqStudio.title || "Current Chapter", questions: pyqStudio.questions }])
               : null;
-            const stChunkBtns = stProPack && stProPack.parts.length > 1
-              ? stProPack.parts.map((p, pIdx) => `<button type="button" id="ps-st-chunk-btn-${pIdx}" class="btn btn-sm btn-outline" onclick="copyStudioProChunk(${pIdx})">📋 ${esc(p.label)}</button>`).join("")
-              : `<button type="button" class="btn btn-sm btn-primary btn-full" onclick="copyStudioProChunk(0)">📋 Copy Full Prompt (${pyqStudio.questions.length} Qs)</button>`;
             return `<div class="card anim-in" style="background:linear-gradient(135deg,#eef2ff,#f5f3ff);border-color:#c7d2fe;padding:13px;">
              <div class="ai-header-bar" style="margin-bottom:8px;">
                <strong style="font-size:13.5px;color:#312e81;">🛡️ 2-Stage Deep AI Audit & Short Lines</strong>
@@ -776,7 +773,7 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
              </div>
              <div class="form-group" style="margin-bottom:8px;">
                <select id="ps-exp-mode" style="padding:7px 10px;font-size:12.5px;" onchange="syncPyqStudioFormFields(); renderPyqUploadStudio();">
-                 <option value="audit_and_exp" ${stMode === "audit_and_exp" ? "selected" : ""}>🛡️ Deep Audit + Missing Short Lines (Recommended)</option>
+                 <option value="audit_and_exp" ${stMode === "audit_and_exp" ? "selected" : ""}>🛡️ Deep Audit + 2–3 Short Lines</option>
                  <option value="audit_only" ${stMode === "audit_only" ? "selected" : ""}>🔍 Only Mistake Check (Fast)</option>
                  <option value="exp_only" ${stMode === "exp_only" ? "selected" : ""}>✨ Only Short Line / Trick Writer (Ans Untouched)</option>
                </select>
@@ -800,26 +797,17 @@ Multi-chapter: [{"title":"Chapter 1","questions":[...]}, {"title":"Chapter 2","q
              </div>
              <div style="margin-top:8px;">
                <button type="button" class="btn btn-sm btn-outline btn-full" onclick="document.getElementById('ps-studio-pro-audit').classList.toggle('hidden')">
-                 ⚡ Gemini App (Pro) Unlimited Prompt (.txt + Safe Parts • ${pyqStudio.questions.length} Qs)
+                 ⚡ Gemini App (Pro) Audit (.txt + Safe Parts • ${pyqStudio.questions.length} Qs)
                </button>
              </div>
              <div id="ps-studio-pro-audit" class="ai-key-box hidden" style="margin-top:8px;margin-bottom:0;background:#fff;">
-               <div style="font-size:12.5px;font-weight:800;margin-bottom:4px;color:var(--navy);">⚡ Unlimited-Size Pro App Audit (Zero Text Cutoff!)</div>
-               <p class="muted" style="font-size:11.5px;margin-bottom:7px;">
-                 100+ Qs ke liye <b>.txt File Download</b> karke Gemini App me attach karo, ya neeche ke <b>Safe Parts</b> ek-ek karke copy karo (paste karne par sab auto-merge hoga).
-               </p>
-               <button type="button" class="btn btn-sm btn-success btn-full" style="margin-bottom:7px;" onclick="downloadStudioProAuditTxt()">
-                 📁 Download Full Prompt .txt (All ${pyqStudio.questions.length} Qs • ${stProPack ? Math.round(stProPack.totalChars / 1000) : 0}K chars)
-               </button>
-               <div class="btn-row" style="margin:0 0 8px;">${stChunkBtns}</div>
+               ${cbtProPanel(stProPack,true)}
                <textarea id="ps-studio-pro-audit-in" style="min-height:80px;font-size:12px;line-height:1.4;" placeholder="Gemini App se aaya hua JSON reply yahan paste karo (Part 1, Part 2 sab ek-ek karke merge kar sakte ho)..."></textarea>
                <div class="btn-row" style="margin-top:6px;">
                  <button type="button" class="btn btn-sm btn-primary" style="flex:1;" onclick="importStudioProAuditResult(true)">
                    ✓ Merge / Load Audit JSON
                  </button>
-                 <button type="button" class="btn btn-sm btn-outline" onclick="importStudioProAuditResult(false)">
-                   Replace
-                 </button>
+
                </div>
              </div>
            </div>`;

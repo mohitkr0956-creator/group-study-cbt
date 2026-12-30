@@ -843,11 +843,12 @@ function cbtCollectLocalBlitzPool() {
   const pool = [];
   const pushQ = (q, tag, qKey, chapKey, isExamWrong, starKey, examMarked) => {
     if (!q || !q.text || !q.options || !["A", "B", "C", "D"].includes(q.correct)) return;
-    const sig = String(q.text).trim().toLowerCase().slice(0, 90);
+    const sig = JSON.stringify([String(q.text).trim(),q.options,q.img||"",q.optionImages||null]);
     if (!sig || seen.has(sig)) return;
     seen.add(sig);
     pool.push({
       id: q.id || uid("bz"),
+      ...(q.img?{img:q.img}:{}),...(q.optionImages?{optionImages:q.optionImages}:{}),
       qKey: qKey || `bz_${sig.slice(0, 32)}`,
       starKey: starKey || qKey || "",
       examMarked: Boolean(examMarked),
@@ -864,7 +865,7 @@ function cbtCollectLocalBlitzPool() {
   // 1. STRICTLY ATTEMPTED PYQ Chapters & Full Mocks ONLY (never unattempted or Read-only chapters!)
   if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts && typeof pyqBankCache !== "undefined" && pyqBankCache) {
     const metaById = new Map((pyqIndexCache.metas || []).map((m) => [m.id, m]));
-    Object.values(pyqIndexCache.attempts).forEach((attDoc) => {
+    gsActiveAttempts().forEach((attDoc) => {
       if (!attDoc || !attDoc.pyqId) return;
       const wasAttempted = Boolean((attDoc.attemptCount || 0) > 0 || (attDoc.lastAttempt && attDoc.lastAttempt.submittedAt));
       if (!wasAttempted) return;
@@ -1042,13 +1043,13 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     const chapCounts = (blitzState && blitzState.chapCounts) || {};
 
     if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts) {
-      attemptedPyqIds = Object.values(pyqIndexCache.attempts)
+      attemptedPyqIds = gsActiveAttempts()
         .filter((a) => a && a.pyqId && ((a.attemptCount || 0) > 0 || (a.lastAttempt && a.lastAttempt.submittedAt)))
         .map((a) => a.pyqId);
     }
 
     if (typeof db !== "undefined" && Array.isArray(db.subjects) && typeof hasSubmittedStatus === "function") {
-      attemptedGroupSubs = db.subjects.filter((s) => s && s.status !== "draft" && hasSubmittedStatus(s.id, currentUser.id));
+      attemptedGroupSubs = db.subjects.filter((s) => s && !s.archived && s.status !== "draft" && hasSubmittedStatus(s.id, currentUser.id));
     }
 
     if (!attemptedPyqIds.length && !attemptedGroupSubs.length) {
@@ -1099,8 +1100,8 @@ async function cbtStartDailyBlitz(triggerBtn = null) {
     if (missingPyqs.length || missingGroupFetches.length) {
       setBtnBusy(true);
       await Promise.all([
-        cbtLoadPyqBanksLimited(missingPyqs),
-        ...missingGroupFetches.map((fn) => fn())
+        cbtLoadPyqBanksLimited(missingPyqs,false,()=>cbtViewValid(token)),
+        gsWorkers57(missingGroupFetches,fn=>gsRead57(fn,()=>cbtViewValid(token)),()=>cbtViewValid(token))
       ]);
     }
   } finally {
@@ -1332,12 +1333,12 @@ function cbtFinishDailyBlitz(isAuto = false) {
     });
 
     cbtCloudSyncSave({
-      blitz: { sessionNo: nextSessionNo, history: nextHist, chapCounts: nextChaps }
+      blitz: { ...prevB, sessionNo: nextSessionNo, history: nextHist, chapCounts: nextChaps }
     }, true);
   }
 
   if (typeof recordDailyPracticeProgress === "function" && attempted > 0) {
-    recordDailyPracticeProgress(attempted);
+    recordDailyPracticeProgress(attempted,gsCredits57(cbtBlitzRun.questions,cbtBlitzRun.answers));
   }
 
   setExamChrome(false);
@@ -1416,8 +1417,9 @@ function cbtRenderBlitzScreen() {
               </div>
             </div>
             <div class="q-text" data-cbt-fmt="1" style="font-size:14.5px;margin-bottom:8px;">${cbtFormatQuestionHtml(q.text)}</div>
+            ${gsFigure(q.img)}${q.optionImages?gsReadOptions(q,true):""}
             <div class="vault-ans-box">
-              <div><b>✓ Correct Answer (${q.correct}):</b> ${gsMathText(q.options[q.correct])}</div>
+              <div><b>✓ Correct Answer (${q.correct})</b> ${q.optionImages?.[q.correct]?"":gsMathText(q.options[q.correct])}</div>
               ${q.explanation ? `<div class="cbt-vault-exp-wrap">${cbtFormatExpHtml(q.explanation)}</div>` : ""}
             </div>
           </div>`;
@@ -1661,7 +1663,7 @@ function cbtTbScrollChipIntoView(barEl, smooth = false) {
     if (!activeChip) return;
     const targetLeft = Math.max(0, activeChip.offsetLeft - barEl.clientWidth / 2 + activeChip.clientWidth / 2);
     if (Math.abs(barEl.scrollLeft - targetLeft) < 6) return;
-    if (smooth && typeof barEl.scrollTo === "function") {
+    if (smooth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches && typeof barEl.scrollTo === "function") {
       try {
         barEl.scrollTo({ left: targetLeft, behavior: "smooth" });
         return;
@@ -2475,7 +2477,7 @@ function cbtUvFlushCloudIfNeeded() {
   if (cbtUvState.source === "vault" && cbtUvState.mode === "practice" && !cbtUvState.streakCredited) {
     const solved = Object.keys(cbtUvState.localPicks || {}).length;
     if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
-      recordDailyPracticeProgress(solved);
+      recordDailyPracticeProgress(solved,gsCredits57(cbtUvState.items,cbtUvState.localPicks));
       cbtUvState.streakCredited = true;
     }
   }
@@ -2660,8 +2662,7 @@ function cbtUvPickOption(uidKey, opt) {
   if (!cbtUvState.preserveOrigChips) {
     const curChip = document.querySelector("#cbt-uv-strip .cbt-qchip.is-current");
     if (curChip) {
-      curChip.classList.remove("st-right", "st-wrong");
-      curChip.classList.add(opt === q.correct ? "st-right" : "st-wrong");
+      gsRefreshChip57(curChip,cbtUvState,cbtUvState.items[cbtUvState.idx]);
     }
   }
 
@@ -2733,6 +2734,13 @@ function cbtUvRetryPracticeWrong() {
 function cbtUvOpenSolutionsFromSummary() {
   if (!cbtUvActive || !cbtUvState) return;
   if (typeof haptic === "function") haptic(10);
+  if(!cbtUvState.preserveOrigChips){
+    // Display this practice run only. Never write its selections back to the source exam.
+    cbtUvState.items=cbtUvState.items.map(item=>{
+      const pick=cbtUvState.localPicks[item.uidKey]||null;
+      return {...item,marksBadgeText:"",examChosen:pick,examStatus:!pick?"skipped":pick===item.q.correct?"right":"wrong"};
+    });
+  }
   cbtUvState.mode = "solution";
   cbtUvState.finished = false;
   cbtUvState.idx = 0;
@@ -2921,12 +2929,15 @@ function cbtUvRenderScreen() {
   const cardHtml = cbtUvBuildCardHtml(st.idx, false);
 
   const shellSig = `${st.source}|${st.mode}|${st.title}|${total}`;
+  const chipStart=Math.floor(st.idx/50)*50;
+  const chipNav=total>50?`<button type="button" class="cbt-qchip" aria-label="Previous 50" ${chipStart===0?'disabled':''} onclick="cbtUvJumpTo(${Math.max(0,chipStart-50)})">‹</button>`:'';
+  const chipTail=total>50?`<button type="button" class="cbt-qchip" aria-label="Next 50" ${chipStart+50>=total?'disabled':''} onclick="cbtUvJumpTo(${Math.min(total-1,chipStart+50)})">›</button>`:'';
   const existingStage = document.getElementById("cbt-uv-stage");
   const existingStrip = document.getElementById("cbt-uv-strip");
   const existingFooter = document.getElementById("cbt-uv-footer");
 
   // Fast incremental update when header + round strip + fixed footer are already mounted!
-  if (existingStage && existingStrip && existingFooter && existingStage.dataset.shellSig === shellSig) {
+  if (existingStage && existingStrip && existingFooter && existingStage.dataset.shellSig === shellSig && existingStrip.dataset.range===String(chipStart)) {
     existingStage.innerHTML = cardHtml;
     existingFooter.innerHTML = footerHtml;
     const countEl = document.getElementById("cbt-uv-top-count");
@@ -2934,33 +2945,25 @@ function cbtUvRenderScreen() {
     const subEl = document.getElementById("cbt-uv-sub-meta");
     if (subEl) subEl.textContent = modeSubText;
     const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
-    if (prevCur) prevCur.classList.remove("is-current");
-    const nextCur = existingStrip.children[st.idx];
+    if (prevCur){prevCur.classList.remove("is-current");prevCur.removeAttribute("aria-current");}
+    const nextCur = existingStrip.children[st.idx-chipStart+(chipNav?1:0)];
     if (nextCur) {
       nextCur.classList.add("is-current");
-      if (!st.preserveOrigChips) {
-        const lp = st.localPicks[item.uidKey];
-        nextCur.classList.remove("st-right", "st-wrong");
-        if (lp) nextCur.classList.add(lp === item.q.correct ? "st-right" : "st-wrong");
-      }
+      nextCur.setAttribute("aria-current","step");
+      gsRefreshChip57(nextCur,st,item);
     }
     cbtTbScrollChipIntoView(existingStrip, true);
     return;
   }
 
   // Initial mount: Sticky Dark Header + Round Strip + Clipped Card Stage + Fixed Bottom Footer
-  const stripHtml = list
-    .map((it, i) => {
-      let cls = "";
-      if (st.preserveOrigChips) {
-        cls = it.examStatus === "right" ? "st-right" : it.examStatus === "wrong" ? "st-wrong" : "";
-      } else {
-        const lp = st.localPicks[it.uidKey];
-        if (lp) cls = lp === it.q.correct ? "st-right" : "st-wrong";
-      }
+  const stripHtml = list.slice(chipStart,chipStart+50)
+    .map((it, local) => {
+      const i=local+chipStart;
+      const [cls,label]=gsChip57(st,it);
       const curCls = i === st.idx ? "is-current" : "";
       const chipNum = st.preserveOrigChips ? it.qNum : i + 1;
-      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" onclick="cbtUvJumpTo(${i})">${chipNum}</button>`;
+      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" ${curCls?'aria-current="step"':''} aria-label="Q${esc(String(chipNum))} · ${label}" onclick="cbtUvJumpTo(${i})">${esc(String(chipNum))}</button>`;
     })
     .join("");
 
@@ -2983,7 +2986,7 @@ function cbtUvRenderScreen() {
     </div>
 
     <div class="cbt-uv-strip-wrap">
-      <div id="cbt-uv-strip" class="cbt-qstrip-bar">${stripHtml}</div>
+      <div id="cbt-uv-strip" data-range="${chipStart}" class="cbt-qstrip-bar">${chipNav}${stripHtml}${chipTail}</div>
     </div>
 
     <div class="exam-body">
@@ -3320,3 +3323,20 @@ if (document.readyState === "loading") {
   cbtExBindHooks();
 }
 window.addEventListener("load", cbtExBindHooks);
+
+function gsChip57(st,item){
+  const pick=st.localPicks[item.uidKey];
+  const status=st.preserveOrigChips||st.mode==='solution'?item.examStatus:
+    pick?(pick===item.q.correct?'right':'wrong'):st.mode==='solution'?'skipped':'pending';
+  if(status==='right')return ['st-right','Correct'];
+  if(status==='wrong')return ['st-wrong','Incorrect'];
+  if(status==='skipped'||status==='skip')return ['st-skip','Skipped'];
+  return ['','Unanswered'];
+}
+function gsRefreshChip57(btn,st,item){
+  const [cls,label]=gsChip57(st,item);
+  btn.classList.remove('st-right','st-wrong','st-skip');
+  if(cls)btn.classList.add(cls);
+  btn.setAttribute('aria-label','Q'+btn.textContent+' · '+label);
+}
+

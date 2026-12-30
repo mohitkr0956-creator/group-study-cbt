@@ -12,7 +12,7 @@ function initFirebase() {
   appFirebase = firebase.initializeApp(firebaseConfig);
   auth = firebase.auth();
   fs = firebase.firestore();
-  fs.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+  fs.enablePersistence({ synchronizeTabs: true }).catch(() => {window.gsNoDisk57=true;showToast("Offline cache unavailable. Keep this tab open until submission is confirmed.","warn");});
   return true;
 }
 
@@ -558,7 +558,7 @@ async function loadCoreData(startup=false) {
 
     if (!cbtValid(owner)) return;
     db.users = memSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
-    db.subjects = subSnap.docs.map((d) => ({ ...d.data(), id: d.id }));
+    db.subjects = gsPublished57(subSnap.docs.map((d) => ({ ...d.data(), id: d.id })),subSnap,"group");
 
     db.setStatuses = {};
     stSnap.forEach((d) => { db.setStatuses[d.id] = d.data(); });
@@ -721,6 +721,10 @@ async function cbtPrivateCommit(ref, data, field, owner) {
     const snap = await tx.get(ref);
     if (!cbtValid(owner)) throw Error("Session changed");
     const remote = snap.exists ? snap.data() : null;
+    if(field==="lastAttempt" && data.pyqId){
+      const marker=await tx.get(fs.collection("pyqMeta").doc(data.pyqId));
+      if(!cbtValid(owner)||!marker.exists || marker.data().retired57)throw Error("This test is no longer published.");
+    }
     if (remote?.[field]?.startedAt === started) return { data:remote, fresh:false };
     if ((field === "attempt" && !remote) || (remote?.attemptCount || 0) !== data.attemptCount-1 ||
         remote?.[field]?.startedAt > started || remote?.history?.some(h => h.startedAt === started))
@@ -797,13 +801,13 @@ async function cbtFetchHistoryRows(subId) {
   await Promise.all([
     ...submittedAuthors.map(async (aid) => {
       const k = `${subId}_${aid}`;
-      const d = await fs.collection("sets").doc(k).get();
+      const d = await gsRead57(()=>fs.collection("sets").doc(k).get(),()=>cbtValid(owner));
       if (!cbtValid(owner)) return;
       if (d.exists) db.sets[k] = d.data();
     }),
     ...submittedUsers.filter(id => id !== owner.uid).map(async (uidVal) => {
       const k = `${subId}_${uidVal}`;
-      const d = await fs.collection("attempts").doc(k).get();
+      const d = await gsRead57(()=>fs.collection("attempts").doc(k).get(),()=>cbtValid(owner));
       if (!cbtValid(owner)) return;
       if (d.exists) db.attempts[k] = d.data();
     })
@@ -992,6 +996,7 @@ function cbtEndSession() {
   cbtLeaving = true;
   ++cbtEpoch;
   currentUser = null;
+  aiCachedKeyRaw=null;
   clearTimeout(attemptSaveTimer);
   clearTimeout(cbtCoreCacheTimer);
   stopRealtimeCoreSync();
@@ -1002,7 +1007,7 @@ function cbtEndSession() {
   pyqBulkQueue = [];
   cbtCoreLoadPromise = pqLoadPromise = pyqIndexLoadPromise = null;
   pyqBankLoadPromises = {};
-  statsBankStates.clear();statsJobs.clear();
+  statsBankStates.clear();statsJobs.clear();gsShelf=null;statsLoadedForUid=null;cbtBankRevisions.clear();
   resetPersonalQuizzesCache();
   resetPyqCache();
   db.users = []; db.subjects = [];
@@ -1445,7 +1450,7 @@ async function enterAppScreen(fromCache = false,login=false) {
     const {route,home}=landing;
     if(!fromCache && route?.type==="tab" && ["stats","history"].includes(route.tab)){
       loadPyqIndex(false,true).catch(()=>{});
-      if(route.tab==="history")loadPersonalQuizzes(false,true).catch(()=>{});
+
     }
     // Only a verified member can reach here. Private/PYQ routes have their own
     // sources. Keep membership revocation live while the group snapshots arrive.
@@ -1613,6 +1618,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 });
 
 async function switchTab(tab) {
+  if(activeTab==="stats"&&tab!=="stats")gsCancel57(true);
   if(!cbtIsRestoring)cbtCancelRestore();
   const viewToken=cbtViewToken();
   if(cbtDeferredCore){
@@ -1656,7 +1662,7 @@ async function switchTab(tab) {
 
   // Realtime onSnapshot live hone par har tab switch par 4 collections dobara download mat karo!
   const isLiveSynced = typeof cbtLiveReady !== "undefined" && cbtLiveReady && typeof cbtLiveUid !== "undefined" && currentUser && cbtLiveUid === currentUser.id;
-  if (isLiveSynced && Date.now() - cbtLastCoreLoadMs < 300000) {
+  if (isLiveSynced && cbtLiveUnsubs.length===5 && !cbtNet.interrupted) {
     return;
   }
   const oldSig = getCoreSig();
@@ -3739,7 +3745,7 @@ async function finalizeSubjectExam(subId, isAuto) {
 
     db.attemptStatuses[key] = { subjectId: subId, userId: currentUser.id, submitted: true };
     statsLoadedForUid = null;
-    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
+    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted,subId);
     setExamChrome(false);
     haptic(25);
     showToast(isAuto ? "Time up! Exam auto-submitted." : "Exam submitted successfully!", "success");
@@ -3816,7 +3822,7 @@ function closeHistoryFolder() {
 function renderHistoryTab() {
   cbtSetNavActiveTab("history");
   if (typeof pyqViewActive !== "undefined") pyqViewActive = false;
-  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
+  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft"&&!s.archived);
 
   if (historyFolder) {
     renderHistoryFolderView(historyFolder, nonDraftSubs);
@@ -3864,10 +3870,9 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
     return true;
   });
 
+  const page57=gsPage57("groups",historyGroupTypeFilter,filteredSubs.slice().reverse());
   const listHtml = filteredSubs.length
-    ? filteredSubs
-        .slice()
-        .reverse()
+    ? page57.items
         .map((sub) => {
           const single = isSingleTest(sub);
           const totalTakers = single && sub.allowAdminAttempt === false ? Math.max(1, db.users.length - 1) : db.users.length;
@@ -3880,7 +3885,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
             : `<span class="cat-mini-pill" style="background:#eef2ff;color:#4f46e5;">👥 Group Test</span>`;
 
           return `
-            <div class="card card-interactive anim-in" onclick="openHistorySubject('${escJs(sub.id)}')">
+            <div class="card card-interactive anim-in gs57-link" role="button" tabindex="0" onclick="openHistorySubject('${escJs(sub.id)}')">
               <div class="card-header" style="margin-bottom:5px;">
                 <div style="min-width:0;">
                   <div style="margin-bottom:4px;">${typeBadge}</div>
@@ -3894,6 +3899,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
               <div class="meta-row" style="margin:0;">
                 ${dateStr ? `<span>📅 ${esc(dateStr)}</span>` : ""}
                 <span>Submitted: ${subCount}/${totalTakers}</span>
+                ${currentUser.role==='admin'&&sub.status==='completed'?`<button type="button" class="btn btn-sm btn-outline" aria-label="Delete completed test" onclick="event.stopPropagation();gsDeleteGroup57('${escJs(sub.id)}')">Delete</button>`:''}
                 <span>+${sub.marksPerQ} / -${sub.negMark}</span>
               </div>
             </div>`;
@@ -3918,7 +3924,7 @@ function renderHistoryFolderView(folderKey, nonDraftSubs) {
       <button class="filter-pill ${historyGroupTypeFilter === "admin" ? "active" : ""}" onclick="historyGroupTypeFilter='admin'; renderHistoryTab();">👑 Admin Direct (${adminCnt})</button>
     </div>
 
-    ${listHtml}
+    ${page57.controls}${listHtml}${page57.controls}
   `;
 }
 

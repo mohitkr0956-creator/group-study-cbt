@@ -366,20 +366,20 @@ function cbtBankScope() {
   return scope;
 }
 function cbtBankStamp(id) {
-  const meta=pyqIndexCache.metas?.find(m=>m.id===id);
+  const meta=gsMeta57(id);
   const a=pyqIndexCache.attempts?.[id];
   return JSON.stringify([meta?.updatedAt,meta?.revision,!!meta,a?.lastAttempt?.submittedAt,a?.attemptCount]);
 }
 function cbtAttemptedBanks() {
   if (pyqIndexCache.uid!==currentUser?.id) return [];
-  return [...new Set(Object.values(pyqIndexCache.attempts || {}).filter(a=>a?.pyqId && a.lastAttempt?.result).map(a=>a.pyqId))];
+  return [...new Set(gsActiveAttempts().filter(a=>a?.pyqId && a.lastAttempt?.result).map(a=>a.pyqId))];
 }
 function cbtBankState(id) {
   cbtBankScope();
   const s=statsBankStates.get(id);
   if(pyqIndexCache.attempts?.[id]?._idConflict)return "unavailable";
   if(s?.stamp===cbtBankStamp(id) && s.status==="loading") return "loading";
-  const meta=pyqIndexCache.metas.find(m=>m.id===id);
+  const meta=gsMeta57(id);
   if(s?.stamp===cbtBankStamp(id) && ["failed","unavailable"].includes(s.status) &&
       (!s.source || !pyqBankCache[id] || s.source===pyqBankCache[id]))return s.status;
   if(!meta)return "unavailable";
@@ -421,25 +421,29 @@ function cbtReadFault(e){
   return ["unavailable","deadline-exceeded","network-request-failed","aborted"].includes(code)?"offline":"failed";
 }
 function cbtVerifyBankRows(rows,a){
-  if(!Array.isArray(rows))return {reason:"malformed"};
-  if(!rows.length)return {reason:"empty"};
+  if(!Array.isArray(rows))return {reason:'malformed'};
+  if(!rows.length)return {reason:'empty'};
+  const last=a?.lastAttempt, expected=Number(last?.result?.totalQ);
+  if(expected>0 && rows.length!==expected)return {reason:'identity'};
   const ids=new Set(),questions=[];
   for(const item of rows){
-    if(!item || typeof item!=="object")continue;
+    if(!item?.id||ids.has(String(item.id)))return {reason:'malformed'};
     try{
-      const q=cbtQuestion(item);
-      if(ids.has(q.id))continue;
-      ids.add(q.id);
-      questions.push(q);
-    }catch(_){
-      // Preserve older valid questions cleanly even if a minor option format differs
-      if(item.id && item.text && item.options && ["A","B","C","D"].includes(item.correct) && !ids.has(String(item.id))){
-        ids.add(String(item.id));
-        questions.push(item);
-      }
-    }
+      const q=gsQuestion(item);
+      if(ids.has(q.id)||String(item.id)!==q.id)return {reason:'malformed'};
+      ids.add(q.id);questions.push(q);
+    }catch(_){return {reason:'malformed'};}
   }
-  if(!questions.length)return {reason:"empty"};
+  if(last){
+    if(last.answerKey && (Object.keys(last.answerKey).length!==ids.size || Object.keys(last.answerKey).some(k=>!ids.has(k))))return {reason:'identity'};
+    for(const map of [last.answers,last.marked,last.qTimes]){
+      if(Object.keys(map||{}).some(k=>!ids.has(k)))return {reason:'identity'};
+    }
+    if(last.questionIds && (last.questionIds.length!==ids.size || last.questionIds.some(k=>!ids.has(k))))return {reason:'identity'};
+    if(last.answerKey && questions.some(q=>last.answerKey[q.id]!==q.correct))return {reason:'identity'};
+    if(last.result?.attempted!=null && Number(last.result.attempted)!==Object.values(last.answers||{}).filter(Boolean).length)return {reason:'identity'};
+    if(last.result?.correct!=null && Number(last.result.correct)!==questions.filter(q=>last.answers?.[q.id]===q.correct).length)return {reason:'identity'};
+  }
   return {questions};
 }
 function cbtHistoricalRows(id){
@@ -460,7 +464,7 @@ function cbtBankDetails(){
   return cbtAttemptedBanks().map(id=>{
     const status=cbtBankState(id);
     if(!["unavailable","failed"].includes(status))return "";
-    const meta=pyqIndexCache.metas.find(m=>m.id===id);
+    const meta=gsMeta57(id);
     const a=pyqIndexCache.attempts[id],reason=a?._idConflict?"identity":statsBankStates.get(id)?.reason||(meta?"failed":"metadata");
     const name=String(a?.title||meta?.title||a?.subject||"Unnamed chapter");
     return '<li><strong>'+esc(name)+'</strong> <small>'+esc(id)+'</small><br>'+esc(cbtIssueText[reason])+
@@ -477,7 +481,7 @@ function cbtBankBadge(count){
   }
   return `<span class="cat-mini-pill" style="background:var(--primary-soft);color:var(--primary);">${count} Qs Ready</span>`;
 }
-async function cbtResolveBank(id,state,owner){
+async function cbtResolveBank(id,state,owner,allow){
   const a=pyqIndexCache.attempts[id];
   if(a?._idConflict || !id || id.includes("/") || Object.hasOwn(Object.prototype,id)){
     state.reason="identity";state.status="unavailable";return;
@@ -485,7 +489,9 @@ async function cbtResolveBank(id,state,owner){
   for(let attempt=0;attempt<2;attempt++){
     if(!cbtValid(owner))return;
     try{
-      const rows=await fetchPyqQuestions(id,!!state.manual);
+      if(!allow()){statsBankStates.delete(id);return;}
+      const rows=await fetchPyqQuestions(id,!!state.manual,allow);
+      if(!allow()){if(statsBankStates.get(id)===state)statsBankStates.delete(id);return;}
       if(!cbtValid(owner))return;
       const check=cbtVerifyBankRows(rows,a);
       const reason=cbtBankEvidence.get(rows);
@@ -510,7 +516,7 @@ function cbtPumpBanks() {
     job().finally(()=>{statsBankBusy--;cbtPumpBanks();});
   }
 }
-function cbtLoadPyqBanksLimited(ids,manual=false) {
+function cbtLoadPyqBanksLimited(ids,manual=false,allow=()=>true) {
   const owner=cbtSession(),scope=cbtBankScope();
   const tasks=[];
   for(const id of new Set(ids)) {
@@ -521,7 +527,8 @@ function cbtLoadPyqBanksLimited(ids,manual=false) {
     const promise=new Promise(resolve=>statsBankQueue.push(async()=>{
       try {
         if(!cbtValid(owner)) return;
-        await cbtResolveBank(id,state,owner);
+        if(!allow()){if(statsBankStates.get(id)===state)statsBankStates.delete(id);return;}
+        await cbtResolveBank(id,state,owner,allow);
       }catch(_){state.status="failed";state.reason="failed";}
       finally {
         if(cbtValid(owner) && scope===statsBankOwner && statsJobs.get(id)===promise) {
@@ -621,19 +628,19 @@ async function ensureStatsDataLoaded(forceReload=false,awaitMissingBanks=false) 
     entry.promise=cbtLoadStatsPrimary(forceReload).finally(()=>{if(statsPrimaryJob===entry)statsPrimaryJob=null;});
   }
   const result=await statsPrimaryJob.promise;
-  if(cbtValid(owner)&&awaitMissingBanks)await cbtLoadPyqBanksLimited(cbtAttemptedBanks());
+  // A restored viewer requests its own selection after restoring its filters.
   return result;
 }
 async function cbtLoadStatsPrimary(forceReload) {
   if (!currentUser) return { fetchedPrimary: false };
   const owner = cbtSession();
-  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
+  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft" && !s.archived);
   const mySubmittedSubs = nonDraftSubs.filter((s) => hasSubmittedStatus(s.id, currentUser.id));
 
-  const needGroupLoad = forceReload || statsLoadedForUid !== currentUser.id;
+  const needGroupLoad=true;
   const needPyqIndexLoad =
     typeof loadPyqIndex === "function" &&
-    (forceReload || typeof pyqIndexCache === "undefined" || pyqIndexCache.uid !== currentUser.id || Boolean(pyqIndexCache._hasSlimAttempts));
+    (forceReload || gsCatalogPending() || Boolean(pyqIndexCache._hasSlimAttempts));
   const needCloudSync =
     typeof cbtCloudSyncLoad === "function" &&
     (forceReload || typeof cbtCloudSync === "undefined" || !cbtCloudSync.loaded || cbtCloudSync.uid !== currentUser.id);
@@ -641,35 +648,7 @@ async function cbtLoadStatsPrimary(forceReload) {
   let fetchedPrimary = false;
   const tasks = [];
 
-  if (needGroupLoad) {
-    tasks.push(
-      Promise.all(
-        mySubmittedSubs.map(async (sub) => {
-          const attKey = `${sub.id}_${currentUser.id}`;
-          const attempt=(async()=>{
-            if (forceReload || !db.attempts[attKey]) {
-              const d = await fs.collection("attempts").doc(attKey).get();
-              if (!cbtValid(owner)) return;
-              if (d.exists) db.attempts[attKey] = d.data();
-            }
-          })();
-          const authorIds = getEligibleAuthorIdsForUser(sub, currentUser.id);
-          await Promise.all([attempt,
-            ...authorIds.map(async (aid) => {
-              const sKey = `${sub.id}_${aid}`;
-              if (forceReload || !db.sets[sKey]) {
-                const sd = await fs.collection("sets").doc(sKey).get();
-                if (!cbtValid(owner)) return;
-                if (sd.exists) db.sets[sKey] = sd.data();
-              }
-            })
-          ]);
-        })
-      )
-    );
-    fetchedPrimary = true;
-  }
-
+  if(needGroupLoad)tasks.push(gsResults57(mySubmittedSubs,owner,forceReload));
   if (needPyqIndexLoad) {
     tasks.push(loadPyqIndex(forceReload,true));
     fetchedPrimary = true;
@@ -696,32 +675,21 @@ function renderStatsTab(forceReload=false) {
   const view=document.getElementById("main-view");
   const job=statsRenderJob={token};
   const visible=!!view.querySelector("#pyq-stats-widget");
-  const placeholder=!visible&&!cbtEntering&&!cbtStartupActive?setTimeout(()=>{
-    if(cbtViewValid(token)&&statsRenderJob===job&&cbtStatsVisible()&&!document.hidden){
-      view.innerHTML='<div class="stats-geometry" aria-hidden="true"><i></i><i></i><i></i><i></i></div>';
-    }
-  },140):null;
+  if(!visible)view.innerHTML=`<div class="card" role="status"><strong>My Stats</strong><div class="muted" style="margin-top:6px">Results sync ho rahe hain…</div></div><div class="stats-geometry" aria-hidden="true"><i></i><i></i><i></i><i></i></div>`;
   view.setAttribute("aria-busy","true");
   job.promise=(async()=>{
     try {
       await ensureStatsDataLoaded(forceReload,false);
       if(!cbtViewValid(token)||!cbtStatsVisible())return;
-      if(forceReload)for(const id of cbtAttemptedBanks())if(["failed","unavailable"].includes(cbtBankState(id)))statsBankStates.delete(id);
-      const pending=cbtLoadPyqBanksLimited(cbtAttemptedBanks());
-      const loading=statsPyqBanksPending;
-      if(!visible||forceReload||!view.querySelector("#stats-vault-root"))renderStatsDashboard();
-      else cbtPatchStatsVault();
+      gsShelf57().memo=null;
+      renderStatsDashboard();
       cbtPerf("stats");
-      if(loading) pending.then(()=>{
-        if(cbtViewValid(token)&&cbtStatsVisible())cbtPatchStatsVault();
-      });
     }catch(err){
       if(!cbtViewValid(token)||!cbtStatsVisible())return;
       if(cbtIsRestoring)throw err;
       if(view.querySelector("#pyq-stats-widget"))showToast("Stats sync failed. Tap Sync to retry.","warn");
       else view.innerHTML='<div role="alert" class="card">My Stats could not load. <button class="btn btn-outline" onclick="renderStatsTab(true)">Retry</button></div>';
     }finally{
-      clearTimeout(placeholder);
       if(statsRenderJob===job){statsRenderJob=null;view.removeAttribute("aria-busy");}
     }
   })();
@@ -740,11 +708,21 @@ function getStatsFolderMeta(folderKey, sourceType = "") {
 }
 
 function collectMyVaultAndStats() {
+  const bases=new Set([...db.subjects.map(t=>t.id),...pyqIndexCache.metas.map(t=>"pyq_"+t.id)]);
+  const starIndex=new Map();
+  for(const k of Object.keys(cbtCloudSyncGet()?.stars||{})){
+    for(let i=k.lastIndexOf("_");i>0;i=k.lastIndexOf("_",i-1)){
+      const prefix=k.slice(0,i);
+      if(!bases.has(prefix))continue;
+      if(!starIndex.has(prefix))starIndex.set(prefix,[]);
+      starIndex.get(prefix).push(k);break;
+    }
+  }
   const testRecords = [];
   const vaultItems = [];
 
   // 1. GROUP & ADMIN TESTS (Non-draft submitted attempts)
-  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft");
+  const nonDraftSubs = db.subjects.filter((s) => s.status !== "draft" && !s.archived);
   nonDraftSubs.forEach((sub) => {
     const att = getAttempt(sub.id, currentUser.id);
     if (!att || !att.submittedAt || !att.result) return;
@@ -758,13 +736,13 @@ function collectMyVaultAndStats() {
         ? sub.category
         : "Group Test";
 
-    const sets = getEligibleSetsForUser(sub.id, currentUser.id);
+    const sets = gsShelf57().requested.has(sub.id)&&gsHasGroup57(sub)?getEligibleSetsForUser(sub.id, currentUser.id):[];
     const markedMap = att.marked || {};
     const qTimes = att.qTimes || {};
 
-    let testTimeSec = 0;
-    let testTimedCount = 0;
-    let testStarCount = 0;
+    let testTimeSec = sets.length?0:Object.values(qTimes).reduce((t,v)=>t+(Number(v)||0),0);
+    let testTimedCount = sets.length?0:Object.keys(qTimes).length;
+    let testStarCount = sets.length?0:gsStars57(sub.id,markedMap,starIndex);
 
     sets.forEach(({ user: author, set }) => {
       set.questions.forEach((q) => {
@@ -824,7 +802,7 @@ function collectMyVaultAndStats() {
   if (typeof pyqIndexCache !== "undefined" && pyqIndexCache && pyqIndexCache.attempts) {
     const metaById = new Map((pyqIndexCache.metas || []).map((m) => [m.id, m]));
 
-    Object.values(pyqIndexCache.attempts).forEach((attDoc) => {
+    gsActiveAttempts().forEach((attDoc) => {
       if (!attDoc || !attDoc.pyqId || !attDoc.lastAttempt || !attDoc.lastAttempt.result) return;
       const meta = metaById.get(attDoc.pyqId) || null;
       const lastAtt = attDoc.lastAttempt;
@@ -840,9 +818,9 @@ function collectMyVaultAndStats() {
       const answersMap = lastAtt.answers || {};
       const markedMap = lastAtt.marked || {};
       const qTimes = lastAtt.qTimes || {};
-      const questions=cbtVaultRows(attDoc.pyqId);
+      const questions=gsShelf57().requested.has(namespacedSubId)?cbtVaultRows(attDoc.pyqId):[];
 
-      let testStarCount = Object.values(markedMap).filter(Boolean).length;
+      let testStarCount = gsStars57(namespacedSubId,markedMap,starIndex);
       let testTimeSec = Number(r.totalTimeSec) || 0;
       let testTimedCount = 0;
 
@@ -945,6 +923,7 @@ function selectStatsCategoryForVault(folderKey, sourceType = "") {
       : "all";
   vaultCategoryFilter = folderKey;
   vaultSubjectFilter = "all";
+  gsCancel57(true);
   renderVaultSectionOnly({ scrollToVault: "smooth" });
 }
 
@@ -1102,7 +1081,7 @@ async function openVaultQuickViewer(mode = "practice") {
     const examStatus = item.isRight ? "right" : item.isWrong ? "wrong" : "skipped";
     const subLine = `${item.sourceBadge} • <b>${esc(item.subTitle)}</b>${!item.isSingle && item.authorName ? ` • By ${esc(item.authorName)}` : ""}`;
     return {
-      uidKey: item.uidKey,
+      uidKey: item.uidKey,subId:item.subId,
       starKey: item.uidKey,
       examMarked: Boolean(item.examMarked),
       qNum: idx + 1,
@@ -1135,6 +1114,7 @@ async function openVaultQuickViewer(mode = "practice") {
 }
 
 function buildStatsVaultInnerHtml(data) {
+  gsShelf57().memo=data;
   const b = getFilteredVaultBundle(data);
   const {
     usedFolderKeys,
@@ -1219,27 +1199,29 @@ function buildStatsVaultInnerHtml(data) {
     </div>
 
     <div class="card vault-ctrl-card">
+      ${gsVaultToolbar57(data)}
       <div style="margin-bottom:9px;">
         <div class="leitner-strip">${leitnerBoxesHtml}</div>
         ${
           dueCount > 0
             ? `<button type="button" class="btn btn-sm btn-warn btn-full" onclick="startLeitnerDueQuiz()">🧠 Revise Due Today (${dueCount} Qs)${masteredCount ? ` • ✅ ${masteredCount} Mastered` : ""}</button>`
+            : !scopedVaultBase.length ? '<div class="muted">Load a test to see your revision boxes.</div>'
             : statsPyqBanksPending > 0
             ? `<div class="chip" style="width:100%;text-align:center;font-size:11.5px;">⏳ Syncing chapters...</div>`
-            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">✅ Today's target complete! ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
+            : `<div class="chip ready" style="width:100%;text-align:center;font-size:11.5px;">No due cards in loaded tests. ${nextUnlockBannerText}${masteredCount ? ` • ${masteredCount} Mastered` : ""}</div>`
         }
       </div>
 
       <div id="vault-source-strip" class="result-switcher" style="padding-bottom:8px;">
-        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">All (${vaultAllSrcCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">📚 PYQ (${vaultPyqSubCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">🎯 Full (${vaultPyqFullCnt})</button>
-        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; renderVaultSectionOnly();">👥 Group (${vaultGroupCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "all" ? "active" : ""}" onclick="vaultSourceFilter='all'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">All (${vaultAllSrcCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_subject" ? "active" : ""}" onclick="vaultSourceFilter='pyq_subject'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">📚 PYQ (${vaultPyqSubCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "pyq_full" ? "active" : ""}" onclick="vaultSourceFilter='pyq_full'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">🎯 Full (${vaultPyqFullCnt})</button>
+        <button type="button" class="filter-pill ${vaultSourceFilter === "group" ? "active" : ""}" onclick="vaultSourceFilter='group'; vaultCategoryFilter='all'; vaultSubjectFilter='all'; gsVaultScope57();">👥 Group (${vaultGroupCnt})</button>
       </div>
 
       <div class="vault-select-row">
-        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; renderVaultSectionOnly();">${catOptions}</select>
-        <select onchange="vaultSubjectFilter=this.value; renderVaultSectionOnly();">${subOptions}</select>
+        <select onchange="vaultCategoryFilter=this.value; vaultSubjectFilter='all'; gsVaultScope57();">${catOptions}</select>
+        <select onchange="vaultSubjectFilter=this.value; gsVaultScope57();">${subOptions}</select>
       </div>
 
       <div class="vault-chip-row-2">
@@ -1289,7 +1271,7 @@ function renderVaultSectionOnly(opts = {}) {
   const prevStrip = document.getElementById("vault-source-strip");
   const savedStripLeft = prevStrip ? prevStrip.scrollLeft : 0;
 
-  const data = collectMyVaultAndStats();
+  const data = gsShelf57().memo||collectMyVaultAndStats();
   root.innerHTML = buildStatsVaultInnerHtml(data);
 
   const newStrip = document.getElementById("vault-source-strip");
@@ -1313,8 +1295,8 @@ function renderStatsDashboard() {
         <span>My Performance & Analysis</span>
         <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
       </div>
-      <div id="pyq-stats-widget"></div>
-      <div class="card muted">You haven't submitted any PYQ Chapter, Full Mock, or Group Test yet. Complete your first test to unlock Subject Analysis and the Leitner Mistake Vault.</div>`;
+      ${gsGroupIssue57()}<div id="pyq-stats-widget"></div>
+      <div class="card muted">No confirmed results available yet. Complete your first test to unlock Subject Analysis and the Leitner Mistake Vault.</div>`;
     if (typeof renderPyqStatsWidget === "function") renderPyqStatsWidget("pyq-stats-widget");
     return;
   }
@@ -1465,7 +1447,7 @@ function renderStatsDashboard() {
       <button class="btn btn-sm btn-outline" onclick="renderStatsTab(true)">Sync</button>
     </div>
 
-    <div id="pyq-stats-widget"></div>
+    ${gsGroupIssue57()}<div id="pyq-stats-widget"></div>
 
     <div class="result-switcher" style="padding-bottom:8px;">
       <button class="filter-pill ${statsScopeFilter === "all" ? "active" : ""}" onclick="statsScopeFilter='all'; renderStatsDashboard();">All (${data.testRecords.length})</button>
@@ -1755,7 +1737,7 @@ function exitRevisionQuiz() {
   if (!isHistPrac && !revQuizStreakCredited && revQuizAnswers) {
     const solved = Object.keys(revQuizAnswers).length;
     if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
-      recordDailyPracticeProgress(solved);
+      recordDailyPracticeProgress(solved,gsCredits57(revQuizItems,revQuizAnswers));
       revQuizStreakCredited = true;
     }
   }
@@ -1802,7 +1784,7 @@ function finishRevisionQuizNow() {
   if (!revQuizStreakCredited) {
     const solved = Object.keys(revQuizAnswers).length;
     if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
-      recordDailyPracticeProgress(solved);
+      recordDailyPracticeProgress(solved,gsCredits57(revQuizItems,revQuizAnswers));
     }
     revQuizStreakCredited = true;
   }
@@ -2093,7 +2075,7 @@ function finishVaultFlashcards() {
   if (!revQuizStreakCredited) {
     const solved = Object.keys(revQuizAnswers).length;
     if (solved > 0 && typeof recordDailyPracticeProgress === "function") {
-      recordDailyPracticeProgress(solved);
+      recordDailyPracticeProgress(solved,gsCredits57(revQuizItems,revQuizAnswers));
     }
     revQuizStreakCredited = true;
   }
@@ -2575,7 +2557,9 @@ let aiMode = "generate"; // 'generate' (Book/Notes) | 'extract' (PYQ Book)
 async function getSharedAiKeyRaw() {
   if (aiCachedKeyRaw) return aiCachedKeyRaw;
   try {
+    const keyOwner57=cbtSession();
     const doc = await fs.collection("meta").doc("ai").get();
+    if(!cbtValid(keyOwner57))return "";
     if (doc.exists && doc.data().geminiKey) {
       aiCachedKeyRaw = String(doc.data().geminiKey).trim();
       return aiCachedKeyRaw;
@@ -2605,6 +2589,7 @@ async function saveSharedAiKey(rawKey) {
     return false;
   }
   const cleanValue = keys.join(", ");
+  const owner57=cbtSession();
   setLoading(true, "Saving AI Key...");
   try {
     try {
@@ -2613,6 +2598,7 @@ async function saveSharedAiKey(rawKey) {
         updatedAt: Date.now(),
         updatedBy: currentUser.id
       });
+      if(!cbtValid(owner57))return false;
       aiCachedKeyRaw = cleanValue;
       aiLiveModelsCache = { key: "", tier1: [], judge: [], tier2: [] };
       aiLastGoodMainModel = "";
@@ -2622,10 +2608,10 @@ async function saveSharedAiKey(rawKey) {
       showToast(`${keys.length} AI Key save ho gayi! Ab sabhi dost Photo → AI use kar sakte hain.`, "success");
       return true;
     } catch (cloudErr) {
-      if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: cleanValue }, true);
-      aiCachedKeyRaw = cleanValue;
-      showToast("Key tumhare private cloud me save ho gayi!", "success");
-      return true;
+      if(!cbtValid(owner57))return false;
+      aiCachedKeyRaw=cleanValue;
+      showToast("Cloud save failed. Key usable in this session only.","warn");
+      return false;
     }
   } finally {
     setLoading(false);
@@ -3546,18 +3532,6 @@ function renderPersonalHistoryBannerHtml() {
   const count = isLoaded ? pqCache.list.length : null;
   const doneCount = isLoaded ? pqCache.list.filter((q) => q.status === "completed").length : 0;
 
-  if (!isLoaded) {
-    const token=cbtViewToken();
-    loadPersonalQuizzes(false).then((list) => {
-      if(!cbtViewValid(token))return;
-      const subEl = document.getElementById("pq-history-banner-sub");
-      if (subEl) {
-        const done = list.filter((x) => x.status === "completed").length;
-        subEl.textContent = `100% Private Self-Revision • ${list.length} ${list.length === 1 ? "Quiz" : "Quizzes"} (${done} Completed)`;
-      }
-    });
-  }
-
   return `
     <div class="history-personal-banner anim-in" onclick="openPersonalHistoryView()">
       <div style="display:flex;align-items:center;gap:12px;min-width:0;">
@@ -3617,11 +3591,12 @@ async function openPersonalQuizCreator() {
 
      <div id="pq-key-box" class="ai-key-box ${keyCount ? "hidden" : ""}">
        <div style="font-size:12.5px;font-weight:800;margin-bottom:5px;">Free Gemini API Key</div>
-       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">Apni free Gemini API key yahan save karo (sirf tumhare browser me safe rahegi).</p>
+       <p class="muted" style="font-size:11.5px;margin-bottom:7px;">${isAdmin?"Save se group ki shared key update hogi.":"Key is session mein chalegi. Cloud mein rakhne ke liye neeche box chuno."}</p>
        <div style="display:flex;gap:6px;">
          <input type="password" id="pq-key-in" placeholder="AIzaSy..." value="${isAdmin ? esc(rawKey) : ""}" />
          <button type="button" class="btn btn-sm btn-success" onclick="savePqLocalKey()">Save</button>
        </div>
+       ${isAdmin?"":'<label style="display:flex;align-items:center;gap:6px;padding-top:8px"><input style="width:auto" type="checkbox" id="gs57-personal-cloud"> Save in my Firebase profile</label>'}
      </div>
 
      <div class="grid-2">
@@ -3746,12 +3721,27 @@ async function savePqLocalKey() {
     showToast("Sahi Gemini API Key daalo!", "warn");
     return;
   }
+  const keySession=cbtSession();
   if (currentUser && currentUser.role === "admin") {
     await saveSharedAiKey(val);
+    if(!cbtValid(keySession))return;
   } else {
-    if (typeof cbtCloudSyncSave === "function") cbtCloudSyncSave({ personalAiKey: keys.join(", ") }, true);
-    aiCachedKeyRaw = keys.join(", ");
-    showToast("Tumhari personal API key private cloud me save ho gayi!", "success");
+    const owner=cbtSession();
+    if(!cbtValid(owner))return;
+    const value=keys.join(", ");
+    aiCachedKeyRaw=value;
+    if(document.getElementById("gs57-personal-cloud")?.checked){
+      try{
+        await fs.collection("personal").doc(owner.uid).collection("sync").doc("state").set(
+          {personalAiKey:value},{mergeFields:["personalAiKey"]});
+        if(!cbtValid(owner))return;
+        cbtCloudSyncGet().personalAiKey=value;
+        showToast("Personal key saved in your Firebase profile.","success");
+      }catch(_){
+        if(!cbtValid(owner))return;
+        showToast("Cloud save failed. Key usable in this session only.","warn");
+      }
+    }else showToast("Personal key active for this session only.", "success");
   }
   openPersonalQuizCreator();
 }
@@ -4613,7 +4603,7 @@ async function finalizePersonalExam(isAuto) {
     if (idx !== -1) pqCache.list[idx] = updatedQuiz;
     else pqCache.list.unshift(updatedQuiz);
 
-    if (saved.fresh && typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
+    if (saved.fresh && typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted,"pq_"+quiz.id);
     const targetId = quiz.id;
     stopPersonalQuizMode();
     setExamChrome(false);
@@ -4692,8 +4682,9 @@ function renderPersonalHistoryList() {
     })
   ].join("");
 
+  const page57=gsPage57("private",pqHistCatFilter,filtered);
   const cardsHtml = filtered.length
-    ? filtered
+    ? page57.items
         .map((q) => {
           const meta = getSubjectMeta(q.category || "Other");
           const isDone = q.status === "completed" && q.attempt && q.attempt.result;
@@ -4755,7 +4746,7 @@ function renderPersonalHistoryList() {
     </div>
 
     ${list.length ? `<div class="filter-bar">${catPills}</div>` : ""}
-    ${cardsHtml}
+    ${page57.controls}${cardsHtml}${page57.controls}
   `;
 }
 
@@ -4937,6 +4928,7 @@ async function deletePersonalQuiz(quizId) {
       .doc(quizId)
       .delete();
     if (!cbtValid(session)) return;
+    gsRemember57('pq',quizId);gsCleanProgress57();
     pqCache.list = pqCache.list.filter((q) => q.id !== quizId);
     showToast("Private quiz deleted");
     openPersonalHistoryView();
@@ -4947,3 +4939,224 @@ async function deletePersonalQuiz(quizId) {
     setLoading(false);
   }
 }
+
+// V57. Summary reads and explicit revision requests share a bounded queue.
+const gs57IO={running:0,queue:[]};
+function gsPump57(){
+  while(gs57IO.running<4 && gs57IO.queue.length){
+    const {run,allow,ok,fail}=gs57IO.queue.shift();
+    if(!allow()){ok(null);continue;}
+    gs57IO.running++;
+    Promise.resolve().then(run).then(ok,fail).finally(()=>{gs57IO.running--;gsPump57()});
+  }
+}
+function gsRead57(run,allow=()=>true){
+  return new Promise((ok,fail)=>{gs57IO.queue.push({run,allow,ok,fail});gsPump57()});
+}
+async function gsWorkers57(rows,fn,allow=()=>true){
+  let next=0;
+  await Promise.all(Array.from({length:Math.min(4,rows.length)},async()=>{
+    while(next<rows.length && allow()){const i=next++;await fn(rows[i],i);}
+  }));
+}
+let gsShelf=null;
+function gsShelf57(){
+  const owner=cbtSession();
+  if(!gsShelf || owner.uid!==gsShelf.owner.uid || owner.epoch!==gsShelf.owner.epoch)
+    gsShelf={owner,errors:new Set(),groups:new Set(),requested:new Set(),missing:new Set(),step:0,job:null,page:0,filters:'',lru:new Map(),memo:null};
+  return gsShelf;
+}
+function gsMeta57(id){
+  const x=gsShelf57(),ms=pyqIndexCache.metas||[];
+  if(x.ms!==ms || x.size!==ms.length){x.ms=ms;x.size=ms.length;x.byId=new Map(ms.map((m,i)=>[m.id,i]));}
+  const m=ms[x.byId.get(id)];
+  return m?.id===id?m:ms.find(a=>a.id===id);
+}
+function gsTrim57(id=null){
+  const x=gsShelf57();
+  if(id!=null){
+    x.lru.delete(id);
+    const v=pyqBankCache[id];
+    if(v)x.lru.set(id,JSON.stringify(v).length*2);
+  }
+  let bytes=0;for(const n of x.lru.values())bytes+=n;
+  for(const [key,n] of x.lru){
+    if(x.lru.size<=32 && bytes<16*1024*1024)break;
+    if(key===id || key===pyqActiveMeta?.id || key===pyqReviewId || x.requested.has('pyq_'+key) || statsJobs.has(key))continue;
+    delete pyqBankCache[key];delete pyqBankCacheMetaTs[key];
+    cbtBankRevisions.delete(key);statsBankStates.delete(key);x.lru.delete(key);bytes-=n;
+  }
+}
+function gsCancel57(clear=false){
+  const x=gsShelf57();x.step++;x.job=null;x.memo=null;
+  if(clear){
+    x.requested.clear();x.page=0;x.filters='';
+    for(const key of x.groups)if(!examSubjectId&&!historySubjectId)delete db.sets[key];
+    x.groups.clear();gsTrim57();
+  }
+}
+function gsGroupIssue57(){
+  const x=gsShelf57();
+  if(!x.errors.size)return '';
+  return `<div class="card gs57-notice" role="status">${x.errors.size} group result pending. Available scores only. <button type="button" class="btn btn-sm btn-outline" onclick="renderStatsTab(false)">Retry</button></div>`;
+}
+async function gsResults57(subs,owner,force){
+  const x=gsShelf57(),token=cbtViewToken(), valid=()=>cbtValid(owner)&&cbtViewValid(token);
+  const ids=new Set(subs.map(s=>s.id));
+  for(const id of x.errors)if(!ids.has(id))x.errors.delete(id);
+  const todo=subs.filter(s=>{
+    const k=s.id+'_'+owner.uid,a=db.attempts[k],status=db.attemptStatuses[k];
+    return !a?.result || !a.submittedAt || x.errors.has(s.id) || (status?.submittedAt&&status.submittedAt!==a.submittedAt) || (force && !status?.submittedAt);
+  });
+  await gsWorkers57(todo,async s=>{
+    const k=s.id+'_'+owner.uid;
+    try{
+      const snap=await gsRead57(()=>fs.collection('attempts').doc(k).get(),valid);
+      if(!valid()||!db.subjects.some(r=>r.id===s.id&&!r.archived))return;
+      const a=snap?.exists && snap.data();
+      if(!a?.result||!a.submittedAt||a.userId&&a.userId!==owner.uid||a.subjectId&&a.subjectId!==s.id)throw Error('Missing result');
+      db.attempts[k]=a;x.errors.delete(s.id);
+    }catch(_){if(valid())x.errors.add(s.id);}
+  },valid);
+  return valid();
+}
+function gsScope57(){
+  return JSON.stringify([vaultSourceFilter,vaultCategoryFilter,vaultSubjectFilter]);
+}
+function gsVaultList57(data){
+  return data.testRecords.filter(r=>(vaultSourceFilter==='all'||vaultSourceFilter===r.sourceType)&&
+    (vaultCategoryFilter==='all'||vaultCategoryFilter===r.folderKey)&&(vaultSubjectFilter==='all'||vaultSubjectFilter===r.id)).reverse();
+}
+function gsHasGroup57(sub){
+  if(!sub)return false;
+  const authors=getEligibleAuthorIdsForUser(sub,currentUser.id);
+  if(!authors.length)return false;
+  const ids=new Set();
+  for(const aid of authors){
+    const set=db.sets[sub.id+'_'+aid];
+    if(set?.status!=='submitted'||!set.questions?.length)return false;
+    for(const q of set.questions){if(!q?.id||ids.has(q.id))return false;ids.add(q.id);}
+  }
+  const a=getAttempt(sub.id,currentUser.id);
+  return !!a?.result&&(!a.result.totalQ||Number(a.result.totalQ)===ids.size)&&Object.keys(a.answers||{}).every(id=>ids.has(id));
+}
+function gsVaultToolbar57(data){
+  const x=gsShelf57(), rows=gsVaultList57(data),total=rows.length;
+  const busy=!!x.job,selected=rows.filter(r=>x.requested.has(r.id));
+  const completed=selected.filter(r=>r.sourceType==='group'?gsHasGroup57(db.subjects.find(s=>s.id===r.rawId)):cbtBankState(r.rawId)==='ready').length;
+  const page=x.filters===gsScope57()?x.page:0,first=page*12;
+  const range=`${Math.min(first+1,total)}–${Math.min(first+12,total)}`;
+  const button=(title,fn)=>`<button type="button" class="btn btn-sm btn-outline" onclick="${fn}">${title}</button>`;
+  const html=busy?button('Stop','gsCancel57();renderVaultSectionOnly()'):
+    (page?button('← Prev 12',`gsLoadVault57(${page-1})`):'')+
+    ((!selected.length||completed<selected.length||selected.length>12)?button('Load '+range,`gsLoadVault57(${page})`):'')+
+    (first+12<total&&selected.length?button('Next 12 →',`gsLoadVault57(${page+1})`):'')+
+    (total>12&&completed<total?button('Load all '+total,'gsLoadVault57(-1)'):'')+
+    (selected.length&&completed<selected.length?button('Retry pending','gsLoadVault57(-2)'):'');
+  const details=selected.filter(r=>r.sourceType!=='group'&&['failed','unavailable'].includes(cbtBankState(r.rawId))||r.sourceType==='group'&&x.missing.has(r.id));
+  return `<div class="gs57-vault"><div role="status"><b>${busy?'Loading… ':''}${completed}/${total} tests ready</b> · ${selected.length&&selected.length<=12?'Batch '+range:'Latest first'}<br>${!selected.length?'Choose a subject or a test below. Load questions when you want to revise.':'Counts and revision use ready tests only.'}</div>
+    <div class="gs57-actions">${html}</div>
+    ${!busy&&details.length?`<details><summary>${details.length} not ready · Show details</summary>${details.map(r=>`<p>${esc(r.title)} · ${esc(cbtIssueText[statsBankStates.get(r.rawId)?.reason]||'Missing questions or changed IDs. Sync and retry.')}</p>`).join('')}</details>`:''}</div>`;
+}
+async function gsLoadVault57(page=0,restoreIds=null){
+  const x=gsShelf57(),token=cbtViewToken();
+  if(x.job)return x.job;
+  const data=collectMyVaultAndStats(), rows=gsVaultList57(data);
+  const restore=Array.isArray(restoreIds)?new Set(restoreIds):null;
+  const picked=restore?rows.filter(r=>restore.has(r.id)):page===-2?rows.filter(r=>x.requested.has(r.id)):page===-1?rows:rows.slice(page*12,page*12+12);
+  if(!picked.length)return;
+  if(page===-1&&!restore&&rows.length>24&&!confirm(`Load all ${rows.length} tests? This may use extra data. Choose a smaller batch to save data.`))return;
+  const n=++x.step,valid=()=>n===x.step&&cbtViewValid(token)&&(cbtStatsVisible()||!!restore||cbtIsRestoring);
+  if(!valid())return;
+  x.filters=gsScope57();if(page!==-2)x.page=page<0?0:page;
+  x.requested=new Set(picked.map(r=>r.id));x.memo=null;x.missing.clear();
+  const tasks=[],keep=new Set();
+  for(const r of picked){
+    const id=r.rawId;
+    if(r.sourceType!=='group'){
+      if(['failed','unavailable'].includes(cbtBankState(id))){
+        statsBankStates.delete(id);delete pyqBankCache[id];delete pyqBankCacheMetaTs[id];
+      }
+      tasks.push(async()=>{await cbtLoadPyqBanksLimited([id],false,valid)});
+    }else{
+      const sub=db.subjects.find(s=>s.id===id);
+      if(!sub)continue;
+      for(const aid of getEligibleAuthorIdsForUser(sub,currentUser.id)){
+        const k=id+'_'+aid;keep.add(k);
+        if(db.sets[k]?.status==='submitted'&&db.sets[k]?.questions?.length&&page!==-2)continue;
+        tasks.push(async()=>{
+          try{
+            const snap=await gsRead57(()=>fs.collection('sets').doc(k).get(),valid);
+            if(!valid())return;
+            const set=snap?.exists&&snap.data();
+            if(!set?.questions?.length || set.status!=='submitted'||set.authorId&&set.authorId!==aid||set.subjectId&&set.subjectId!==id)throw Error('Missing set');
+            db.sets[k]=set;x.groups.add(k);
+          }catch(_){if(valid())x.missing.add(r.id);}
+        });
+      }
+    }
+  }
+  for(const k of x.groups)if(!keep.has(k)&&!examSubjectId&&!historySubjectId){delete db.sets[k];x.groups.delete(k);}
+  gsTrim57();
+  const job=x.job=gsWorkers57(tasks,fn=>fn(),valid);
+  if(!restore&&cbtStatsVisible())cbtPatchStatsVault();
+  try{await job;}finally{
+    if(n===x.step){
+      x.job=null;x.memo=null;
+      for(const r of picked)if(r.sourceType==='group'&&!gsHasGroup57(db.subjects.find(s=>s.id===r.rawId)))x.missing.add(r.id);
+      if(!restore&&valid())cbtPatchStatsVault();
+    }
+  }
+}
+function gsVaultScope57(){
+  const x=gsShelf57();
+  if(x.filters&&x.filters!==gsScope57())gsCancel57(true);
+  renderVaultSectionOnly();
+  if(vaultSubjectFilter!=='all')gsLoadVault57();
+}
+
+
+function gsStars57(prefix,marked,index){
+ const stars=cbtCloudSyncGet()?.stars||{},start=prefix+'_';
+ let n=Object.keys(marked).filter(id=>marked[id]).length;
+ for(const k of index.get(prefix)||[]){
+   const id=k.slice(start.length);
+   n+=Number(!!stars[k])-Number(!!marked[id]);
+ }
+ return Math.max(0,n);
+}
+function gsReviewMismatch57(m,a){
+ const r=a?.lastAttempt?.result;
+ const v=document.getElementById('main-view');
+ v.innerHTML=`<div class="card"><h3>${esc(m?.title||'Test review')}</h3><p role="alert">The saved answers and current question paper could not be matched. Your score is preserved.</p>
+   ${r?`<p>Last score · ${esc(String(r.marks??'—'))} / ${esc(String(r.maxMarks??'—'))}</p>`:''}
+   <button class="btn btn-outline" onclick="switchTab('history')">Back to tests</button>
+   ${m?`<button class="btn btn-primary" onclick="loadPyqIndex(true,true).then(()=>openPyqReview('${escJs(m.id)}')).catch(()=>showToast('Sync unavailable','warn'))">Retry</button>
+   <button class="btn btn-outline" onclick="openPyqUnattemptedModal('${escJs(m.id)}')">Try current paper</button>`:''}</div>`;
+}
+
+
+function gsPage57(key,filter,rows){
+ const shelf=gsShelf57(),pages=shelf.pages??=new Map();
+ const id=JSON.stringify([key,filter]);
+ const max=Math.max(1,Math.ceil(rows.length/25)),p=Math.min(max-1,pages.get(id)||0);
+ shelf['page_'+key]={id,p,max};
+ const controls=max===1?'':`<div class="gs57-pages" data-list="${key}">
+ <button type="button" class="btn btn-sm btn-outline" ${p===0?'disabled':''} onclick="gsFlip57('${key}',-1)">← Prev</button>
+ <select aria-label="Page" onchange="gsFlip57('${key}',this.value-${p})">${Array.from({length:max},(_,i)=>`<option value="${i}" ${i===p?'selected':''}>${i*25+1}–${Math.min(rows.length,(i+1)*25)} / ${rows.length}</option>`).join('')}</select>
+ <button type="button" class="btn btn-sm btn-outline" ${p===max-1?'disabled':''} onclick="gsFlip57('${key}',1)">Next →</button></div>`;
+ return {items:rows.slice(p*25,p*25+25),controls};
+}
+function gsFlip57(k,delta){
+ const s=gsShelf57(),v=s['page_'+k];
+ if(!v)return;
+ s.pages.set(v.id,Math.max(0,Math.min(v.max-1,v.p+delta)));
+ const render={full:renderPyqFullMocksList,chapter:renderPyqSubjectChapterList,private:renderPersonalHistoryList,groups:()=>renderHistoryFolderView(historyFolder,db.subjects.filter(t=>!t.archived&&t.status!=='draft'))};
+ render[k]();
+ document.querySelector('.gs57-pages[data-list="'+k+'"]')?.scrollIntoView({block:'start'});
+}
+document.addEventListener('keydown',e=>{
+ if(e.target.matches?.('.gs57-link')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();if(!e.repeat)e.target.click();}
+});
+
+

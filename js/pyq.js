@@ -197,6 +197,7 @@ function stopPyqMode() {
 
 function resetPyqCache() {
   stopPyqMode();
+  gsVerifiedCatalog=null;
   pyqIndexCache = { uid: "", metas: [], attempts: {} };
   try { sessionStorage.removeItem("cbt_pyq_idx_sess_v1"); } catch (_) {}
   pyqBankCache = {};
@@ -210,11 +211,23 @@ function getTodayDateKey() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function recordDailyPracticeProgress(solvedCount) {
+function recordDailyPracticeProgress(solvedCount,source=null) {
   if (!currentUser || !solvedCount || solvedCount <= 0) return;
   const syncData = typeof cbtCloudSyncGet === "function" ? cbtCloudSyncGet() : null;
   const data = syncData && syncData.daily && typeof syncData.daily === "object" ? { ...syncData.daily } : {};
   const today = getTodayDateKey();
+  const changes={daily:data};
+  if(source && syncData){
+    const counts=typeof source==="string"?{[source]:solvedCount}:source;
+    const blitz=changes.blitz=structuredClone(syncData.blitz||{});
+    const byTest=blitz.byTest57??={};
+    for(const [base,n] of Object.entries(counts)){
+      if(!Number.isFinite(n)||n<=0||Object.hasOwn(Object.prototype,base))continue;
+      if(gsRetired57().has(base)){solvedCount-=n;continue;}
+      const rows=byTest[base]??={};rows[today]=(Number(rows[today])||0)+n;
+    }
+  }
+  if(solvedCount<=0)return;
   data[today] = (Number(data[today]) || 0) + solvedCount;
   // Keep last 45 days only
   const keys = Object.keys(data).sort();
@@ -222,7 +235,7 @@ function recordDailyPracticeProgress(solvedCount) {
     keys.slice(0, keys.length - 45).forEach((k) => delete data[k]);
   }
   if (typeof cbtCloudSyncSave === "function") {
-    cbtCloudSyncSave({ daily: data }, true);
+    cbtCloudSyncSave(changes, true);
   }
 }
 
@@ -308,7 +321,7 @@ function cbtHydratePyqIndexFromSession() {
     if (!raw) return false;
     const obj = JSON.parse(raw);
     if (!obj || obj.uid !== currentUser.id || !Array.isArray(obj.metas)) return false;
-    pyqIndexCache = { uid: obj.uid, metas: obj.metas, attempts: obj.attempts || {}, _hasSlimAttempts: Boolean(obj.hasSlim) };
+    pyqIndexCache = { uid: obj.uid, metas: gsVerifiedCatalog?.uid===obj.uid?gsVerifiedCatalog.metas:obj.metas, attempts: obj.attempts || {}, _hasSlimAttempts: Boolean(obj.hasSlim) };
     return true;
   } catch (_) {
     return false;
@@ -334,10 +347,11 @@ async function cbtCatalogRead(force){
 async function cbtIndexRequest(force) {
   const session = cbtSession();
   if (!currentUser) return pyqIndexCache;
-  if (!force && pyqIndexCache.uid === currentUser.id && !pyqIndexCache._hasSlimAttempts) return pyqIndexCache;
+  if (!force && !gsCatalogPending() && !pyqIndexCache._hasSlimAttempts) return pyqIndexCache;
   if (pyqIndexLoadPromise) return pyqIndexLoadPromise;
 
   const uidSnap = currentUser.id;
+  const catalogAtStart=gsVerifiedCatalog;
   const req = (async () => {
     try {
       const [metaSnap, attSnap] = await Promise.all([
@@ -346,9 +360,15 @@ async function cbtIndexRequest(force) {
       ]);
 
       if (!cbtValid(session)) return { uid: "", metas: [], attempts: {} };
-      const metas = ((!force&&cbtCatalog?.current)||metaSnap).docs.map(d=>({...d.data(),id:d.id}));
+      const latest=gsVerifiedCatalog!==catalogAtStart && gsVerifiedCatalog?.uid===uidSnap;
+      const catalogSnap=(!force&&cbtCatalog?.current)||metaSnap;
+      if(catalogSnap.metadata?.fromCache && gsVerifiedCatalog?.uid!==uidSnap)throw Error("Catalogue awaiting sync");
+      const metas=latest||catalogSnap.metadata?.fromCache ? gsVerifiedCatalog.metas : gsPublished57(catalogSnap.docs.map(d=>({...d.data(),id:d.id})),catalogSnap,"pyq");
+      if(!latest)gsRecordCatalog(metas,catalogSnap);
+      if(attSnap.metadata?.fromCache && pyqIndexCache.uid===uidSnap)return pyqIndexCache;
       const attempts = {};
       attSnap.forEach(d=>{
+        if(gsRetired57().has('pyq_'+d.id)){gsPurgeOwn57(d.id);return;}
         const row=d.data();
         attempts[d.id]={...row,pyqId:d.id,_idConflict:!!row.pyqId&&row.pyqId!==d.id};
       });
@@ -372,7 +392,7 @@ async function cbtIndexRequest(force) {
 
 const cbtBankRevisions = new Map();
 const cbtBankEvidence=new WeakMap();
-async function fetchPyqQuestions(pyqId, force = false) {
+async function fetchPyqQuestions(pyqId, force = false, allow=()=>true) {
   const session = cbtSession();
   // P1-9a Fix: Invalidate RAM cache automatically whenever meta.updatedAt is newer!
   const metaObj = pyqIndexCache && Array.isArray(pyqIndexCache.metas)
@@ -380,9 +400,9 @@ async function fetchPyqQuestions(pyqId, force = false) {
     : null;
   const metaTs = (metaObj && Number(metaObj.updatedAt)) || 0;
   const cachedTs = Number(pyqBankCacheMetaTs[pyqId]) || 0;
-  const isStale = metaTs > 0 && (!cachedTs || metaTs > cachedTs);
+  const isStale = metaTs>0&&(!cachedTs||metaTs>cachedTs)||!!(metaObj?.revision&&cbtBankRevisions.has(pyqId)&&cbtBankRevisions.get(pyqId)!==metaObj.revision);
 
-  if (!force && !isStale && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) return pyqBankCache[pyqId];
+  if (!force && !isStale && Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId)) {gsTrim57(pyqId);return pyqBankCache[pyqId];}
   const existing=pyqBankLoadPromises[pyqId];
   if(existing && cbtValid(existing.owner) && existing.ts===metaTs) return existing.req;
 
@@ -390,7 +410,8 @@ async function fetchPyqQuestions(pyqId, force = false) {
   pyqBankLoadPromises[pyqId]=entry;
   const req = entry.req = (async () => {
     try {
-      const doc = await fs.collection("pyqBank").doc(pyqId).get();
+      const doc = await gsRead57(()=>fs.collection("pyqBank").doc(pyqId).get(),()=>cbtValid(session)&&allow());
+      if(!doc)return [];
       if (!cbtValid(session) || pyqBankLoadPromises[pyqId]!==entry) return [];
       if(doc.metadata?.fromCache&&!doc.exists)throw Object.assign(Error("Not verified"),{code:"unavailable"});
       if (!doc.exists) {
@@ -404,6 +425,9 @@ async function fetchPyqQuestions(pyqId, force = false) {
       cbtBankRevisions.set(pyqId, data.revision ?? data.updatedAt ?? 0);
       const qs = Array.isArray(data.questions) ? data.questions : [];
       const reason=data.id && data.id!==pyqId?"identity":!Array.isArray(data.questions)?"malformed":!qs.length?"empty":null;
+      if(metaObj?.totalQ && Number(metaObj.totalQ)!==qs.length || metaObj?.revision&&data.revision&&metaObj.revision!==data.revision){
+        const invalid=[];cbtBankEvidence.set(invalid,"identity");return invalid;
+      }
       if(reason)cbtBankEvidence.set(qs,reason);
       if(reason==="identity"){
         delete pyqBankCache[pyqId];
@@ -411,7 +435,7 @@ async function fetchPyqQuestions(pyqId, force = false) {
         cbtBankEvidence.set(invalid,reason);
         return invalid;
       }
-      if (qs.length) pyqBankCache[pyqId] = qs;
+      if (qs.length){pyqBankCache[pyqId] = qs;gsTrim57(pyqId);}
       else delete pyqBankCache[pyqId];
       pyqBankCacheMetaTs[pyqId] = Math.max(metaTs, Number(data.updatedAt) || 0);
       return qs;
@@ -464,17 +488,7 @@ async function savePyqToCloud(metaObj, questionsArr) {
 }
 
 async function deletePyqFromCloud(pyqId) {
-  const batch = fs.batch();
-  batch.delete(fs.collection("pyqMeta").doc(pyqId));
-  batch.delete(fs.collection("pyqBank").doc(pyqId));
-  await batch.commit();
-
-  delete pyqBankCache[pyqId];
-  delete pyqBankCacheMetaTs[pyqId];
-  if (pyqIndexCache.uid === currentUser.id) {
-    pyqIndexCache.metas = pyqIndexCache.metas.filter((m) => m.id !== pyqId);
-    cbtSavePyqIndexSessionCache();
-  }
+  return gsDeletePaper57(pyqId);
 }
 
 /* =========================================================
@@ -504,25 +518,78 @@ function renderPyqAdminLauncherHtml() {
     </div>`;
 }
 
-function hydrateAllTestsPyqSections() {
+// A cached or failed read does not prove a test was deleted.
+// Retain personal attempts in storage, display only tests still published in the live catalogue.
+let gsVerifiedCatalog=null;
+function gsRecordCatalog(metas,snap) {
+  if(!currentUser || !snap || snap.metadata?.fromCache || snap.metadata?.hasPendingWrites)return;
+  const ids=new Set(metas.map(m=>m.id));
+  gsVerifiedCatalog={uid:currentUser.id,ids,metas};
+  // Keep only aggregate counts across cold starts. No question text, results or keys.
+  const subjects=PYQ_SUBJECT_LIST.map(({key})=>{
+    const items=metas.filter(m=>m.type==="chapter"&&m.subject===key);
+    return [key,items.length,items.reduce((sum,m)=>sum+(Number(m.totalQ)||0),0)];
+  });
+  try{localStorage.setItem("gs-counts-v56",JSON.stringify({uid:currentUser.id,subjects,full:metas.filter(m=>m.type==="full").length}));}catch(_){}
+}
+function gsLastCounts(){
+  if(!currentUser)return null;
+  try{
+    const data=JSON.parse(localStorage.getItem("gs-counts-v56")||"null");
+    if(data?.uid!==currentUser.id||!Number.isSafeInteger(data.full)||!Array.isArray(data.subjects))return null;
+    return data;
+  }catch(_){return null;}
+}
+function gsActiveAttempts(){
+  if(!currentUser||currentUser.id!==pyqIndexCache?.uid)return [];
+  const all=Object.values(pyqIndexCache.attempts||{});
+  if(gsVerifiedCatalog?.uid!==currentUser.id)return all;
+  return all.filter(a=>a&&gsVerifiedCatalog.ids.has(a.pyqId));
+}
+function gsCatalogPending(){
+  return !currentUser || pyqIndexCache.uid!==currentUser.id || gsVerifiedCatalog?.uid!==currentUser.id;
+}
+function gsHubSyncMessage(failed=false){
+  if(!failed&&!gsCatalogPending())return "";
+  const cached=!!gsLastCounts();
+  const hint=failed?"Sync nahi hua.": "Sync ho raha hai…";
+  return `<div role="status" class="muted" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 2px 10px;font-size:13px">${cached?"Pichhli ginti · ":""}${hint}
+  <button type="button" class="btn btn-sm btn-outline" onclick="hydrateAllTestsPyqSections(true)">Retry</button></div>`;
+}
+function gsPaintHub(failed=false){
+  if(!currentUser || activeTab!=="history" || historyFolder || historySubjectId || pyqViewActive)return;
+  const full=document.getElementById("alltests-pyq-full-slot"),subs=document.getElementById("alltests-pyq-subjects-slot");
+  const pending=gsCatalogPending();
+  if(full)full.innerHTML=gsHubSyncMessage(failed)+buildPyqFullMocksHubHtml(pending);
+  if(subs)subs.innerHTML=buildPyqSubjectsHubHtml(pending);
+}
+function hydrateAllTestsPyqSections(force=false) {
   if (!currentUser) return;
   const token=cbtViewToken();
-  loadPyqIndex(false).then(() => {
-    if(!cbtViewValid(token))return;
-    if (activeTab !== "history" || historyFolder || historySubjectId || pyqViewActive) return;
-    const fullBox = document.getElementById("alltests-pyq-full-slot");
-    const subBox = document.getElementById("alltests-pyq-subjects-slot");
-    if (fullBox) fullBox.innerHTML = buildPyqFullMocksHubHtml();
-    if (subBox) subBox.innerHTML = buildPyqSubjectsHubHtml();
-  });
+  const paint=failed=>{if(cbtViewValid(token))gsPaintHub(failed);};
+  if(force)paint(false);
+  return loadPyqIndex(force,true).then(()=>paint(false),()=>paint(true));
 }
 
+// Keep the strip's horizontal position and reveal the active tab without moving the page.
+function gsKeepFilter(selector, before) {
+  const strip=document.querySelector(selector);
+  const pill=strip?.querySelector(".filter-pill.active");
+  if(!pill)return;
+  strip.scrollLeft=before||0;
+  const viewport=strip.getBoundingClientRect(),rect=pill.getBoundingClientRect();
+  if(rect.left<viewport.left)strip.scrollLeft-=viewport.left-rect.left+6;
+  else if(rect.right>viewport.right)strip.scrollLeft+=rect.right-viewport.right+6;
+  for(const button of strip.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===pill));
+}
+
+
 function renderAllTestsPyqSlotsHtml() {
-  const isLoaded = pyqIndexCache.uid === currentUser.id;
+  const isLoaded = !gsCatalogPending();
   if (!isLoaded) hydrateAllTestsPyqSections();
 
   return `
-    <div id="alltests-pyq-full-slot">${isLoaded ? buildPyqFullMocksHubHtml() : buildPyqFullMocksHubHtml(true)}</div>
+    <div id="alltests-pyq-full-slot">${gsHubSyncMessage()}${isLoaded ? buildPyqFullMocksHubHtml() : buildPyqFullMocksHubHtml(true)}</div>
     <div class="section-title">
       <span>📚 Subject-Wise PYQ Bank</span>
       ${currentUser && currentUser.role === "admin" ? `<button class="btn btn-sm btn-outline" onclick="openPyqUploadStudio('chapter')">+ Upload PYQ</button>` : `<span class="muted" style="font-size:11.5px;font-weight:700;">🔒 Private • Unlimited</span>`}
@@ -532,6 +599,7 @@ function renderAllTestsPyqSlotsHtml() {
 }
 
 function buildPyqFullMocksHubHtml(loading = false) {
+  const counts=loading?gsLastCounts():null;
   const fullMocks = pyqIndexCache.uid === currentUser.id
     ? pyqIndexCache.metas.filter((m) => m.type === "full")
     : [];
@@ -544,7 +612,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
       const cnt = fullMocks.filter((m) => String(m.examType || "").trim().toLowerCase() === eg.key.toLowerCase()).length;
       return `<button type="button" class="pyq-exam-chip" onclick="event.stopPropagation(); openPyqFullMocksView('${escJs(eg.key)}')">
         <span>${eg.icon} ${esc(eg.key)}</span>
-        <span class="pyq-chip-cnt">${cnt}</span>
+        <span class="pyq-chip-cnt">${loading?"…":cnt}</span>
       </button>`;
     })
     .join("");
@@ -562,7 +630,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
             <div style="font-size:12px;color:#fed7aa;margin-top:2px;">
               ${
                 loading
-                  ? "NTPC, Group D, SSC, GD, CPO"
+                  ? (counts?`${counts.full} Sets · Sync…`:"Sets load ho rahe hain…")
                   : `Sectional & Mixed CBT • ${fullMocks.length} Sets (${doneCount} Attempted)`
               }
             </div>
@@ -575,6 +643,7 @@ function buildPyqFullMocksHubHtml(loading = false) {
 }
 
 function buildPyqSubjectsHubHtml(loading = false) {
+  const counts=loading?gsLastCounts():null;
   const chapters = pyqIndexCache.uid === currentUser.id
     ? pyqIndexCache.metas.filter((m) => m.type === "chapter")
     : [];
@@ -582,6 +651,7 @@ function buildPyqSubjectsHubHtml(loading = false) {
   return `
     <div class="folder-grid">
       ${PYQ_SUBJECT_LIST.map((meta) => {
+        const cached=counts?.subjects.find(x=>Array.isArray(x)&&x[0]===meta.key);
         const list = chapters.filter((m) => m.subject === meta.key);
         const totalQs = list.reduce((s, x) => s + (x.totalQ || 0), 0);
         const done = list.filter((m) => Boolean(pyqIndexCache.attempts[m.id])).length;
@@ -590,13 +660,13 @@ function buildPyqSubjectsHubHtml(loading = false) {
           <div class="folder-card anim-in ${list.length === 0 ? "folder-empty" : ""}" onclick="openPyqSubjectView('${escJs(meta.key)}')">
             <div class="folder-card-top">
               <span class="folder-icon" style="background:${meta.bg};color:${meta.color};">${meta.icon}</span>
-              <span class="folder-count-pill">${loading ? "..." : list.length}</span>
+              <span class="folder-count-pill">${loading ? (Number(cached?.[1]) || "…") : list.length}</span>
             </div>
             <div class="folder-name">${esc(meta.key)}</div>
             <div class="folder-sub">
               ${
                 loading
-                  ? "…"
+                  ? (cached?.[1]?`${Number(cached[1])} Ch • ${Number(cached[2])} Qs · Sync…`:"Loading…")
                   : list.length
                   ? `${list.length} Ch • ${totalQs} Qs (${done} Done)`
                   : "No chapters yet"
@@ -636,12 +706,17 @@ async function openPyqFullMocksView(examFilter = "all", force = false) {
   pyqViewActive = true;
   pyqCurrentFullFilter = examFilter || "all";
 
-  const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
+  const needLoad = force || gsCatalogPending();
   if (needLoad) setLoading(true, "Loading PYQ Full Mocks...");
   try {
-    if (needLoad) await loadPyqIndex(force);
+    if (needLoad) await loadPyqIndex(force,true);
     if(!cbtViewValid(screenOwner))return;
     renderPyqFullMocksList();
+  } catch(err){
+    if(!cbtViewValid(screenOwner))return;
+    const retry=pyqCurrentSubject?`openPyqSubjectView('${escJs(pyqCurrentSubject)}',true)`:"openPyqFullMocksView(pyqCurrentFullFilter,true)";
+    if(gsCatalogPending())document.getElementById("main-view").innerHTML=`<div role="alert" class="card">List sync nahi hui. <button class="btn btn-sm btn-outline" onclick="${retry}">Retry</button> <button class="btn btn-sm btn-outline" onclick="switchTab('history')">Back</button></div>`;
+    else showToast("Sync nahi hua. Pehle wali list dikh rahi hai.","warn");
   } finally {
     if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
@@ -676,6 +751,7 @@ function openPyqUnattemptedModal(pyqId) {
 }
 
 function renderPyqFullMocksList() {
+  const priorLeft=document.getElementById("gs-full-strip")?.scrollLeft||0;
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const isAdmin = currentUser && currentUser.role === "admin";
   const allFull = pyqIndexCache.metas.filter((m) => m.type === "full");
@@ -702,13 +778,14 @@ function renderPyqFullMocksList() {
     })
   ].join("");
 
+  const page57=gsPage57("full",pyqCurrentFullFilter,filtered);
   const cardsHtml = filtered.length
-    ? filtered
+    ? page57.items
         .map((m) => {
           const eg = getExamGroupMeta(m.examType);
           const att = pyqIndexCache.attempts[m.id];
           const r = att && att.lastAttempt && att.lastAttempt.result ? att.lastAttempt.result : null;
-          const cardTap = att ? `openPyqReview('${m.id}')` : `openPyqUnattemptedModal('${m.id}')`;
+          const cardTap = att ? `openPyqReview('${escJs(m.id)}')` : `openPyqUnattemptedModal('${escJs(m.id)}')`;
 
           const secChips = m.isMixed
             ? `<span class="pyq-sec-chip pyq-sec-mixed">🔀 Mixed (${m.totalQ || 0} Qs)</span>`
@@ -718,8 +795,8 @@ function renderPyqFullMocksList() {
 
           const rightCol = att
             ? `<div style="text-align:right;flex-shrink:0;line-height:1.15;">
-                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
-                 <div class="muted" style="font-size:10.5px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
+                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${gsScore57(att)==null?"—":gsScore57(att)+"%"}</div>
+                 <div class="muted" style="font-size:10.5px;font-weight:700;">${att.bestPercent==null?"Latest":"Best"} • ${Number(att.attemptCount) || 1} Att</div>
                </div>`
             : `<span class="badge badge-draft" style="flex-shrink:0;">Start &rarr;</span>`;
 
@@ -735,7 +812,7 @@ function renderPyqFullMocksList() {
             : `<span>+${m.marksPerQ} / -${m.negMark}</span>`;
 
           return `
-            <div class="card card-interactive perf-card pyq-clean-card" onclick="${cardTap}">
+            <div class="card card-interactive perf-card pyq-clean-card gs57-link" tabindex="0" role="button" onclick="${cardTap}">
               <div class="pyq-card-top">
                 <div class="pyq-card-badges">
                   <span class="cat-mini-pill" style="background:${eg.bg};color:${eg.color};">${eg.icon} ${esc(m.examType || "Full Mock")}</span>
@@ -779,9 +856,10 @@ function renderPyqFullMocksList() {
       <div class="hero-sub">Real-exam Sectional & Mixed CBT • 100% Private • Unlimited Attempts</div>
     </div>
 
-    <div class="result-switcher">${filterPills}</div>
-    ${cardsHtml}
+    <div class="result-switcher" id="gs-full-strip" style="scroll-behavior:auto">${filterPills}</div>
+    ${page57.controls}${cardsHtml}${page57.controls}
   `;
+  gsKeepFilter("#gs-full-strip",priorLeft);
 }
 
 /* =========================================================
@@ -813,12 +891,17 @@ async function openPyqSubjectView(subjectKey, force = false) {
   pyqCurrentSubject = subjectKey;
   pyqChapterExamTagFilter = "all";
 
-  const needLoad = force || !currentUser || pyqIndexCache.uid !== currentUser.id;
+  const needLoad = force || gsCatalogPending();
   if (needLoad) setLoading(true, `Loading ${subjectKey} PYQs...`);
   try {
-    if (needLoad) await loadPyqIndex(force);
+    if (needLoad) await loadPyqIndex(force,true);
     if(!cbtViewValid(screenOwner))return;
     renderPyqSubjectChapterList();
+  } catch(err){
+    if(!cbtViewValid(screenOwner))return;
+    const retry=pyqCurrentSubject?`openPyqSubjectView('${escJs(pyqCurrentSubject)}',true)`:"openPyqFullMocksView(pyqCurrentFullFilter,true)";
+    if(gsCatalogPending())document.getElementById("main-view").innerHTML=`<div role="alert" class="card">List sync nahi hui. <button class="btn btn-sm btn-outline" onclick="${retry}">Retry</button> <button class="btn btn-sm btn-outline" onclick="switchTab('history')">Back</button></div>`;
+    else showToast("Sync nahi hua. Pehle wali list dikh rahi hai.","warn");
   } finally {
     if(needLoad && cbtViewValid(screenOwner))setLoading(false);
   }
@@ -848,17 +931,18 @@ function renderPyqSubjectChapterList() {
        </div>`
     : "";
 
+  const page57=gsPage57("chapter",[pyqCurrentSubject,pyqChapterExamTagFilter],filtered);
   const listHtml = filtered.length
-    ? filtered
+    ? page57.items
         .map((m) => {
           const att = pyqIndexCache.attempts[m.id];
           const r = att && att.lastAttempt && att.lastAttempt.result ? att.lastAttempt.result : null;
-          const cardTap = att ? `openPyqReview('${m.id}')` : `openPyqUnattemptedModal('${m.id}')`;
+          const cardTap = att ? `openPyqReview('${escJs(m.id)}')` : `openPyqUnattemptedModal('${escJs(m.id)}')`;
 
           const rightCol = att
             ? `<div style="text-align:right;flex-shrink:0;line-height:1.15;">
-                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${att.bestPercent}%</div>
-                 <div class="muted" style="font-size:10.5px;font-weight:700;">Best • ${att.attemptCount || 1} Att</div>
+                 <div style="font-size:15.5px;font-weight:800;color:var(--primary);">${gsScore57(att)==null?"—":gsScore57(att)+"%"}</div>
+                 <div class="muted" style="font-size:10.5px;font-weight:700;">${att.bestPercent==null?"Latest":"Best"} • ${Number(att.attemptCount) || 1} Att</div>
                </div>`
             : `<span class="badge badge-draft" style="flex-shrink:0;">Start &rarr;</span>`;
 
@@ -876,7 +960,7 @@ function renderPyqSubjectChapterList() {
             : "";
 
           return `
-            <div class="card card-interactive perf-card pyq-clean-card" onclick="${cardTap}">
+            <div class="card card-interactive perf-card pyq-clean-card gs57-link" tabindex="0" role="button" onclick="${cardTap}">
               <div class="pyq-card-top">
                 <div class="pyq-card-badges">
                   ${m.examTag ? `<span class="badge badge-completed">${esc(m.examTag)}</span>` : ""}
@@ -920,16 +1004,19 @@ function renderPyqSubjectChapterList() {
     </div>
 
     ${tagPills}
-    ${listHtml}
+    ${page57.controls}${listHtml}${page57.controls}
   `;
 }
 
 async function confirmDeletePyq(pyqId, type) {
   if (!currentUser || currentUser.role !== "admin") return;
-  if (!confirm("Permanently delete this PYQ chapter/set?")) return;
+  const test=pyqIndexCache.metas.find(m=>m.id===pyqId);
+  if(!test||!confirm(`Remove “${test.title}” (${test.totalQ} questions) for everyone? This deletes the paper and removes linked records as members sync. It cannot be undone.`))return;
+  const delOwner=cbtSession();
   setLoading(true, "Deleting PYQ...");
   try {
     await deletePyqFromCloud(pyqId);
+    if(!cbtValid(delOwner))return;
     showToast("PYQ deleted");
     if (type === "full") renderPyqFullMocksList();
     else renderPyqSubjectChapterList();
@@ -955,6 +1042,7 @@ async function startPyqExam(pyqId, opts = {}, deferPaint=false) {
     (instantPack && Array.isArray(instantPack.questions) && instantPack.questions.length ? instantPack.questions : null) ||
     (Object.prototype.hasOwnProperty.call(pyqBankCache, pyqId) ? pyqBankCache[pyqId] : null);
 
+  if(!instantPack && meta && allQs && (meta.updatedAt>Number(pyqBankCacheMetaTs[pyqId]||0)||meta.revision&&cbtBankRevisions.has(pyqId)&&cbtBankRevisions.get(pyqId)!==meta.revision))allQs=null;
   if (instantPack && Array.isArray(instantPack.questions) && instantPack.questions.length) {
     pyqBankCache[pyqId] = instantPack.questions;
   }
@@ -974,7 +1062,7 @@ async function startPyqExam(pyqId, opts = {}, deferPaint=false) {
       }
       allQs = fetchedQs || [];
     }
-    if (!meta || !allQs.length) {
+    if (!meta || meta.retired57 || gsRetired57().has("pyq_"+pyqId) || !allQs.length || meta.totalQ && Number(meta.totalQ)!==allQs.length || !cbtVerifyBankRows(allQs).questions) {
       showToast("No questions found in this test.", "warn");
       return;
     }
@@ -1689,7 +1777,7 @@ async function finalizePyqExam(isAuto) {
 
   // Agar sirf "Retry Wrong Only" mini-practice thi, official record overwrite mat karo!
   if (pyqRun.isWrongRetry) {
-    recordDailyPracticeProgress(attempted);
+    recordDailyPracticeProgress(attempted,"pyq_"+meta.id);
     const retrySnapshot = {
       meta,
       totalQ,
@@ -1740,6 +1828,8 @@ async function finalizePyqExam(isAuto) {
     lastSubmittedAt: Date.now(),
     history: nextHistory,
     lastAttempt: {
+      answerKey:Object.fromEntries(pyqRun.sections.flatMap(s=>s.questions.map(q=>[q.id,q.correct]))),
+      bankRevision:meta.revision??null,
       startedAt: pyqRun.startedAt,
       submittedAt: Date.now(),
       answers: pyqRun.answers,
@@ -1770,7 +1860,7 @@ async function finalizePyqExam(isAuto) {
     persisted = true;
     if (!cbtValid(session)) return;
     attemptDoc = saved.data;
-    if (saved.fresh) recordDailyPracticeProgress(attempted);
+    if (saved.fresh) recordDailyPracticeProgress(attempted,"pyq_"+meta.id);
     pyqIndexCache.attempts[meta.id] = attemptDoc;
     cbtSavePyqIndexSessionCache();
     const targetId = meta.id;
@@ -1868,7 +1958,9 @@ async function openPyqReview(pyqId) {
 function openPyqReviewViewer(mode = "solution", statusFilter = "all", jumpQId = null) {
   const meta = pyqIndexCache.metas.find((m) => m.id === pyqReviewId);
   const attDoc = pyqIndexCache.attempts[pyqReviewId];
-  const questions = getOrderedPyqQuestions(meta, pyqBankCache[pyqReviewId] || []);
+  const review=cbtVerifyBankRows(pyqBankCache[pyqReviewId]||[],attDoc);
+  if(!review.questions||attDoc?._idConflict){gsReviewMismatch57(meta,attDoc);return;}
+  const questions = getOrderedPyqQuestions(meta, review.questions);
   if (!meta || !attDoc || !attDoc.lastAttempt || !questions.length) {
     showToast("Could not load questions.", "warn");
     return;
@@ -1957,7 +2049,9 @@ function renderPyqReviewScreen() {
   if (typeof cbtSetNavActiveTab === "function") cbtSetNavActiveTab("history");
   const meta = pyqIndexCache.metas.find((m) => m.id === pyqReviewId);
   const attDoc = pyqIndexCache.attempts[pyqReviewId];
-  const questions = getOrderedPyqQuestions(meta, pyqBankCache[pyqReviewId] || []);
+  const review=cbtVerifyBankRows(pyqBankCache[pyqReviewId]||[],attDoc);
+  if(!review.questions||attDoc?._idConflict){gsReviewMismatch57(meta,attDoc);return;}
+  const questions = getOrderedPyqQuestions(meta, review.questions);
 
   if (!meta || !attDoc || !attDoc.lastAttempt || !attDoc.lastAttempt.result) {
     return switchTab("history");
@@ -2013,7 +2107,7 @@ function renderPyqReviewScreen() {
 
   // Active stats (Overall or Selected Section)
   let viewStats = {
-    label: `Attempts: ${attDoc.attemptCount} • 1st: ${attDoc.firstPercent}% → Best: ${attDoc.bestPercent}%`,
+    label: `Attempts: ${Number(attDoc.attemptCount)||1} • 1st: ${attDoc.firstPercent??"—"} • ${attDoc.bestPercent==null?"Latest":"Best"}: ${gsScore57(attDoc)==null?"—":gsScore57(attDoc)+"%"}`,
     scopePill: `${r.totalQ} Qs`,
     totalQ: r.totalQ,
     attempted: r.attempted,
@@ -2289,25 +2383,27 @@ function renderPyqStatsWidget(containerId) {
     const box = document.getElementById(containerId);
     if (!box || !currentUser) return;
     const daily = getDailyPracticeStats();
-    const attList = Object.values((pyqIndexCache && pyqIndexCache.attempts) || {});
+    const attList = gsActiveAttempts();
     const fullAtts = attList.filter((a) => a.type === "full");
     const chapAtts = attList.filter((a) => a.type === "chapter");
 
     const goalPct = Math.min(100, Math.round((daily.todaySolved / 50) * 100));
 
     // Exam-wise full mock readiness
-    const examReadiness = {};
+    const examReadiness = Object.create(null);
     fullAtts.forEach((a) => {
       const k = a.examType || "Other";
+      const best=gsScore57(a);if(best==null)return;
       if (!examReadiness[k]) examReadiness[k] = { count: 0, bestSum: 0 };
+      if(a.bestPercent==null)examReadiness[k].legacy=true;
       examReadiness[k].count++;
-      examReadiness[k].bestSum += Number(a.bestPercent) || 0;
+      examReadiness[k].bestSum += best;
     });
 
     const readinessPills = Object.entries(examReadiness)
       .map(([k, v]) => {
         const avg = Math.round(v.bestSum / v.count);
-        return `<span class="chip ready" style="cursor:pointer;" onclick="openPyqFullMocksView('${escJs(k)}')">${esc(k)}: ${avg}% Avg (${v.count})</span>`;
+        return `<span class="chip ready" style="cursor:pointer;" onclick="openPyqFullMocksView('${escJs(k)}')">${esc(k)}: ${avg}% ${v.legacy?"Avg":"Best avg"} (${v.count})</span>`;
       })
       .join("");
 
@@ -2315,13 +2411,13 @@ function renderPyqStatsWidget(containerId) {
       <div class="card" style="background:linear-gradient(135deg,#fffbeb,#fff);border-color:#fde68a;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
           <div>
-            <strong style="font-size:14px;color:#92400e;">🔥 Daily PYQ & Practice Goal</strong>
+            <strong class="gs57-goal" style="font-size:14px;color:#92400e;">🔥 Daily PYQ & Practice Goal</strong>
             <div class="muted" style="font-size:12px;">Solved Today: <b>${daily.todaySolved} / 50 Qs</b> • Streak: <b>${daily.streak} ${daily.streak === 1 ? "Day" : "Days"}</b></div>
           </div>
           <button class="btn btn-sm btn-warn" onclick="openPyqFullMocksView('all')">Practice &rarr;</button>
         </div>
         <div class="mastery-bar-track" style="height:8px;background:#fef3c7;">
-          <div class="mastery-bar-fill" style="width:${Math.max(4, goalPct)}%;background:linear-gradient(90deg,#f59e0b,#ea580c);"></div>
+          <div class="mastery-bar-fill" style="width:${goalPct}%;background:linear-gradient(90deg,#f59e0b,#ea580c);"></div>
         </div>
         <div class="meta-row" style="margin:9px 0 0;">
           <span>📚 PYQ Chapters Done: <b>${chapAtts.length}</b></span>
@@ -2349,4 +2445,178 @@ function renderPyqStatsWidget(containerId) {
       paintWidget();
     });
   }
+}
+
+// The only deletion authority is an explicit, committed retirement marker.
+// A missing document, incomplete query or offline snapshot is never enough.
+function gsRetired57(){
+ const shelf=gsShelf57();
+ return shelf.retired??=new Map();
+}
+function gsMarker57(kind,id){
+ return kind==='group'?id:kind+'_'+id;
+}
+function gsPublished57(rows,snap,kind){
+ if(!currentUser)return rows;
+ const verified=!!snap?.metadata&&!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites;
+ const visible=[];
+ for(const m of rows){
+   if(m?.retired57===kind && m.status==='deleted'){
+     if(verified)gsRemember57(kind,m.id);
+   }else visible.push(m);
+ }
+ return visible;
+}
+function gsRemember57(kind,id){
+ const x=gsShelf57(),base=gsMarker57(kind,id);
+ if(gsRetired57().has(base))return;
+ gsRetired57().set(base,{kind,id});
+ x.memo=null;x.requested.delete(base);x.errors.delete(id);x.missing.delete(base);
+ if(kind==='pyq'){
+   delete pyqBankLoadPromises[id];
+   delete pyqBankCache[id];delete pyqBankCacheMetaTs[id];x.lru.delete(id);
+   cbtBankRevisions.delete(id);statsBankStates.delete(id);
+   if(pyqIndexCache.uid===currentUser.id && pyqIndexCache.attempts[id]){
+     gsPurgeOwn57(id);
+     delete pyqIndexCache.attempts[id];
+   }
+ }else if(kind==='group'&&examSubjectId!==id){
+   for(const bucket of ['attempts','attemptStatuses','sets','setStatuses']){
+     for(const key of Object.keys(db[bucket]||{})){
+       if(db[bucket][key]?.subjectId===id || db.users.some(u=>key===id+'_'+u.id))delete db[bucket][key];
+     }
+   }
+ }
+ const owner=cbtSession();
+ if(!x.cleanTimer)x.cleanTimer=setTimeout(()=>{x.cleanTimer=null;if(cbtValid(owner))gsCleanProgress57();},100);
+}
+function gsPurgeOwn57(id){
+ const x=gsShelf57(),owner=cbtSession();
+ if(!gsRetired57().has('pyq_'+id)||!cbtValid(owner))return;
+ const running=x.purging??=new Set(); if(running.has(id))return;
+ running.add(id);
+ gsRead57(()=>fs.runTransaction(async tx=>{
+   const marker=await tx.get(fs.collection('pyqMeta').doc(id));
+   const r=marker.exists&&marker.data();
+   if(!cbtValid(owner)||r?.retired57!=='pyq'||r.status!=='deleted')return;
+   const ref=fs.collection('personal').doc(owner.uid).collection('pyqAttempts').doc(id);
+   const doc=await tx.get(ref);
+   if(!cbtValid(owner)||!doc.exists)return;
+   const a=doc.data();
+   if((a.pyqId&&a.pyqId!==id)||(a.lastSubmittedAt||0)>r.removedAt)return;
+   tx.delete(ref);
+ }),()=>cbtValid(owner)).catch(()=>{if(cbtValid(owner))showToast('A deleted result will be cleaned on the next sync.','warn')}).finally(()=>running.delete(id));
+}
+function gsCleanProgress57(){
+ if(!currentUser||!cbtCloudSync.loaded||cbtCloudSync.uid!==currentUser.id||!gsRetired57().size)return;
+ const d=cbtCloudSyncGet(), patch={},b=structuredClone(d.blitz||{}),days={...d.daily};
+ const byBase=new Map(gsRetired57()),active=new Set([
+   ...pyqIndexCache.metas.map(m=>'pyq_'+m.id),
+   ...db.subjects.map(m=>m.id),...((pqCache?.list||[]).map(m=>'pq_'+m.id))
+ ]);
+ for(const k of byBase.keys())active.delete(k);
+ function removed(key){
+   for(let i=key.lastIndexOf('_');i>0;i=key.lastIndexOf('_',i-1)){
+     const prefix=key.slice(0,i);
+     if(active.has(prefix))return false;
+     if(byBase.has(prefix))return true;
+   }
+   return false;
+ }
+ for(const key of ['stars','leitner']){
+   const entries=Object.keys(d[key]||{}).filter(removed);
+   if(entries.length){
+     patch[key]={...d[key]};
+     for(const k of entries)delete patch[key][k];
+   }
+ }
+ let dirty=false;
+ for(const key of Object.keys(b.history||{})){
+   if(removed(key.replace(/^grp_/,''))){delete b.history[key];dirty=true;}
+ }
+ for(const [base,m] of byBase){
+   const tag=m.kind==='group'?'grp_'+m.id:base;
+   if(b.chapCounts&&Object.hasOwn(b.chapCounts,tag)){delete b.chapCounts[tag];dirty=true;}
+   const credits=b.byTest57?.[base];
+   if(credits){
+     for(const [day,count] of Object.entries(credits)){
+       if(days[day])days[day]=Math.max(0,days[day]-count);
+       if(days[day]===0)delete days[day];
+     }
+     delete b.byTest57[base];dirty=true;patch.daily=days;
+   }
+ }
+ if(dirty)patch.blitz=b;
+ if(Object.keys(patch).length)cbtCloudSyncSave(patch,true);
+}
+async function gsDeletePaper57(id){
+ const owner=cbtSession(),m=pyqIndexCache.metas.find(r=>r.id===id);
+ if(!cbtValid(owner)||currentUser.role!=='admin'||!m||pyqRun?.sections&&pyqActiveMeta?.id===id)throw Error('Cannot delete');
+ const ref=fs.collection('pyqMeta').doc(id),bank=fs.collection('pyqBank').doc(id);
+ await fs.runTransaction(async tx=>{
+   const snap=await tx.get(ref), data=snap.exists&&snap.data();
+   if(!cbtValid(owner)||!data||data.retired57||(data.revision??data.updatedAt)!==(m.revision??m.updatedAt)||data.title!==m.title)throw Error('Test changed');
+   const now=Date.now();
+   tx.delete(bank);
+   tx.set(ref,{retired57:'pyq',status:'deleted',createdAt:now,removedAt:now,updatedAt:now});
+ });
+ if(!cbtValid(owner))return;
+ gsRemember57('pyq',id);
+ pyqIndexCache.metas=pyqIndexCache.metas.filter(m=>m.id!==id);
+ if(gsVerifiedCatalog?.uid===owner.uid)gsRecordCatalog(gsVerifiedCatalog.metas.filter(m=>m.id!==id),{metadata:{fromCache:false}});
+ cbtSavePyqIndexSessionCache();gsCleanProgress57();
+}
+async function gsDeleteGroup57(id){
+ const owner=cbtSession(),s=db.subjects.find(t=>t.id===id);
+ if(!cbtValid(owner)||currentUser.role!=='admin'||s?.status!=='completed'||examSubjectId||cbtNet.pending)return;
+ if(!confirm(`Delete completed test “${s.title}” and its sets, scores and ranking for all members? This cannot be undone.`))return;
+ setLoading(true,'Checking saved records…');
+ try{
+   const ref=fs.collection('subjects').doc(id), refs=new Map(),buckets=['sets','setStatus','attempts','attemptStatus'];
+   for(const name of buckets){
+     const snap=await fs.collection(name).where('subjectId','==',id).get({source:'server'});
+     if(!cbtValid(owner)||snap.metadata.fromCache)throw Error('Server unavailable');
+     for(const d of snap.docs){
+       if(d.data().subjectId!==id||!d.id.startsWith(id+'_'))throw Error('Unexpected record');
+       refs.set(d.ref.path,d.ref);
+     }
+   }
+   if(refs.size>400)throw Error('Large group needs review');
+   if(!cbtValid(owner)||!confirm(`Final check · ${s.title}\n${refs.size} associated records. Remove this test permanently?`))return;
+   await fs.runTransaction(async tx=>{
+     const head=await tx.get(ref),cur=head.exists&&head.data();
+     if(!cur||cur.status!=='completed'||cur.updatedAt!==s.updatedAt||cur.title!==s.title)throw Error('Test changed');
+     for(const r of refs.values()){
+       const found=await tx.get(r);
+       if(!found.exists||found.data().subjectId!==id)throw Error('Record changed');
+     }
+     if(!cbtValid(owner))throw Error('Session changed');
+     for(const r of refs.values())tx.delete(r);
+     const now=Date.now();
+     tx.set(ref,{status:'deleted',archived:true,retired57:'group',removedAt:now,updatedAt:now,createdAt:now});
+   });
+   if(!cbtValid(owner))return;
+   gsRemember57('group',id);db.subjects=db.subjects.filter(t=>t.id!==id);
+   gsCleanProgress57();saveCoreCache();showToast('Completed test removed.','success');
+   if(activeTab==='history')renderHistoryTab();
+ }catch(_){if(cbtValid(owner))showToast('Delete not confirmed. Sync and check your permissions.','warn');}
+ finally{if(cbtValid(owner))setLoading(false);}
+}
+
+
+
+function gsCredits57(items,answers){
+ const counts=Object.create(null);
+ for(const v of items||[]){
+   if(!answers?.[v.uidKey||v.qKey||v.id])continue;
+   const base=v.subId||v.chapKey?.replace(/^grp_/,'');
+   if(base)counts[base]=(counts[base]||0)+1;
+ }
+ return counts;
+}
+
+function gsScore57(a){
+  const r=a?.lastAttempt?.result;
+  const n=a?.bestPercent??r?.percent??(r?.maxMarks>0&&r?.marks!=null?Math.round(r.marks*100/r.maxMarks):null);
+  return n!=null&&Number.isFinite(Number(n))?Number(n):null;
 }

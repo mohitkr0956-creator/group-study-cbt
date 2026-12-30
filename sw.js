@@ -1,4 +1,4 @@
-const CACHE_NAME = "gapshap-cbt-v55";
+const CACHE_NAME = "gapshap-cbt-v57";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -22,14 +22,10 @@ const APP_SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  self.skipWaiting();
   e.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      await Promise.all(
-        APP_SHELL.map((path) =>
-          cache.add(new Request(path, { cache: "reload" })).catch(() => {})
-        )
-      );
+      // Do not activate a partial app shell. The previous worker survives failure.
+      await cache.addAll(APP_SHELL.map(path=>new Request(path,{cache:"reload"})));
       const cdn = "https://www.gstatic.com/firebasejs/13.4.0/firebase-";
       await Promise.all(
         ["app", "auth", "firestore"].map(async (part) => {
@@ -37,9 +33,13 @@ self.addEventListener("install", (e) => {
           try {
             const res = await fetch(url, { cache: "force-cache", credentials: "omit" });
             if (res && res.ok) await cache.put(url, res);
-          } catch (_) {}
+          } catch (_) {
+            const prior=await caches.match(url);
+            if(prior)await cache.put(url,prior);
+          }
         })
       );
+      await self.skipWaiting();
     })
   );
 });
@@ -85,14 +85,17 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // 2. App shell HTML / CSS / JS -> Cache-First with silent background refresh (0ms launch!)
+  // 2. App shell HTML / CSS / JS -> Keep a consistent release until the next complete install
   if (url.origin === self.location.origin) {
+    const known=APP_SHELL.some(path=>new URL(path,self.registration.scope).pathname===url.pathname);
+    if(!known && e.request.mode!=="navigate")return;
     e.respondWith(
       caches.open(CACHE_NAME).then((cache) =>
         cache.match(e.request).then((cached) => {
+          if(cached && known)return cached;
           const netFetch = fetch(e.request)
             .then((res) => {
-              if (res && res.ok) cache.put(e.request, res.clone());
+              if (known && !url.search && res && res.ok) cache.put(e.request, res.clone()).catch(()=>{});
               return res;
             })
             .catch(() => null);

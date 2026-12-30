@@ -258,7 +258,7 @@ async function gsPublish(){
         const meta={...cfg,...p.settings,id,examType,type:"full",subject:"",title:j.title,examTag:j.examTag||cfg.examTag,
           isMixed:p.isMixed,totalQ:j.n,sectionsMeta:p.sectionsMeta,createdAt:now,updatedAt:now};
         if(!active())return;
-        await savePyqToCloud(meta,p.questions,{createOnly:true});
+        await gsCreateMock57(meta,p.questions,active);
         j.done=true;j.error="";
         if(!active())return;
       }catch(err){
@@ -313,3 +313,15 @@ async function gsRepairNTPC(input){
   }catch(e){if(current())showToast(e.message,"warn");}
 }
 
+
+async function gsCreateMock57(meta,questions,active){
+  for(let depth=0;depth<24;depth++){
+    if(!active())throw Error("Session changed");
+    try{return await savePyqToCloud(meta,questions,{createOnly:true});}
+    catch(err){
+      if(err.code!=="gs-retired")throw err;
+      meta.id="pyq_f_"+(await gsDigest(meta.id+"|reupload|"+err.removedAt)).slice(0,40);
+    }
+  }
+  throw Error("Too many deleted versions. Review this file separately.");
+}

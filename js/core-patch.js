@@ -560,7 +560,7 @@ window.finalizeSubjectExam = async function (subId, isAuto) {
     try {
       if (typeof statsLoadedForUid !== "undefined") statsLoadedForUid = null;
     } catch (_) {}
-    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted);
+    if (typeof recordDailyPracticeProgress === "function") recordDailyPracticeProgress(attempted,subId);
     if (typeof cbtClearExamShield === "function") cbtClearExamShield("live");
     if (typeof cbtClearClockHighWater === "function") cbtClearClockHighWater(`live_${subId}`);
 
