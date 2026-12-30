@@ -3504,29 +3504,26 @@ html[data-theme="dark"] {
   --gs-pass57:#50e0ad; --gs-fail57:#ff879c; --gs-skip57:#ffca63; --gs-star57:#cfabff;
   --gs-ink57:#0a1323; --gs-ring57:#b4c6ff;
 }
-html .cbt-qstrip-bar .cbt-qchip {
-  position:relative;flex:0 0 auto;width:auto;min-width:38px;height:38px;
-  padding:0 6px;border-radius:999px;font-variant-numeric:tabular-nums;
+/* Keep the original review circles, plain skipped number and current ring. */
+html[data-theme="dark"] .cbt-qstrip-bar .cbt-qchip.st-right {
+  background:var(--gs-pass57);border-color:var(--gs-pass57);color:var(--gs-ink57)
 }
-html .cbt-qstrip-bar .cbt-qchip.st-right {--gs-status57:var(--gs-pass57);--gs-sign57:"✓"}
-html .cbt-qstrip-bar .cbt-qchip.st-wrong {--gs-status57:var(--gs-fail57);--gs-sign57:"×"}
-html .cbt-qstrip-bar .cbt-qchip.st-skip {--gs-status57:var(--gs-skip57);--gs-sign57:"–"}
-html .cbt-qstrip-bar .cbt-qchip:is(.st-right,.st-wrong,.st-skip) {
-  background:var(--gs-status57);border-color:var(--gs-status57);color:var(--gs-ink57);box-shadow:none;
+html[data-theme="dark"] .cbt-qstrip-bar .cbt-qchip.st-wrong {
+  background:var(--gs-fail57);border-color:var(--gs-fail57);color:var(--gs-ink57)
 }
-html .cbt-qstrip-bar .cbt-qchip:is(.st-right,.st-wrong,.st-skip)::after {
-  position:absolute;right:-4px;bottom:-3px;content:var(--gs-sign57);pointer-events:none;
-  display:grid;place-items:center;font:bold 12px/1 Arial,sans-serif;
-  width:14px;height:14px;border-radius:50%;color:var(--gs-status57);
-  background:var(--gs-ink57);border:1px solid var(--gs-status57);
+html[data-theme="dark"] .cbt-qstrip-bar .cbt-qchip.st-skip {
+  background:#334155;border-color:#94a3b8;color:#f8fafc
 }
-html .cbt-qstrip-bar .cbt-qchip.is-current,html .palette-grid .q-dot.current {
+html .cbt-qstrip-bar {position:relative;scroll-padding-inline:8px}
+html .cbt-qstrip-bar.gs58-long {scroll-snap-type:none;overflow-anchor:none}
+html .cbt-qstrip-bar.gs58-long .cbt-qchip {flex:0 0 44px;width:44px;height:44px;font-size:11px;padding:0}
+html .palette-grid .q-dot.current {
   outline:2.5px solid var(--gs-ring57);outline-offset:2px;transform:none;
 }
 html .cbt-qstrip-bar .cbt-qchip:focus-visible,html .palette-grid .q-dot:focus-visible {
   outline:3px dashed var(--gs-ring57);outline-offset:2px;
 }
-html .cbt-qstrip-bar {gap:10px;padding-block:8px;position:relative;scroll-padding-inline:10px}
+
 html .cbt-qstrip-bar .cbt-qchip:disabled {opacity:.5}
 html .palette-grid .q-dot.st-answered {--gs-live57:var(--gs-pass57)}
 html .palette-grid .q-dot.st-unanswered {--gs-live57:var(--gs-fail57)}
@@ -3543,9 +3540,7 @@ html .legend-item .leg-dot[style*="--purple"] {background:var(--gs-star57)!impor
 html .option-btn.opt-correct .opt-key {background:var(--gs-pass57);border-color:var(--gs-pass57);color:var(--gs-ink57)}
 html .option-btn.opt-wrong .opt-key {background:var(--gs-fail57);border-color:var(--gs-fail57);color:var(--gs-ink57)}
 html[data-theme="dark"] .option-btn.selected:not(.opt-correct,.opt-wrong) .opt-key {background:#b6bfff;color:#121933;border-color:#b6bfff}
-@media(pointer:coarse){
-  html .cbt-qstrip-bar .cbt-qchip {height:44px;min-width:44px}
-}
+
 @media(prefers-reduced-motion:reduce){
   html .cbt-qstrip-bar,html .cbt-qstrip-bar .cbt-qchip,html .palette-grid .q-dot {transition:none;scroll-behavior:auto}
 }
@@ -3560,3 +3555,13 @@ html .cbt-qstrip-bar .cbt-qchip {transition:transform .12s ease-out}
 @media(prefers-reduced-motion:reduce){html .cbt-qstrip-bar .cbt-qchip{transition:none}}
 
 
+
+.gs58-pulse,.gs58-line {display:inline-block;background:currentColor;opacity:.1;border-radius:9px;vertical-align:middle}
+.gs58-pulse {width:1.35em;height:.85em}
+.gs58-line {display:block;height:32px}
+#stats-vault-root[aria-busy="true"] .vault-launch-panel button,
+#stats-vault-root[aria-busy="true"] button[onclick="startLeitnerDueQuiz()"] {opacity:.65;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+  .gs58-pulse,.gs58-line,#stats-vault-root[aria-busy="true"] .vault-launch-panel button{animation:gs58pulse .85s ease-in-out infinite alternate}
+  @keyframes gs58pulse{to{opacity:.38}}
+}

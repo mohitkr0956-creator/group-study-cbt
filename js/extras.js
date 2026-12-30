@@ -2629,7 +2629,7 @@ function cbtUvNext() {
 
 function cbtUvPickOption(uidKey, opt) {
   if (!cbtUvActive || !cbtUvState || cbtUvState.mode !== "practice" || cbtUvState.finished) return;
-  if (!uidKey || cbtUvState.localPicks[uidKey]) return;
+  if (!uidKey || !cbtUvState.items[cbtUvState.idx]?.q || cbtUvState.localPicks[uidKey]) return;
   if (typeof haptic === "function") haptic(12);
 
   cbtUvState.localPicks[uidKey] = opt;
@@ -2736,6 +2736,7 @@ function cbtUvOpenSolutionsFromSummary() {
   if (typeof haptic === "function") haptic(10);
   if(!cbtUvState.preserveOrigChips){
     // Display this practice run only. Never write its selections back to the source exam.
+    cbtUvState.review58=true;
     cbtUvState.items=cbtUvState.items.map(item=>{
       const pick=cbtUvState.localPicks[item.uidKey]||null;
       return {...item,marksBadgeText:"",examChosen:pick,examStatus:!pick?"skipped":pick===item.q.correct?"right":"wrong"};
@@ -2754,6 +2755,11 @@ function cbtUvBuildCardHtml(idx, isPreview = false) {
   const list = st.items;
   const item = list[idx];
   const q = item.q;
+  if(!q&&item.group58){
+    if(!isPreview)gsLoadSlot58(st,item.group58);
+    if(item.group58.failed)return '<div class="card cbt-uv-card" role="alert">Test unavailable or changed. <button class="btn btn-outline" onclick="gsRetrySlot58()">Retry</button></div>';
+    return '<div class="cbt-uv-card stats-geometry" aria-busy="true"><i></i><i></i><i></i><i></i></div>';
+  }
   const total = list.length;
   const isPractice = st.mode === "practice";
   const showTopFinish = isPractice && st.showFinishSummary;
@@ -2929,15 +2935,12 @@ function cbtUvRenderScreen() {
   const cardHtml = cbtUvBuildCardHtml(st.idx, false);
 
   const shellSig = `${st.source}|${st.mode}|${st.title}|${total}`;
-  const chipStart=Math.floor(st.idx/50)*50;
-  const chipNav=total>50?`<button type="button" class="cbt-qchip" aria-label="Previous 50" ${chipStart===0?'disabled':''} onclick="cbtUvJumpTo(${Math.max(0,chipStart-50)})">‹</button>`:'';
-  const chipTail=total>50?`<button type="button" class="cbt-qchip" aria-label="Next 50" ${chipStart+50>=total?'disabled':''} onclick="cbtUvJumpTo(${Math.min(total-1,chipStart+50)})">›</button>`:'';
   const existingStage = document.getElementById("cbt-uv-stage");
   const existingStrip = document.getElementById("cbt-uv-strip");
   const existingFooter = document.getElementById("cbt-uv-footer");
 
   // Fast incremental update when header + round strip + fixed footer are already mounted!
-  if (existingStage && existingStrip && existingFooter && existingStage.dataset.shellSig === shellSig && existingStrip.dataset.range===String(chipStart)) {
+  if (existingStage && existingStrip && existingFooter && existingStage.dataset.shellSig === shellSig) {
     existingStage.innerHTML = cardHtml;
     existingFooter.innerHTML = footerHtml;
     const countEl = document.getElementById("cbt-uv-top-count");
@@ -2946,7 +2949,8 @@ function cbtUvRenderScreen() {
     if (subEl) subEl.textContent = modeSubText;
     const prevCur = existingStrip.querySelector(".cbt-qchip.is-current");
     if (prevCur){prevCur.classList.remove("is-current");prevCur.removeAttribute("aria-current");}
-    const nextCur = existingStrip.children[st.idx-chipStart+(chipNav?1:0)];
+    if(!existingStrip.querySelector(`[data-index="${st.idx}"]`))gsStrip58(existingStrip,st,true);
+    const nextCur=existingStrip.querySelector(`[data-index="${st.idx}"]`);
     if (nextCur) {
       nextCur.classList.add("is-current");
       nextCur.setAttribute("aria-current","step");
@@ -2957,16 +2961,6 @@ function cbtUvRenderScreen() {
   }
 
   // Initial mount: Sticky Dark Header + Round Strip + Clipped Card Stage + Fixed Bottom Footer
-  const stripHtml = list.slice(chipStart,chipStart+50)
-    .map((it, local) => {
-      const i=local+chipStart;
-      const [cls,label]=gsChip57(st,it);
-      const curCls = i === st.idx ? "is-current" : "";
-      const chipNum = st.preserveOrigChips ? it.qNum : i + 1;
-      return `<button type="button" class="cbt-qchip ${cls} ${curCls}" ${curCls?'aria-current="step"':''} aria-label="Q${esc(String(chipNum))} · ${label}" onclick="cbtUvJumpTo(${i})">${esc(String(chipNum))}</button>`;
-    })
-    .join("");
-
   const topRightHtml = showTopFinish
     ? `<button type="button" class="btn btn-sm btn-success" onclick="cbtUvFinishPractice()">Finish ✓</button>`
     : `<span id="cbt-uv-top-count" class="timer-pill">Q ${st.idx + 1}/${total}</span>`;
@@ -2986,7 +2980,7 @@ function cbtUvRenderScreen() {
     </div>
 
     <div class="cbt-uv-strip-wrap">
-      <div id="cbt-uv-strip" data-range="${chipStart}" class="cbt-qstrip-bar">${chipNav}${stripHtml}${chipTail}</div>
+      <div id="cbt-uv-strip" class="cbt-qstrip-bar"></div>
     </div>
 
     <div class="exam-body">
@@ -2996,6 +2990,7 @@ function cbtUvRenderScreen() {
     <div id="cbt-uv-footer" class="exam-footer exam-footer-2">${footerHtml}</div>`;
 
   const uvStripEl = document.getElementById("cbt-uv-strip");
+  gsStrip58(uvStripEl,st,true);
   cbtTbScrollChipIntoView(uvStripEl, false);
   cbtTbBindDesktopStripScroll(uvStripEl);
 }
@@ -3338,5 +3333,36 @@ function gsRefreshChip57(btn,st,item){
   btn.classList.remove('st-right','st-wrong','st-skip');
   if(cls)btn.classList.add(cls);
   btn.setAttribute('aria-label','Q'+btn.textContent+' · '+label);
+}
+
+
+// Normal exams use the original continuous strip. For very long practice lists
+// only the visible region and a buffer on either side have DOM buttons.
+function gsStrip58(bar,st,center=false){
+  if(!bar||!st||!bar.isConnected)return;
+  const n=st.items.length, big=n>300;
+  const gap=parseFloat(getComputedStyle(bar).columnGap)||0;
+  const pitch=big?44+gap:0;
+  const pos=center?st.idx:Math.floor(bar.scrollLeft/pitch);
+  const cap=big?Math.max(80,Math.ceil(bar.clientWidth/pitch)+50):n;
+  const start=big?Math.max(0,Math.min(n-cap,pos-25)):0,end=Math.min(n,start+cap);
+  if(!center&&bar.dataset.start===String(start))return;
+  const spacer=count=>count?`<i aria-hidden="true" style="flex:0 0 ${count*pitch-gap}px"></i>`:'';
+  const oldLeft=bar.scrollLeft;
+  const chip=(it,i)=>{
+    const [cls,label]=gsChip57(st,it),cur=i===st.idx;
+    const number=esc(String(st.preserveOrigChips?it.qNum:i+1));
+    return `<button type="button" data-index="${i}" class="cbt-qchip ${cls} ${cur?'is-current':''}" ${cur?'aria-current="step"':''} aria-label="Q${number} · ${label}" onclick="cbtUvJumpTo(${i})">${number}</button>`;
+  };
+  bar.dataset.start=start;
+  bar.innerHTML=spacer(start)+st.items.slice(start,end).map((it,i)=>chip(it,start+i)).join('')+spacer(n-end);
+  if(big){
+    bar.classList.add('gs58-long');
+    bar.scrollLeft=center?Math.max(0,st.idx*pitch-bar.clientWidth/2+22):oldLeft;
+    if(!bar.onscroll)bar.onscroll=()=>{
+      if(bar.gsFrame)return;
+      bar.gsFrame=requestAnimationFrame(()=>{bar.gsFrame=0;gsStrip58(bar,st);});
+    };
+  }
 }
 

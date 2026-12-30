@@ -662,7 +662,7 @@ function cbtGetCurrentRenderedRoute() {
     if (u.source === "vault") {
       return {
         ...baseUv,
-        selectedTests57:[...gsShelf57().requested],
+        selectedTests57:[...new Set(u.items.map(v=>v.subId))],
         vaultSourceFilter: typeof vaultSourceFilter !== "undefined" ? vaultSourceFilter : "all",
         vaultCategoryFilter: typeof vaultCategoryFilter !== "undefined" ? vaultCategoryFilter : "all",
         vaultFilter: typeof vaultFilter !== "undefined" ? vaultFilter : "all",
@@ -1414,8 +1414,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
             if (route.vaultSubjectFilter) vaultSubjectFilter = route.vaultSubjectFilter;
             window.__cbtUvFromRefresh = true;
             try {
-              await gsLoadVault57(-1,route.selectedTests57||gsVaultList57(collectMyVaultAndStats()).map(r=>r.id));
-              if(active())await openVaultQuickViewer(restoreMode);
+              if(active())await openVaultQuickViewer(restoreMode,route);
             } finally { window.__cbtUvFromRefresh = false; }
             applyUvStateAfterOpen();
           } else throw Error("Viewer unavailable");
