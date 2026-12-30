@@ -1189,6 +1189,13 @@ function cbtRestoreRouteFast(route, opts = {}) {
         } else if (t === "history") {
           if (typeof cbtHydratePyqIndexFromSession === "function") cbtHydratePyqIndexFromSession();
           renderHistoryTab();
+          // Back already has a usable hub. Pending catalogues hydrate their own
+          // slots. Leave navigation free for a second tap during a slow refresh.
+          if (!forceFresh && !cbtEntering) {
+            if (!gsCatalogPending() && pyqIndexCache._hasSlimAttempts) hydrateAllTestsPyqSections();
+            break;
+          }
+          if (targetScrollY) cbtRestoreScroll(targetScrollY);
           asyncPromise=loadPyqIndex(forceFresh&&!cbtEntering,false)
             .then(()=>{if(active())renderHistoryTab();});
         } else if (t === "stats" && typeof renderStatsTab === "function") {
@@ -1199,6 +1206,7 @@ function cbtRestoreRouteFast(route, opts = {}) {
           if (route.vaultSubjectFilter && typeof vaultSubjectFilter !== "undefined") vaultSubjectFilter = route.vaultSubjectFilter;
           if (typeof cbtHydratePyqIndexFromSession === "function") cbtHydratePyqIndexFromSession();
           asyncPromise=renderStatsTab(false);
+          if (targetScrollY && document.getElementById("pyq-stats-widget")) cbtRestoreScroll(targetScrollY);
         } else {
           if(t!=="create")throw Error("Unknown tab");
           createFormMode=route.draft?.mode==="single"?"single":"group";
@@ -1959,6 +1967,12 @@ function cbtBindAllNavWrappers() {
       const res = origSwitch.apply(this, [tab, ...rest]);
       const token=cbtViewToken(),touch=cbtInteraction;
       const done=()=>{if(cbtViewValid(token)&&touch===cbtInteraction)cbtRestoreScroll(restoreY);};
+      // The cached tab is drawn synchronously, before the network promise
+      // settles. Restore its position in the same frame as the Back tap.
+      if (restoreY > 0 && !cbtDeferredCore && activeTab === tab) {
+        done();
+        if (Math.abs(cbtGetScrollY() - restoreY) < 1) return res;
+      }
       if(res?.then)res.then(done,()=>{});else done();
       return res;
     };

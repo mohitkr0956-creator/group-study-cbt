@@ -842,13 +842,31 @@ textarea { resize: vertical; min-height: 78px; }
 ========================================================= */
 .result-switcher {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  overflow-x: auto;
   padding: 2px 2px 12px;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
 }
-.result-switcher::-webkit-scrollbar { display: none; }
+
+:is(.result-switcher, .filter-bar) > .filter-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+@media (max-width: 600px) {
+  #gs-full-strip, #pyq-stats-widget + .result-switcher, #pyq-stats-widget + .cbt-blitz-card + .result-switcher {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .result-switcher .filter-pill { padding-inline: 9px; }
+  #gs-full-strip .filter-pill:only-child { grid-column: 1 / -1; justify-self: start; }
+  .pyq-exam-chip-row .pyq-exam-chip:only-child { grid-column: 1 / -1; justify-self: start; }
+  #vault-source-strip { gap: 5px; }
+  #vault-source-strip .filter-pill {
+    flex: 1 1 auto;
+    padding-inline: 7px;
+  }
+}
 
 .hero-result-card {
   background: linear-gradient(145deg, #0f172a 0%, #1e1b4b 100%);
@@ -1308,17 +1326,48 @@ textarea { resize: vertical; min-height: 78px; }
 
 .pyq-exam-chip-row {
   display: flex;
-  gap: 6px;
-  overflow-x: auto;
+  flex-wrap: wrap;
+  gap: 7px;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.16);
-  scrollbar-width: none;
 }
-.pyq-exam-chip-row::-webkit-scrollbar { display: none; }
+@media (max-width: 600px) {
+  .pyq-exam-chip-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pyq-exam-chip-row .pyq-exam-chip {
+    justify-content: space-between;
+    padding-inline: 9px;
+    min-height: 40px;
+  }
+}
+.pyq-exam-chip > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.pyq-chip-cnt { flex: none; }
+:is(.history-group-banner, .history-personal-banner, .history-pyq-banner) strong { overflow-wrap: anywhere; }
+.mastery-top { flex-wrap: wrap; }
+.mastery-top > :first-child { max-width: 100%; }
+.mastery-top > :last-child { margin-left: auto; }
+.mastery-top strong {
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}
+.mastery-row > .muted { flex-wrap: wrap; gap: 4px 8px; }
+#pyq-stats-widget .btn-warn { flex: none; white-space: nowrap; }
+#pyq-stats-widget .chip, .pyq-card-badges > *, .pyq-sec-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 
 .pyq-exam-chip {
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(11, 17, 32, 0.32);
   color: #fff;
@@ -2873,9 +2922,7 @@ html[data-theme="dark"] .pyq-icon-btn.pyq-icon-del {
 .cbt-qstrip-bar,
 .friend-strip,
 .quick-bar,
-.result-switcher,
-.stats-chart-wrap,
-.pyq-exam-chip-row {
+.stats-chart-wrap {
   touch-action: pan-x;
 }
 
@@ -2893,7 +2940,6 @@ html[data-theme="dark"] .pyq-icon-btn.pyq-icon-del {
   /* Disable scroll-snap magnetic braking for silky inertial flick scrolling */
   .cbt-qstrip-bar,
   .friend-strip,
-  .result-switcher,
   .stats-chart-wrap {
     scroll-snap-type: none !important;
   }
